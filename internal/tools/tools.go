@@ -75,12 +75,12 @@ func NewRegistry(root string) Registry {
 	return Registry{Root: root, cache: &indexCache{}}
 }
 
-func (r Registry) indexFor(root string) (*rag.Index, error) {
+func (r Registry) indexFor(ctx context.Context, root string) (*rag.Index, error) {
 	if r.cache != nil && root == r.Root {
-		r.cache.once.Do(func() { r.cache.idx, r.cache.err = rag.Build(root) })
+		r.cache.once.Do(func() { r.cache.idx, r.cache.err = rag.BuildContext(ctx, root) })
 		return r.cache.idx, r.cache.err
 	}
-	return rag.Build(root)
+	return rag.BuildContext(ctx, root)
 }
 
 func argsMap(raw json.RawMessage) map[string]any {
@@ -201,11 +201,11 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 			}
 			root = abs
 		}
-		idx, err := r.indexFor(root)
+		idx, err := r.indexFor(ctx, root)
 		if err != nil {
 			return "", err
 		}
-		return capOut(idx.Query(q, 8000)), nil
+		return capOut(idx.QueryContext(ctx, q, 8000)), nil
 	case "run_tests":
 		cmd := strArg(m, "command")
 		if cmd == "" {

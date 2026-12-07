@@ -161,6 +161,9 @@ func (ix *Index) embedFiles(ctx context.Context, emb Embedder) error {
 	const batch = 16
 	vecs := make(map[string][]float32, len(paths))
 	for start := 0; start < len(paths); start += batch {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		end := min(start+batch, len(paths))
 		texts := make([]string, 0, end-start)
 		for _, p := range paths[start:end] {
@@ -199,7 +202,7 @@ func (ix *Index) fileSummary(rel string) string {
 }
 
 // semanticScores adds cosine similarity to the lexical score map.
-func (ix *Index) semanticScores(query string, scores map[string]int) bool {
+func (ix *Index) semanticScores(ctx context.Context, query string, scores map[string]int) bool {
 	if len(ix.Embeddings) == 0 {
 		return false
 	}
@@ -213,7 +216,7 @@ func (ix *Index) semanticScores(query string, scores map[string]int) bool {
 			return false
 		}
 	}
-	got, err := emb.Embed(context.Background(), []string{query})
+	got, err := emb.Embed(ctx, []string{query})
 	if err != nil || len(got) != 1 {
 		return false
 	}

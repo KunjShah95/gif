@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -18,6 +19,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type Symbol struct {
@@ -44,6 +47,11 @@ type Index struct {
 	EmbedModel string               `json:"embed_model,omitempty"`
 	EmbedError string               `json:"embed_error,omitempty"`
 	Embedder   Embedder             `json:"-"`
+	// gopls results are cached per identifier and the driver is disabled for
+	// the rest of the session after a timeout (it loads the whole module).
+	lspMu       sync.Mutex          `json:"-"`
+	lspCache    map[string][]Symbol `json:"-"`
+	lspDisabled bool                `json:"-"`
 }
 
 var skipDirs = map[string]bool{".git": true, ".gif": true, "vendor": true, "node_modules": true, "target": true, "dist": true, "build": true}
@@ -63,8 +71,19 @@ func Build(root string) (*Index, error) {
 	return BuildWithEmbedder(root, EmbedderFromEnv())
 }
 
+// BuildContext is Build with the caller's context: cancellation stops
+// embedding instead of waiting out HTTP timeouts.
+func BuildContext(ctx context.Context, root string) (*Index, error) {
+	return BuildWithEmbedderContext(ctx, root, EmbedderFromEnv())
+}
+
 // BuildWithEmbedder is Build with an explicit embedder (nil = lexical only).
 func BuildWithEmbedder(root string, emb Embedder) (*Index, error) {
+	return BuildWithEmbedderContext(context.Background(), root, emb)
+}
+
+// BuildWithEmbedderContext is BuildWithEmbedder with a caller context.
+func BuildWithEmbedderContext(ctx context.Context, root string, emb Embedder) (*Index, error) {
 	idx := &Index{Root: root, Files: map[string]FileIdx{}, BySym: map[string][]Symbol{}}
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -104,7 +123,9 @@ func BuildWithEmbedder(root string, emb Embedder) (*Index, error) {
 	})
 	idx.Embedder = emb
 	if err == nil && emb != nil {
-		if eerr := idx.embedFiles(context.Background(), emb); eerr != nil {
+		if eerr := idx.embedFiles(ctx, emb); eerr != nil {
+			// Embedding is optional: keep the lexical index and return
+			// promptly even when the context is cancelled.
 			idx.EmbedError = eerr.Error()
 		}
 	}
@@ -208,7 +229,83 @@ type scored struct {
 }
 
 // Query returns a cited context pack for a natural-language/code query.
+var identRe = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]{2,}`)
+
+var queryStopwords = map[string]bool{
+	"the": true, "and": true, "for": true, "with": true, "from": true, "into": true,
+	"this": true, "that": true, "where": true, "what": true, "how": true, "does": true,
+	"code": true, "file": true, "func": true, "function": true, "return": true,
+	"err": true, "error": true, "string": true, "context": true,
+}
+
+// identifierTokens picks a few identifier-like words from a natural-language
+// query, so gopls is queried per symbol instead of with the whole sentence.
+func identifierTokens(q string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tok := range identRe.FindAllString(q, -1) {
+		l := strings.ToLower(tok)
+		if queryStopwords[l] || seen[l] {
+			continue
+		}
+		seen[l] = true
+		out = append(out, tok)
+		if len(out) == 6 {
+			break
+		}
+	}
+	return out
+}
+
+// lspSymbols runs gopls for the query's identifiers, caching per identifier
+// and giving up for the rest of the session after the first timeout.
+func (ix *Index) lspSymbols(ctx context.Context, query string) []Symbol {
+	ix.lspMu.Lock()
+	if ix.lspDisabled {
+		ix.lspMu.Unlock()
+		return nil
+	}
+	if ix.lspCache == nil {
+		ix.lspCache = map[string][]Symbol{}
+	}
+	ix.lspMu.Unlock()
+
+	var out []Symbol
+	for _, tok := range identifierTokens(query) {
+		ix.lspMu.Lock()
+		cached, ok := ix.lspCache[tok]
+		ix.lspMu.Unlock()
+		if ok {
+			out = append(out, cached...)
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		syms, err := lspSymbolQuery(cctx, ix.Root, tok)
+		timedOut := cctx.Err() != nil
+		cancel()
+		if err != nil {
+			if timedOut || errors.Is(err, context.DeadlineExceeded) {
+				ix.lspMu.Lock()
+				ix.lspDisabled = true
+				ix.lspMu.Unlock()
+			}
+			break
+		}
+		ix.lspMu.Lock()
+		ix.lspCache[tok] = syms
+		ix.lspMu.Unlock()
+		out = append(out, syms...)
+	}
+	return out
+}
+
 func (ix *Index) Query(query string, maxBytes int) string {
+	return ix.QueryContext(context.Background(), query, maxBytes)
+}
+
+// QueryContext is Query with the caller's context, so semantic embedding and
+// gopls lookups stop when the tool call is cancelled.
+func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) string {
 	if maxBytes <= 0 {
 		maxBytes = 8000
 	}
@@ -250,13 +347,17 @@ func (ix *Index) Query(query string, maxBytes int) string {
 			delete(scores, rel)
 		}
 	}
-	hybrid := ix.semanticScores(query, scores)
+	hybrid := ix.semanticScores(ctx, query, scores)
 	lspFiles := 0
-	if syms, err := lspSymbolQuery(context.Background(), ix.Root, query); err == nil {
-		for _, s := range syms {
-			scores[s.Path] += 8
-			lspFiles++
+	for _, s := range ix.lspSymbols(ctx, query) {
+		// gopls also returns dependency files outside the index; boosting
+		// those would push empty entries into the six context slots.
+		p := filepath.FromSlash(s.Path)
+		if _, indexed := ix.Files[p]; !indexed {
+			continue
 		}
+		scores[p] += 8
+		lspFiles++
 	}
 	var ranked []scored
 	for p, s := range scores {

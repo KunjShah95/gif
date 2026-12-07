@@ -33,6 +33,80 @@ func TestLSPBoostsRanking(t *testing.T) {
 	}
 }
 
+func TestLSPResultsAreCached(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package demo\nfunc Alpha() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := BuildWithEmbedder(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	old := lspSymbolQuery
+	lspSymbolQuery = func(context.Context, string, string) ([]Symbol, error) {
+		calls++
+		return nil, nil
+	}
+	defer func() { lspSymbolQuery = old }()
+
+	ix.Query("alpha beta", 2000)
+	first := calls
+	if first == 0 {
+		t.Fatal("gopls was never called")
+	}
+	ix.Query("alpha beta", 2000)
+	if calls != first {
+		t.Fatalf("gopls called again for a cached query: %d -> %d", first, calls)
+	}
+}
+
+func TestLSPUnindexedPathNotBoosted(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package demo\nfunc Alpha() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := BuildWithEmbedder(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := lspSymbolQuery
+	lspSymbolQuery = func(context.Context, string, string) ([]Symbol, error) {
+		return []Symbol{{Name: "Dep", Kind: "lsp", Path: "dep/outside.go", Line: 1}}, nil
+	}
+	defer func() { lspSymbolQuery = old }()
+
+	pack := ix.Query("alpha", 2000)
+	if strings.Contains(pack, "dep/outside.go") {
+		t.Fatalf("unindexed gopls path took a context slot:\n%s", pack)
+	}
+}
+
+func TestLSPTimeoutDisablesFurtherQueries(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package demo\nfunc Alpha() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := BuildWithEmbedder(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	old := lspSymbolQuery
+	lspSymbolQuery = func(context.Context, string, string) ([]Symbol, error) {
+		calls++
+		return nil, context.DeadlineExceeded
+	}
+	defer func() { lspSymbolQuery = old }()
+
+	ix.Query("alpha", 2000)
+	first := calls
+	ix.Query("beta", 2000)
+	if calls != first {
+		t.Fatalf("gopls kept being called after a timeout: %d -> %d", first, calls)
+	}
+}
+
 func TestParseGoplsSymbols(t *testing.T) {
 	root := t.TempDir()
 	abs := filepath.ToSlash(filepath.Join(root, "sub", "a.go"))

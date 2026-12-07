@@ -97,4 +97,47 @@ func TestOllamaNativeStream(t *testing.T) {
 	if resp.Usage.TokensIn != 9 || resp.Usage.TokensOut != 3 {
 		t.Fatalf("usage = %+v", resp.Usage)
 	}
+	if !resp.Usage.Known {
+		t.Fatal("usage from the done chunk must be marked known")
+	}
+}
+
+func ollamaStreamServer(t *testing.T, lines ...string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		for _, line := range lines {
+			fmt.Fprintln(w, line)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+}
+
+func TestOllamaStreamErrorFrame(t *testing.T) {
+	srv := ollamaStreamServer(t, `{"message":{"content":"par"},"done":false}`, `{"error":"model failed to load"}`)
+	defer srv.Close()
+	c := &OllamaClient{BaseURL: srv.URL, Model: "qwen"}
+	if _, err := c.CompleteStream(context.Background(), Request{}, nil); err == nil || !strings.Contains(err.Error(), "failed to load") {
+		t.Fatalf("expected the server error, got %v", err)
+	}
+}
+
+func TestOllamaStreamTruncated(t *testing.T) {
+	srv := ollamaStreamServer(t, `{"message":{"content":"partial"},"done":false}`)
+	defer srv.Close()
+	c := &OllamaClient{BaseURL: srv.URL, Model: "qwen"}
+	if _, err := c.CompleteStream(context.Background(), Request{}, nil); err == nil || !strings.Contains(err.Error(), "done chunk") {
+		t.Fatalf("expected a truncated-stream error, got %v", err)
+	}
+}
+
+func TestOllamaStreamMalformedFrame(t *testing.T) {
+	srv := ollamaStreamServer(t, `this is not json`)
+	defer srv.Close()
+	c := &OllamaClient{BaseURL: srv.URL, Model: "qwen"}
+	if _, err := c.CompleteStream(context.Background(), Request{}, nil); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("expected a malformed-frame error, got %v", err)
+	}
 }

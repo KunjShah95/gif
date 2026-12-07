@@ -20,6 +20,10 @@ func TestCompleteStreamSSE(t *testing.T) {
 		if body["stream"] != true {
 			t.Errorf("stream flag missing: %v", body["stream"])
 		}
+		so, _ := body["stream_options"].(map[string]any)
+		if so["include_usage"] != true {
+			t.Errorf("stream_options.include_usage missing: %v", body["stream_options"])
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		frames := []string{
@@ -58,6 +62,63 @@ func TestCompleteStreamSSE(t *testing.T) {
 	}
 	if resp.Usage.TokensIn != 11 || resp.Usage.TokensOut != 4 {
 		t.Fatalf("usage = %+v", resp.Usage)
+	}
+	if !resp.Usage.Known {
+		t.Fatal("usage from a real frame must be marked known")
+	}
+}
+
+// A provider that rejects streaming must fall back to a buffered completion.
+func TestCompleteStreamFallsBackOn400(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["stream"] == true {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"stream not supported"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"buffered"}}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`)
+	}))
+	defer srv.Close()
+
+	c := &HTTPClient{BaseURL: srv.URL, Model: "m"}
+	var deltas []string
+	resp, err := c.CompleteStream(context.Background(), Request{Messages: []Message{{Role: "user", Content: "hi"}}}, func(s string) {
+		deltas = append(deltas, s)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Text != "buffered" || strings.Join(deltas, "") != "buffered" {
+		t.Fatalf("text=%q deltas=%v", resp.Text, deltas)
+	}
+	if !resp.Usage.Known || resp.Usage.TokensIn != 5 {
+		t.Fatalf("usage = %+v", resp.Usage)
+	}
+}
+
+// Without a usage frame the counts are estimated (Known=false), so a cost
+// budget can still be enforced.
+func TestCompleteStreamEstimatesMissingUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"some streamed text"}}]}`)
+		fmt.Fprintln(w, `data: [DONE]`)
+	}))
+	defer srv.Close()
+
+	c := &HTTPClient{BaseURL: srv.URL, Model: "m"}
+	resp, err := c.CompleteStream(context.Background(), Request{Messages: []Message{{Role: "user", Content: strings.Repeat("x", 400)}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage.Known {
+		t.Fatal("missing usage frame must not be marked known")
+	}
+	if resp.Usage.TokensIn == 0 || resp.Usage.TokensOut == 0 {
+		t.Fatalf("expected estimated tokens, got %+v", resp.Usage)
 	}
 }
 

@@ -43,6 +43,14 @@ type Usage struct {
 	TokensIn  int
 	TokensOut int
 	CostUSD   float64
+	// Known is false when the provider did not report usage and the token
+	// counts (and therefore cost) are local estimates.
+	Known bool
+}
+
+// Estimator approximates token counts from text when a provider omits usage.
+func estimateUsage(promptChars, outputChars int) Usage {
+	return Usage{TokensIn: promptChars / 4, TokensOut: outputChars / 4}
 }
 
 type Request struct {

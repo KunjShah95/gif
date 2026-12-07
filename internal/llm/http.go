@@ -24,6 +24,15 @@ type HTTPClient struct {
 	Client   *http.Client
 }
 
+// promptChars is the rough size of a request, for token estimation.
+func promptChars(req Request) int {
+	n := len(req.System)
+	for _, m := range req.Messages {
+		n += len(m.Content) + len(m.Images)*4000
+	}
+	return n
+}
+
 // applyCost fills Usage.CostUSD from catalog pricing for this provider/model.
 func (c *HTTPClient) applyCost(u *Usage) {
 	if info, ok := CatalogLookup(c.Provider, c.Model); ok {
@@ -77,6 +86,9 @@ func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 	}
 	if stream {
 		body["stream"] = true
+		// Ask for the final usage frame: without it a streamed turn reports
+		// zero cost and a -max-usd budget can never trip.
+		body["stream_options"] = map[string]any{"include_usage": true}
 	}
 	return json.Marshal(body)
 }
@@ -165,6 +177,10 @@ func (c *HTTPClient) Complete(ctx context.Context, req Request) (Response, error
 			TokensOut: parsed.Usage.CompletionTokens,
 		},
 	}
+	out.Usage.Known = out.Usage.TokensIn > 0 || out.Usage.TokensOut > 0
+	if !out.Usage.Known {
+		out.Usage = estimateUsage(promptChars(req), len(out.Text))
+	}
 	c.applyCost(&out.Usage)
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
@@ -192,6 +208,16 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		raw, _ := io.ReadAll(resp.Body)
+		// Some providers reject streaming (or stream_options) with a 4xx.
+		// Fall back to a buffered completion instead of failing the run.
+		if resp.StatusCode == 400 || resp.StatusCode == 422 {
+			if out, cerr := c.Complete(ctx, req); cerr == nil {
+				if out.Text != "" && onDelta != nil {
+					onDelta(out.Text)
+				}
+				return out, nil
+			}
+		}
 		return Response{}, fmt.Errorf("llm http %d: %s", resp.StatusCode, capStr(string(raw), 500))
 	}
 
@@ -200,6 +226,7 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 	calls := map[int]*agg{}
 	var order []int
 	var usage Usage
+	usageKnown := false
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -239,6 +266,7 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 		}
 		if chunk.Usage != nil {
 			usage = Usage{TokensIn: chunk.Usage.PromptTokens, TokensOut: chunk.Usage.CompletionTokens}
+			usageKnown = true
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -265,6 +293,16 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 		return Response{}, fmt.Errorf("llm stream: %w", err)
 	}
 	out := Response{Text: text.String(), Usage: usage}
+	if usageKnown {
+		out.Usage.Known = true
+	} else {
+		// No usage frame: estimate so a cost budget still bounds the run.
+		outChars := len(out.Text)
+		for _, idx := range order {
+			outChars += calls[idx].args.Len()
+		}
+		out.Usage = estimateUsage(promptChars(req), outChars)
+	}
 	c.applyCost(&out.Usage)
 	for _, idx := range order {
 		a := calls[idx]

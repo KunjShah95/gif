@@ -152,6 +152,7 @@ func (c *OllamaClient) CompleteStream(ctx context.Context, req Request, onDelta 
 	var text strings.Builder
 	var calls []ToolCall
 	var usage Usage
+	doneSeen := false
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -164,12 +165,18 @@ func (c *OllamaClient) CompleteStream(ctx context.Context, req Request, onDelta 
 				Content   string           `json:"content"`
 				ToolCalls []ollamaToolCall `json:"tool_calls"`
 			} `json:"message"`
-			Done            bool `json:"done"`
-			PromptEvalCount int  `json:"prompt_eval_count"`
-			EvalCount       int  `json:"eval_count"`
+			Error           string `json:"error"`
+			Done            bool   `json:"done"`
+			PromptEvalCount int    `json:"prompt_eval_count"`
+			EvalCount       int    `json:"eval_count"`
 		}
 		if err := json.Unmarshal([]byte(line), &chunk); err != nil {
-			continue
+			return Response{}, fmt.Errorf("ollama stream: malformed frame: %s", capStr(line, 200))
+		}
+		// Ollama reports mid-stream failures (OOM, model load) as an
+		// {"error": "..."} line with HTTP 200.
+		if chunk.Error != "" {
+			return Response{}, fmt.Errorf("ollama stream: %s", chunk.Error)
 		}
 		if chunk.Message.Content != "" {
 			text.WriteString(chunk.Message.Content)
@@ -185,11 +192,17 @@ func (c *OllamaClient) CompleteStream(ctx context.Context, req Request, onDelta 
 			calls = append(calls, ToolCall{Name: tc.Function.Name, Args: args})
 		}
 		if chunk.Done {
-			usage = Usage{TokensIn: chunk.PromptEvalCount, TokensOut: chunk.EvalCount}
+			doneSeen = true
+			usage = Usage{TokensIn: chunk.PromptEvalCount, TokensOut: chunk.EvalCount, Known: true}
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return Response{}, fmt.Errorf("ollama stream: %w", err)
+	}
+	if !doneSeen {
+		// A clean EOF without the terminal chunk is a truncated reply: do not
+		// let the agent act on partial text or half-assembled tool calls.
+		return Response{}, fmt.Errorf("ollama stream ended before the done chunk")
 	}
 	return Response{Text: text.String(), ToolCalls: calls, Usage: usage}, nil
 }

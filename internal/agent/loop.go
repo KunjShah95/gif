@@ -111,6 +111,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	consec := 0
 	emptyStreak := 0
 	cumCostUSD := 0.0
+	costWarned := false
 	blocked := map[string]int{} // call-hash -> last turn it stays blocked
 	for turn := 1; turn <= budget.MaxTurns; turn++ {
 		resp, err := completeWithRetry(ctx, client, llm.Request{System: system, Messages: msgs, Tools: opts.Tools}, opts, turn)
@@ -123,8 +124,14 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			toolNames = append(toolNames, tc.Name)
 		}
 		opts.emit("llm", map[string]any{"turn": turn, "text": resp.Text, "tool_calls": toolNames,
-			"tokens_in": resp.Usage.TokensIn, "tokens_out": resp.Usage.TokensOut, "cost_usd": resp.Usage.CostUSD})
+			"tokens_in": resp.Usage.TokensIn, "tokens_out": resp.Usage.TokensOut,
+			"cost_usd": resp.Usage.CostUSD, "usage_known": resp.Usage.Known})
 		cumCostUSD += resp.Usage.CostUSD
+		if budget.MaxCostUSD > 0 && !resp.Usage.Known && !costWarned {
+			costWarned = true
+			opts.emit("heal", map[string]any{"turn": turn, "action": "cost_estimated",
+				"note": "provider did not report usage; token/cost figures are estimates, so the budget is approximate"})
+		}
 		if budget.MaxCostUSD > 0 && cumCostUSD > budget.MaxCostUSD {
 			opts.emit("heal", map[string]any{"turn": turn, "action": "cost_budget_exceeded", "cost_usd": cumCostUSD})
 			return Result{Status: StatusPartial, Turns: turn,

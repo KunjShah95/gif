@@ -1,0 +1,55 @@
+# 25 — Harness & Evals Upgrade, Self-Learning Loop (gif 0.9.0)
+
+## Eval harness v2 (`gif eval`)
+
+Flags: `-real -provider/-model` (live model instead of script.json),
+`-fake`, `-ablate heal,retry,loopblock,detail,memory,rag`, `-max-usd`,
+`-learn`, `-out report.json`, `-mcp`, `-keep`.
+
+- **Runs learn from themselves:** eval transcripts land in the *origin*
+  workspace store (`.gif/runs`), lessons inject into eval runs, outcomes
+  score those lessons, and `-learn` runs sleep consolidation afterwards.
+- **Metrics per task + aggregate:** pass/fail, status, turns, tokens
+  (from transcript llm events), estimated USD (catalog pricing on live
+  tokens), wall time. JSON report with `-out`.
+- **Ablations** map onto loop switches (`NoRetry`, `NoLoopBlock`,
+  `NoDetail`, no-memory injection, `code_context` disabled) so each
+  healing layer's contribution is measurable, e.g.
+  `gif eval -real -provider ollama -model <tag> -ablate heal,detail`.
+
+Suite status: 7 scripted cards green (`demo-add-file`, `demo-edit-greet`,
+`demo-fixadd`, `demo-fixsub`, `t01-pagination`, `t02-nilconfig`,
+`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **7/7 PASS**.
+Remaining T05–T20 cards tracked in issue #5.
+
+## Self-learning loop
+
+```
+run/eval finishes ──► TrackOutcome: lessons named in the run's
+                      system_append get ✓ (done) or ✗ (failed)
+gif sleep / eval --learn ──► Consolidate: extract new lessons from
+                      checker/tool/policy/loop events, reinforce,
+                      decay-prune net-negative lessons (uses>=3, ✗>✓)
+next run ──► ContextText injects top relevant, non-negative lessons
+             (auditable: system event records system_append verbatim)
+```
+
+Live proof (2026-12-06, qwen2.5:0.5b via Ollama, real suite):
+0/7 passed (70,902 tokens — the capability floor, reported honestly),
+`--learn` extracted 9 lessons (missing-symbol, test-failure, timeout,
+edit-not-found, …), and the next run's transcript `system_append`
+verifiably contained them. Lesson extraction now skips go-test header
+noise (`# pkg`, `<nil>`) so patterns stay meaningful.
+
+## Cost budgets
+
+`Budget.MaxCostUSD` + HTTP catalog pricing (`Usage.CostUSD` on every
+response, streamed or not) → runs stop with a partial handoff instead of
+surprise bills. Set per run with `-max-usd` / `GIF_MAX_USD`, per task
+with `max_usd:` in task.yaml.
+
+## Loop hardening switches (Options)
+
+`NoRetry` (transient LLM retry off), `NoLoopBlock` (warn-but-execute on
+repeated calls), `NoDetail` (checker verdict without output feedback) —
+all default off (healing on), all wired from `-ablate` in run/REPL/session.

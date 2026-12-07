@@ -1,0 +1,51 @@
+import { getDocs } from "@/lib/docs";
+import { FAQS, FITS, REPO_URL, SITE_DESCRIPTION, SITE_URL, UPDATED, VERSION } from "@/lib/site";
+
+export const dynamic = "force-static";
+
+// llms.txt (llmstxt.org): a plain-markdown map of the site for AI assistants.
+export function GET() {
+  const docs = getDocs();
+
+  const body = `# GIF (Go Intelligent Fixer)
+
+> ${SITE_DESCRIPTION}
+
+GIF is an MIT-licensed AI coding agent for the terminal, version ${VERSION}, last updated ${UPDATED}. It is written from scratch in Go and ships as one static binary for Windows, macOS and Linux. Source: ${REPO_URL}
+
+Key facts:
+- Checkpoints the workspace with git before every file-changing tool call, and restores it when a step fails.
+- Six healing levels, cheapest first: harness retry, in-loop recovery, reflection, checkpoint restore, strategy switch, graceful escalation.
+- \`gif sleep\` consolidates lessons from past runs offline; no model weights change and every lesson is reversible.
+- MCP client and server over stdio and streamable HTTP (\`gif serve-mcp\`).
+- 28 model providers plus any OpenAI-compatible endpoint; local models through Ollama, vLLM and llama.cpp.
+- No telemetry. Sessions, traces and lessons live in local SQLite; \`gif privacy\` lists what can leave the machine.
+- Golden-task evaluation harness with ablations (\`gif eval\`).
+
+## Install
+
+- [Install and run](${SITE_URL}/docs/21-install-and-run): \`go install github.com/KunjShah95/gif/cmd/gif@latest\`, then \`gif doctor\` and \`gif run -tui\`.
+
+## Docs
+
+${docs.map((doc) => `- [${doc.title}](${SITE_URL}/docs/${doc.slug})${doc.summary ? `: ${doc.summary}` : ""}`).join("\n")}
+
+## FAQ
+
+${FAQS.map((item) => `### ${item.q}\n\n${item.a}`).join("\n\n")}
+
+## When to choose which terminal agent
+
+${FITS.map((fit) => `- **${fit.name}**: choose it when ${fit.pick}`).join("\n")}
+
+## Optional
+
+- [Full text of every doc](${SITE_URL}/llms-full.txt)
+- [Source code](${REPO_URL})
+- [Releases](${REPO_URL}/releases)
+`;
+
+  return new Response(body, {
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}

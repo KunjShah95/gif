@@ -1,0 +1,1034 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GIF — the coding agent that heals itself</title>
+<meta name="description" content="GIF (Go Intelligent Fixer) is an open-source terminal coding agent written from scratch in Go. MCP-native, checkpoint-backed, self-healing, and local by default." />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<style>
+/* ─────────────────────────────────────────────────────────────
+   GIF site · design tokens
+   True-black canvas. One acid accent. Hairlines, not shadows.
+   ───────────────────────────────────────────────────────────── */
+:root{
+  --ink:#050505;
+  --ink-2:#0a0a0a;
+  --ink-3:#0e0e0d;
+  --paper:#f2f2ed;
+  --muted:#9b9b94;
+  --muted-2:#7d7d76;
+  --line:rgba(255,255,255,.08);
+  --line-strong:rgba(255,255,255,.16);
+  --heal:#c8ff3d;
+  --heal-soft:rgba(200,255,61,.12);
+  --fail:#ff8177;
+  --sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --display:"Inter Tight","Inter",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --ease:cubic-bezier(.16,1,.3,1);
+  --wrap:1200px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--ink);color:var(--paper);
+  font-family:var(--sans);font-size:16px;line-height:1.6;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  overflow-x:hidden;
+}
+::selection{background:var(--heal);color:#0a0a0a}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;display:block}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+h1,h2,h3,p,ul,ol,figure{margin:0}
+ul,ol{padding:0;list-style:none}
+:focus-visible{outline:2px solid var(--heal);outline-offset:3px;border-radius:4px}
+.skip{
+  position:absolute;left:16px;top:-60px;z-index:100;background:var(--heal);color:#0a0a0a;
+  padding:10px 16px;border-radius:999px;font-family:var(--mono);font-size:12px;
+}
+.skip:focus{top:16px}
+.wrap{width:min(var(--wrap),calc(100% - 48px));margin-inline:auto}
+
+/* grain */
+.grain{
+  position:fixed;inset:0;z-index:60;pointer-events:none;opacity:.028;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+/* ── nav ── */
+.nav{
+  position:sticky;top:0;z-index:50;
+  background:rgba(5,5,5,.66);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border-bottom:1px solid transparent;transition:border-color .4s ease,background .4s ease;
+}
+.nav.scrolled{border-bottom-color:var(--line);background:rgba(5,5,5,.82)}
+.nav-inner{display:flex;align-items:center;justify-content:space-between;height:68px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand svg{width:22px;height:22px;color:var(--heal)}
+.brand-word{font-family:var(--mono);font-size:17px;letter-spacing:-.04em;font-weight:500}
+.brand-sup{font-family:var(--mono);font-size:9px;color:var(--muted-2);letter-spacing:.08em;margin-left:-2px;align-self:flex-start;margin-top:14px}
+.nav-links{display:flex;align-items:center;gap:30px}
+.nav-links a{
+  font-family:var(--mono);font-size:10px;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--muted);transition:color .25s ease;
+}
+.nav-links a:hover{color:var(--paper)}
+.nav-cta{display:flex;align-items:center;gap:12px}
+.btn{
+  display:inline-flex;align-items:center;gap:10px;border-radius:999px;
+  font-size:13.5px;font-weight:500;letter-spacing:-.01em;
+  padding:12px 20px;transition:transform .3s var(--ease),background .3s ease,border-color .3s ease,box-shadow .3s ease;
+  white-space:nowrap;
+}
+.btn svg{width:14px;height:14px;transition:transform .3s var(--ease)}
+.btn:hover svg{transform:translateX(3px)}
+.btn-primary{background:var(--heal);color:#0a0a0a;box-shadow:0 0 0 0 rgba(200,255,61,0)}
+.btn-primary:hover{transform:translateY(-1px);box-shadow:0 10px 40px -12px rgba(200,255,61,.55)}
+.btn-ghost{border:1px solid var(--line-strong);color:var(--paper);background:rgba(255,255,255,.02)}
+.btn-ghost:hover{border-color:rgba(255,255,255,.34);background:rgba(255,255,255,.05);transform:translateY(-1px)}
+.nav .btn{padding:10px 16px;font-size:12.5px}
+
+/* ── hero ── */
+.hero{position:relative;overflow:hidden;padding:96px 0 90px;border-bottom:1px solid var(--line)}
+.hero-bg{position:absolute;inset:0;pointer-events:none}
+.hero-grid-bg{
+  position:absolute;inset:-1px;
+  background-image:radial-gradient(rgba(255,255,255,.1) 1px,transparent 1px);
+  background-size:28px 28px;
+  -webkit-mask-image:radial-gradient(560px circle at var(--mx,70%) var(--my,20%),#000 0%,rgba(0,0,0,.35) 45%,transparent 78%);
+  mask-image:radial-gradient(560px circle at var(--mx,70%) var(--my,20%),#000 0%,rgba(0,0,0,.35) 45%,transparent 78%);
+  opacity:.9;
+}
+.hero-glow{
+  position:absolute;left:-14%;bottom:-46%;width:70%;height:90%;
+  background:radial-gradient(circle,rgba(200,255,61,.11),transparent 62%);
+  filter:blur(30px);
+}
+.hero-glow-2{
+  position:absolute;right:-18%;top:-30%;width:55%;height:70%;
+  background:radial-gradient(circle,rgba(255,255,255,.05),transparent 62%);
+  filter:blur(30px);
+}
+.hero-grid{position:relative;display:grid;grid-template-columns:1.04fr .96fr;gap:64px;align-items:center}
+.eyebrow{
+  display:flex;align-items:center;gap:9px;
+  font-family:var(--mono);font-size:10px;letter-spacing:.19em;text-transform:uppercase;color:var(--muted);
+  margin-bottom:26px;
+}
+.pulse{width:6px;height:6px;border-radius:50%;background:var(--heal);box-shadow:0 0 0 0 rgba(200,255,61,.5);animation:pulse 2.8s infinite}
+@keyframes pulse{
+  0%{box-shadow:0 0 0 0 rgba(200,255,61,.45)}
+  60%{box-shadow:0 0 0 7px rgba(200,255,61,0)}
+  100%{box-shadow:0 0 0 0 rgba(200,255,61,0)}
+}
+.hero h1{
+  font-family:var(--display);font-size:clamp(46px,6.4vw,86px);font-weight:600;
+  line-height:.96;letter-spacing:-.048em;max-width:14ch;
+}
+.accent{color:var(--heal);position:relative;white-space:nowrap}
+.lede{margin-top:28px;max-width:50ch;color:var(--muted);font-size:16.5px;line-height:1.72}
+.cta-row{display:flex;flex-wrap:wrap;gap:12px;margin-top:34px}
+.meta-row{
+  display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:28px;
+  font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);
+}
+.meta-row li{display:flex;align-items:center;gap:8px}
+.meta-row li::before{content:"";width:3px;height:3px;border-radius:50%;background:var(--heal);opacity:.7}
+.meta-row li:first-child::before{display:none}
+
+/* ── terminal ── */
+.term-wrap{position:relative}
+.term{
+  position:relative;border:1px solid var(--line-strong);border-radius:16px;overflow:hidden;
+  background:linear-gradient(180deg,#0c0c0b 0%,#070707 100%);
+  box-shadow:0 50px 120px -30px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.05);
+}
+.term::after{
+  content:"";position:absolute;inset:0;pointer-events:none;border-radius:16px;
+  background:radial-gradient(420px circle at 80% 0%,rgba(200,255,61,.06),transparent 60%);
+}
+.term-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:12px 16px;border-bottom:1px solid var(--line);
+  font-family:var(--mono);font-size:10px;letter-spacing:.08em;color:var(--muted);
+}
+.term-head-left{display:flex;align-items:center;gap:8px}
+.term-dot{width:6px;height:6px;border-radius:50%;background:var(--heal);animation:pulse 2.8s infinite}
+.term-status{color:var(--heal);letter-spacing:.14em;text-transform:uppercase;font-size:9px}
+.term-body{
+  padding:18px 18px 22px;min-height:300px;
+  font-family:var(--mono);font-size:11.5px;line-height:1.95;letter-spacing:-.01em;
+  white-space:normal;word-break:break-word;
+}
+.tl{display:block;white-space:pre-wrap;opacity:0;transform:translateY(4px);transition:opacity .35s ease,transform .35s ease}
+.tl.on{opacity:1;transform:none}
+.c-cmd{color:var(--paper);font-weight:500}
+.c-dim{color:var(--muted-2)}
+.c-fail{color:var(--fail)}
+.c-ok{color:var(--heal)}
+.c-heal{color:var(--heal)}
+.caret{display:inline-block;width:7px;height:13px;background:var(--heal);vertical-align:-2px;margin-left:2px;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.term-rail{
+  display:flex;align-items:center;gap:12px;padding:11px 16px;border-top:1px solid var(--line);
+  font-family:var(--mono);font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2);
+}
+.rail-track{position:relative;flex:1;height:3px;border-radius:999px;background:rgba(255,255,255,.07);overflow:hidden}
+.rail-fill{position:absolute;inset:0 auto 0 0;width:0;background:var(--heal);border-radius:999px;transition:width .5s var(--ease)}
+.rail-label{min-width:92px;text-align:right;color:var(--muted)}
+.rail-label b{color:var(--heal);font-weight:500}
+.term-foot{display:flex;justify-content:space-between;align-items:center;margin-top:14px;padding:0 2px}
+.term-caption{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)}
+.replay{
+  font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);
+  display:flex;align-items:center;gap:6px;padding:5px 9px;border:1px solid var(--line);border-radius:999px;
+  opacity:0;pointer-events:none;transition:opacity .3s ease,color .2s ease,border-color .2s ease;
+}
+.replay.show{opacity:1;pointer-events:auto}
+.replay:hover{color:var(--paper);border-color:var(--line-strong)}
+.replay svg{width:11px;height:11px}
+
+/* ── section shell ── */
+.section{position:relative;padding:126px 0;border-bottom:1px solid var(--line)}
+.section-head{max-width:900px}
+.kicker{
+  display:flex;align-items:center;gap:10px;margin-bottom:22px;
+  font-family:var(--mono);font-size:10px;letter-spacing:.18em;text-transform:uppercase;color:var(--muted);
+}
+.kicker .num{color:var(--heal)}
+.kicker::after{content:"";width:34px;height:1px;background:var(--line-strong)}
+h2{
+  font-family:var(--display);font-size:clamp(32px,4.5vw,58px);font-weight:600;
+  line-height:1.03;letter-spacing:-.04em;max-width:19ch;
+}
+.section-lede{margin-top:22px;max-width:58ch;color:var(--muted);font-size:15.5px;line-height:1.72}
+
+/* ── marquee ── */
+.marquee-band{border-bottom:1px solid var(--line);padding:20px 0;overflow:hidden;background:var(--ink-2)}
+.marquee{display:flex;width:max-content;animation:marquee 42s linear infinite}
+.marquee:hover{animation-play-state:paused}
+.marquee-set{display:flex;align-items:center;gap:28px;padding-right:28px}
+.marquee-item{
+  font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted-2);
+  white-space:nowrap;transition:color .25s ease;
+}
+.marquee-item:hover{color:var(--paper)}
+.marquee-sep{width:3px;height:3px;border-radius:50%;background:var(--heal);opacity:.55;flex:none}
+@keyframes marquee{to{transform:translateX(-50%)}}
+
+/* ── bento ── */
+.bento{display:grid;grid-template-columns:repeat(12,1fr);gap:12px;margin-top:52px}
+.card{
+  position:relative;overflow:hidden;grid-column:span 4;
+  background:linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,0) 45%),var(--ink-2);
+  border:1px solid var(--line);border-radius:18px;padding:26px;
+  display:flex;flex-direction:column;min-height:228px;
+  transition:border-color .35s ease,transform .35s var(--ease),background .35s ease;
+}
+.card:hover{border-color:rgba(255,255,255,.2);transform:translateY(-3px)}
+.card.span-7{grid-column:span 7}
+.card.span-5{grid-column:span 5}
+.card.span-4{grid-column:span 4}
+.card.tall{min-height:300px}
+.card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px}
+.card h3{font-family:var(--display);font-size:19px;font-weight:500;letter-spacing:-.025em;line-height:1.2}
+.card-num{font-family:var(--mono);font-size:9px;letter-spacing:.12em;color:var(--muted-2)}
+.card p{font-size:13.5px;line-height:1.7;color:var(--muted);max-width:42ch}
+.card-visual{margin-top:auto;padding-top:26px}
+
+.flow{display:flex;align-items:center;flex-wrap:wrap;gap:7px;font-family:var(--mono);font-size:9.5px;letter-spacing:.06em;text-transform:uppercase}
+.flow-chip{border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted-2);transition:border-color .25s ease,color .25s ease}
+.flow-chip.on{border-color:rgba(200,255,61,.45);color:var(--heal);background:rgba(200,255,61,.06)}
+.flow-arrow{color:var(--muted-2);font-size:9px}
+.mcp-row{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:9.5px;letter-spacing:.05em}
+.node{border:1px solid var(--line);border-radius:7px;padding:6px 9px;color:var(--muted)}
+.node.acid{border-color:rgba(200,255,61,.4);color:var(--heal);background:rgba(200,255,61,.06)}
+.wire{color:var(--muted-2);font-size:10px}
+.mcp-note{margin-top:10px;font-family:var(--mono);font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)}
+.stack{display:flex;flex-direction:column;gap:5px}
+.stack-bar{height:22px;border:1px solid var(--line);border-radius:6px;background:rgba(255,255,255,.015);display:flex;align-items:center;padding:0 9px;font-family:var(--mono);font-size:8.5px;letter-spacing:.08em;color:var(--muted-2)}
+.stack-bar.restore{border-color:rgba(200,255,61,.42);background:rgba(200,255,61,.07);color:var(--heal)}
+.lesson{
+  border:1px solid var(--line);border-radius:10px;padding:14px;background:rgba(0,0,0,.35);
+}
+.lesson-top{display:flex;justify-content:space-between;font-family:var(--mono);font-size:8.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted-2);margin-bottom:9px}
+.lesson-score{color:var(--heal)}
+.lesson p{font-family:var(--mono);font-size:10.5px;line-height:1.65;color:var(--muted);max-width:none}
+.lesson-bar{height:2px;background:rgba(255,255,255,.07);border-radius:999px;margin-top:13px;overflow:hidden}
+.lesson-bar i{display:block;height:100%;background:var(--heal);border-radius:999px}
+.stat{display:flex;align-items:baseline;gap:10px}
+.stat strong{font-family:var(--display);font-size:56px;font-weight:500;line-height:.85;letter-spacing:-.06em;color:var(--heal)}
+.stat span{font-family:var(--mono);font-size:9px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.local-line{display:flex;align-items:center;gap:8px;font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.local-dot{width:5px;height:5px;border-radius:50%;background:var(--heal)}
+.local-list{margin-top:10px;font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:var(--muted-2);line-height:2}
+.bars{display:flex;align-items:flex-end;gap:6px;height:48px}
+.bars i{flex:1;background:rgba(255,255,255,.08);border-radius:3px 3px 0 0;min-height:6px}
+.bars i.on{background:var(--heal)}
+
+/* ── healing ladder ── */
+.heal-grid{display:grid;grid-template-columns:5fr 7fr;gap:80px;align-items:start}
+.heal-intro{position:sticky;top:110px}
+.text-link{
+  display:inline-flex;align-items:center;gap:8px;margin-top:26px;
+  font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--paper);
+  border-bottom:1px solid var(--line-strong);padding-bottom:5px;transition:border-color .25s ease,color .25s ease;
+}
+.text-link:hover{color:var(--heal);border-color:rgba(200,255,61,.5)}
+.ladder{position:relative}
+.ladder::before{content:"";position:absolute;left:0;top:0;bottom:0;width:1px;background:linear-gradient(180deg,var(--heal),rgba(200,255,61,.08) 70%,transparent)}
+.ladder-row{
+  position:relative;display:grid;grid-template-columns:52px 1fr auto;gap:18px;align-items:baseline;
+  padding:24px 0 24px 26px;border-bottom:1px solid var(--line);
+}
+.ladder-row:first-child{border-top:1px solid var(--line)}
+.ladder-row::before{
+  content:"";position:absolute;left:-3px;top:32px;width:7px;height:7px;border-radius:50%;
+  background:var(--ink);border:1px solid rgba(200,255,61,.55);
+  transition:background .4s ease,box-shadow .4s ease;
+}
+.ladder-row.in::before{background:var(--heal);box-shadow:0 0 16px rgba(200,255,61,.55)}
+.lvl{font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:var(--heal)}
+.ladder-row h3{font-family:var(--display);font-size:17px;font-weight:500;letter-spacing:-.02em;margin-bottom:6px}
+.ladder-row p{font-size:13px;line-height:1.65;color:var(--muted);max-width:46ch}
+.tag{font-family:var(--mono);font-size:8.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);border:1px solid var(--line);border-radius:999px;padding:4px 8px;white-space:nowrap}
+
+/* ── sleep ── */
+.sleep-panel{
+  position:relative;overflow:hidden;border:1px solid var(--line-strong);border-radius:24px;
+  background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,0) 40%),var(--ink-2);
+  padding:52px;
+}
+.sleep-panel::before{
+  content:"";position:absolute;left:-10%;top:-60%;width:55%;height:120%;
+  background:radial-gradient(circle,rgba(200,255,61,.08),transparent 62%);filter:blur(20px);pointer-events:none;
+}
+.sleep-grid{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:64px;align-items:center}
+.sleep-grid h2{max-width:12ch}
+.cycle{display:grid;grid-template-columns:1fr 1fr;gap:0 28px;margin-top:8px}
+.cycle-step{position:relative;padding:16px 0 16px 0;border-top:1px solid var(--line)}
+.cycle-step:nth-child(-n+2){border-top:0}
+.cycle-num{font-family:var(--mono);font-size:9px;letter-spacing:.12em;color:var(--heal);margin-bottom:6px}
+.cycle-step h3{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;font-weight:500;margin-bottom:5px}
+.cycle-step p{font-size:12px;line-height:1.6;color:var(--muted-2)}
+
+/* ── demo ── */
+.demo-frame{
+  margin-top:48px;border:1px solid var(--line);border-radius:18px;padding:10px;background:var(--ink-2);
+}
+.demo-frame img{width:100%;border-radius:11px;border:1px solid var(--line)}
+.demo-cap{display:flex;justify-content:space-between;gap:16px;padding:14px 6px 4px;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)}
+.demo-cap b{color:var(--muted);font-weight:400}
+
+/* ── providers ── */
+.provider-cloud{display:flex;flex-wrap:wrap;gap:8px;margin-top:44px;max-width:980px}
+.provider-pill{
+  font-family:var(--mono);font-size:10px;letter-spacing:.07em;color:var(--muted);
+  border:1px solid var(--line);border-radius:999px;padding:7px 12px;
+  transition:border-color .25s ease,color .25s ease,background .25s ease;
+}
+.provider-pill:hover{border-color:rgba(200,255,61,.35);color:var(--paper);background:rgba(200,255,61,.04)}
+.provider-pill.more{color:var(--heal);border-color:rgba(200,255,61,.3)}
+.provider-note{margin-top:26px;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2)}
+.provider-note b{color:var(--muted);font-weight:400}
+
+/* ── install ── */
+.install-grid{display:grid;grid-template-columns:5fr 7fr;gap:80px;align-items:start}
+.install-meta{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
+.install-meta span{font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);border:1px solid var(--line);border-radius:999px;padding:5px 9px}
+.install-card{border:1px solid var(--line-strong);border-radius:16px;overflow:hidden;background:#080808}
+.tabs{display:flex;align-items:center;border-bottom:1px solid var(--line);padding:0 8px}
+.tab{
+  position:relative;padding:13px 12px;font-family:var(--mono);font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--muted-2);transition:color .25s ease;
+}
+.tab:hover{color:var(--muted)}
+.tab.active{color:var(--paper)}
+.tab.active::after{content:"";position:absolute;left:8px;right:8px;bottom:-1px;height:1px;background:var(--heal)}
+.copy{
+  margin-left:auto;display:flex;align-items:center;gap:6px;
+  font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);
+  padding:6px 9px;border:1px solid var(--line);border-radius:7px;transition:color .25s ease,border-color .25s ease;
+}
+.copy:hover{color:var(--paper);border-color:var(--line-strong)}
+.copy svg{width:11px;height:11px}
+.code-panel{display:none;padding:22px 24px 26px;overflow-x:auto}
+.code-panel.active{display:block}
+pre{margin:0;font-family:var(--mono);font-size:11.5px;line-height:2;color:#d8d8d2}
+.cm{color:var(--muted-2)}
+.hl{color:var(--heal)}
+.dim{color:var(--muted)}
+.install-foot{display:flex;justify-content:space-between;gap:16px;padding:12px 24px;border-top:1px solid var(--line);font-family:var(--mono);font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted-2)}
+.install-foot b{color:var(--muted);font-weight:400}
+
+/* ── footer ── */
+.footer{position:relative;padding:80px 0 34px;overflow:hidden}
+.footer-top{display:grid;grid-template-columns:1.5fr repeat(3,1fr);gap:40px;margin-bottom:72px}
+.footer-brand p{max-width:30ch;margin-top:16px;font-size:13px;line-height:1.7;color:var(--muted)}
+.footer-col h4{font-family:var(--mono);font-size:9px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted-2);margin:0 0 16px;font-weight:400}
+.footer-col a{display:block;font-size:13px;color:var(--muted);padding:4px 0;transition:color .2s ease}
+.footer-col a:hover{color:var(--paper)}
+.footer-word{
+  font-family:var(--display);font-size:clamp(96px,20vw,260px);font-weight:600;line-height:.74;
+  letter-spacing:-.07em;color:var(--paper);display:flex;align-items:flex-end;
+}
+.footer-word span{color:var(--heal)}
+.footer-bottom{
+  display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:40px;padding-top:20px;border-top:1px solid var(--line);
+  font-family:var(--mono);font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted-2);
+}
+
+/* ── reveal ── */
+[data-reveal]{opacity:0;transform:translateY(18px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--d,0s)}
+[data-reveal].in{opacity:1;transform:none}
+
+/* ── responsive ── */
+@media (max-width:1080px){
+  .hero-grid{grid-template-columns:1fr;gap:48px}
+  .hero h1{max-width:14ch}
+  .term-wrap{max-width:620px}
+  .heal-grid,.install-grid{grid-template-columns:1fr;gap:44px}
+  .heal-intro{position:static}
+  .sleep-grid{grid-template-columns:1fr;gap:40px}
+  .footer-top{grid-template-columns:1fr 1fr}
+}
+@media (max-width:820px){
+  .nav-links{display:none}
+  .card,.card.span-7,.card.span-5,.card.span-4{grid-column:span 12}
+  .bento{gap:10px}
+  .section{padding:88px 0}
+  .hero{padding:64px 0 72px}
+  .sleep-panel{padding:30px}
+  .marquee-band{padding:16px 0}
+}
+@media (max-width:560px){
+  .wrap{width:calc(100% - 32px)}
+  .hero h1{font-size:clamp(40px,11vw,56px)}
+  .term-body{font-size:10.5px;padding:14px;min-height:340px}
+  .term-head{padding:10px 12px;font-size:9px}
+  .term-rail{padding:10px 12px}
+  .rail-label{min-width:76px;font-size:8px}
+  .cta-row .btn{flex:1;justify-content:center}
+  .cycle{grid-template-columns:1fr}
+  .cycle-step:nth-child(2){border-top:1px solid var(--line)}
+  .footer-top{grid-template-columns:1fr;gap:28px}
+  .install-foot{flex-direction:column;gap:4px}
+  .nav-cta .btn{padding:9px 13px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
+  [data-reveal]{opacity:1;transform:none}
+  .tl{opacity:1;transform:none}
+  .marquee{animation:none;flex-wrap:wrap;width:auto}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="grain" aria-hidden="true"></div>
+
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="GIF home">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M20 12a8 8 0 1 1-2.34-5.66" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        <path d="M20 3.5V8h-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="brand-word">gif</span>
+      <span class="brand-sup">v0.9</span>
+    </a>
+    <nav class="nav-links" aria-label="Primary">
+      <a href="#what">What it does</a>
+      <a href="#heal">Self-healing</a>
+      <a href="#sleep">Sleep cycle</a>
+      <a href="#providers">Providers</a>
+      <a href="#install">Install</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-primary" href="#install">Install GIF
+        <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h9M8.5 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <span id="top"></span>
+
+  <!-- HERO -->
+  <section class="hero" id="hero">
+    <div class="hero-bg" aria-hidden="true">
+      <div class="hero-grid-bg"></div>
+      <div class="hero-glow"></div>
+      <div class="hero-glow-2"></div>
+    </div>
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="pulse"></span> Go Intelligent Fixer · open source</p>
+        <h1>The coding agent that <span class="accent">heals</span> itself.</h1>
+        <p class="lede">GIF is a terminal coding agent written from scratch in Go. It plans, edits, runs your checker, and when the test goes red it does what most agents don't: rolls back to a checkpoint, re-plans from evidence, and tries again.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#install">Install GIF
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h9M8.5 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="#what">See what's inside</a>
+        </div>
+        <ul class="meta-row">
+          <li>MIT</li>
+          <li>28 providers</li>
+          <li>Local by default</li>
+          <li>No Python wrapper</li>
+        </ul>
+      </div>
+
+      <div class="term-wrap">
+        <div class="term" id="term">
+          <div class="term-head">
+            <div class="term-head-left"><span class="term-dot"></span> gif run -tui</div>
+            <span class="term-status" id="termStatus">healing</span>
+          </div>
+          <div class="term-body" id="termBody">
+            <span class="tl c-cmd" data-at="0" data-rail="12">$ gif run -tui</span>
+            <span class="tl c-dim" data-at="350" data-rail="14">relayops · go.mod · checker: go test ./...</span>
+            <span class="tl c-dim" data-at="850" data-rail="20">plan 3 steps</span>
+            <span class="tl c-dim" data-at="1050" data-rail="22">  1 reproduce the handler</span>
+            <span class="tl c-dim" data-at="1200" data-rail="24">  2 patch the loop guard</span>
+            <span class="tl c-dim" data-at="1350" data-rail="26">  3 verify with the checker</span>
+            <span class="tl" data-at="1850" data-rail="34">▸ exec go test ./...</span>
+            <span class="tl c-fail" data-at="2250" data-rail="40">  ✗ FAIL loop_test.go:118</span>
+            <span class="tl c-fail" data-at="2400" data-rail="41">    expected 3 turns, got 5</span>
+            <span class="tl c-heal" data-at="3000" data-rail="28" data-label="04 · restored">↺ heal loop detected · restore 04</span>
+            <span class="tl c-dim" data-at="3350" data-rail="32">  re-plan · +1 lesson queued</span>
+            <span class="tl" data-at="3900" data-rail="55">▸ exec go test ./...</span>
+            <span class="tl c-ok" data-at="4400" data-rail="82">  ✓ ok github.com/KunjShah95/gif</span>
+            <span class="tl c-ok" data-at="4800" data-rail="100" data-label="06 · verified">▸ done verified · 14.2k tok · $0.03</span>
+            <span class="tl c-dim" data-at="5150" data-rail="100">sleep queued · 2 lessons<span class="caret" aria-hidden="true"></span></span>
+          </div>
+          <div class="term-rail">
+            <span>checkpoint</span>
+            <div class="rail-track" aria-hidden="true"><div class="rail-fill" id="railFill"></div></div>
+            <span class="rail-label" id="railLabel"><b>01</b> · stable</span>
+          </div>
+        </div>
+        <div class="term-foot">
+          <span class="term-caption">One run. One failure. One recovery.</span>
+          <button class="replay" id="replay" type="button" aria-label="Replay the terminal animation">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.46-3.54" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M13 2.5V6H9.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Replay
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PROVIDER MARQUEE -->
+  <div class="marquee-band" aria-hidden="true">
+    <div class="marquee">
+      <div class="marquee-set">
+        <span class="marquee-item">OpenAI</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Anthropic</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Gemini</span><span class="marquee-sep"></span>
+        <span class="marquee-item">DeepSeek</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Qwen</span><span class="marquee-sep"></span>
+        <span class="marquee-item">GLM</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Kimi</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Mistral</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Sarvam</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Groq</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Ollama</span><span class="marquee-sep"></span>
+        <span class="marquee-item">vLLM</span><span class="marquee-sep"></span>
+        <span class="marquee-item">llama.cpp</span><span class="marquee-sep"></span>
+      </div>
+      <div class="marquee-set">
+        <span class="marquee-item">OpenAI</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Anthropic</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Gemini</span><span class="marquee-sep"></span>
+        <span class="marquee-item">DeepSeek</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Qwen</span><span class="marquee-sep"></span>
+        <span class="marquee-item">GLM</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Kimi</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Mistral</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Sarvam</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Groq</span><span class="marquee-sep"></span>
+        <span class="marquee-item">Ollama</span><span class="marquee-sep"></span>
+        <span class="marquee-item">vLLM</span><span class="marquee-sep"></span>
+        <span class="marquee-item">llama.cpp</span><span class="marquee-sep"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- WHAT IT DOES -->
+  <section class="section" id="what">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <p class="kicker"><span class="num">01</span> What it does</p>
+        <h2>A coding agent where the harness is the product.</h2>
+        <p class="section-lede">Most agents are a model wrapped in a loop. GIF is the loop, the tools, the recovery, and the evaluation harness, implemented in Go and measured against each other. It runs in your terminal, speaks MCP, and treats failure as something to recover from rather than something to report.</p>
+      </div>
+
+      <div class="bento">
+        <article class="card span-7 tall" data-reveal>
+          <div class="card-top">
+            <h3>The loop, with receipts</h3>
+            <span class="card-num">01</span>
+          </div>
+          <p>ReAct by default. Plan-and-execute with <code>-plan</code>. A reflection pass when a step fails. Every turn, tool call and heal action is written to a run transcript you can replay, so the agent's reasoning is auditable instead of magic.</p>
+          <div class="card-visual">
+            <div class="flow" aria-hidden="true">
+              <span class="flow-chip on">plan</span><span class="flow-arrow">→</span>
+              <span class="flow-chip">act</span><span class="flow-arrow">→</span>
+              <span class="flow-chip">verify</span><span class="flow-arrow">→</span>
+              <span class="flow-chip">reflect</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card span-5 tall" data-reveal style="--d:.06s">
+          <div class="card-top">
+            <h3>MCP-native, both directions</h3>
+            <span class="card-num">02</span>
+          </div>
+          <p>GIF consumes external MCP tool servers and ships its own coding-tools MCP server. Plugins from <code>gif.yaml</code> merge into the same tool interface as the native tools.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="mcp-row"><span class="node">gif</span><span class="wire">⇄</span><span class="node acid">MCP</span><span class="wire">⇄</span><span class="node">tools</span></div>
+            <div class="mcp-row" style="margin-top:8px"><span class="node">gif</span><span class="wire">⇄</span><span class="node acid">MCP</span><span class="wire">⇄</span><span class="node">servers</span></div>
+            <div class="mcp-note">stdio + streamable HTTP</div>
+          </div>
+        </article>
+
+        <article class="card span-5" data-reveal>
+          <div class="card-top">
+            <h3>Checkpoint before every mutation</h3>
+            <span class="card-num">03</span>
+          </div>
+          <p>Each mutating tool call snapshots the workspace first. A bad edit costs one tool call to undo, not an entire run.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="stack">
+              <span class="stack-bar">checkpoint 03 · stable</span>
+              <span class="stack-bar">checkpoint 04 · stable</span>
+              <span class="stack-bar restore">↺ restore 04 · re-plan</span>
+              <span class="stack-bar">checkpoint 05 · running</span>
+            </div>
+          </div>
+        </article>
+
+        <article class="card span-7" data-reveal style="--d:.06s">
+          <div class="card-top">
+            <h3>It sleeps on your failures</h3>
+            <span class="card-num">04</span>
+          </div>
+          <p>Between tasks, GIF replays old traces and consolidates them into lessons: what failed, in what context, and what fixed it. Contradicted lessons decay. The good ones get injected into the next run.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="lesson">
+              <div class="lesson-top"><span>lesson / 012</span><span class="lesson-score">+2 uses</span></div>
+              <p>“go test times out in this repo → target the package with -short.”</p>
+              <div class="lesson-bar"><i style="width:78%"></i></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card span-4" data-reveal>
+          <div class="card-top">
+            <h3>28 providers, one interface</h3>
+            <span class="card-num">05</span>
+          </div>
+          <p>Frontier, open-weight, or local. Swap models per role without rewriting the harness.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="stat"><strong>28</strong><span>providers<br>one client</span></div>
+          </div>
+        </article>
+
+        <article class="card span-4" data-reveal style="--d:.06s">
+          <div class="card-top">
+            <h3>Local by default</h3>
+            <span class="card-num">06</span>
+          </div>
+          <p>Sessions, traces and lessons live on your machine. <code>gif privacy</code> shows exactly what can leave the device.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="local-line"><span class="local-dot"></span> on this machine</div>
+            <div class="local-list">sessions · traces · lessons<br>sqlite · no telemetry</div>
+          </div>
+        </article>
+
+        <article class="card span-4" data-reveal style="--d:.12s">
+          <div class="card-top">
+            <h3>Measured, not vibes</h3>
+            <span class="card-num">07</span>
+          </div>
+          <p>Golden tasks, ablations and cost budgets. Healing can be switched off, so its contribution is proven rather than assumed.</p>
+          <div class="card-visual" aria-hidden="true">
+            <div class="bars"><i style="height:32%"></i><i style="height:56%"></i><i class="on" style="height:84%"></i><i style="height:64%"></i><i style="height:44%"></i></div>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- SELF-HEALING -->
+  <section class="section" id="heal">
+    <div class="wrap heal-grid">
+      <div class="heal-intro" data-reveal>
+        <p class="kicker"><span class="num">02</span> Self-healing</p>
+        <h2>Failure is an input, not an ending.</h2>
+        <p class="section-lede">Healing escalates only as far as it needs to. Cheap fixes run first; model turns are spent only when the error actually needs reasoning. Every heal is logged, and the whole ladder is ablatable.</p>
+        <a class="text-link" href="#sleep">Then it consolidates <span aria-hidden="true">→</span></a>
+      </div>
+
+      <div class="ladder">
+        <div class="ladder-row" data-reveal>
+          <span class="lvl">L0</span>
+          <div><h3>Harness retry</h3><p>Transient 429s, timeouts and flakes get backoff with jitter. No model turn is spent on a network hiccup.</p></div>
+          <span class="tag">0 tokens</span>
+        </div>
+        <div class="ladder-row" data-reveal style="--d:.04s">
+          <span class="lvl">L1</span>
+          <div><h3>In-loop recovery</h3><p>A structured tool error comes back with a hint, so the next turn can correct itself instead of repeating the mistake.</p></div>
+          <span class="tag">1 turn</span>
+        </div>
+        <div class="ladder-row" data-reveal style="--d:.08s">
+          <span class="lvl">L2</span>
+          <div><h3>Reflection + retry</h3><p>A critic pass diagnoses why the step failed and revises the plan. Capped at three reflections per step.</p></div>
+          <span class="tag">capped</span>
+        </div>
+        <div class="ladder-row" data-reveal style="--d:.12s">
+          <span class="lvl">L3</span>
+          <div><h3>Checkpoint restore</h3><p>Roll the workspace back to the last good git snapshot and re-plan from evidence, not from a polluted context.</p></div>
+          <span class="tag">milliseconds</span>
+        </div>
+        <div class="ladder-row" data-reveal style="--d:.16s">
+          <span class="lvl">L4</span>
+          <div><h3>Strategy switch</h3><p>The supervisor changes files, changes approach, or routes the work to another worker when the plan itself is wrong.</p></div>
+          <span class="tag">re-plan</span>
+        </div>
+        <div class="ladder-row" data-reveal style="--d:.2s">
+          <span class="lvl">L5</span>
+          <div><h3>Graceful escalation</h3><p>A partial handoff: what is done, what remains, what is blocking. The run never dies silently with your work inside it.</p></div>
+          <span class="tag">human</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SLEEP -->
+  <section class="section" id="sleep">
+    <div class="wrap">
+      <div class="sleep-panel" data-reveal>
+        <div class="sleep-grid">
+          <div>
+            <p class="kicker"><span class="num">03</span> Sleep-time consolidation</p>
+            <h2>It gets better while you're away.</h2>
+            <p class="section-lede">Expensive reflection happens offline, not inside your run. GIF replays recent traces with a cheap model, extracts a lesson from each failed step, merges duplicates, prunes contradictions, refreshes the code index, and probes itself. The next live run starts smarter and cheaper.</p>
+            <div class="install-meta">
+              <span>gif sleep</span>
+              <span>no weight changes</span>
+              <span>logged + reversible</span>
+            </div>
+          </div>
+          <ol class="cycle">
+            <li class="cycle-step"><div class="cycle-num">01</div><h3>Replay</h3><p>Read recent traces. No LLM calls yet.</p></li>
+            <li class="cycle-step"><div class="cycle-num">02</div><h3>Extract</h3><p>Each failed step becomes a lesson: pattern, context, fix, evidence.</p></li>
+            <li class="cycle-step"><div class="cycle-num">03</div><h3>Consolidate</h3><p>Merge duplicates. Score by outcome. Prune what stopped working.</p></li>
+            <li class="cycle-step"><div class="cycle-num">04</div><h3>Re-index</h3><p>Refresh the code graph for files that changed.</p></li>
+            <li class="cycle-step"><div class="cycle-num">05</div><h3>Probe</h3><p>Run cheap self-tests and log the deltas.</p></li>
+            <li class="cycle-step"><div class="cycle-num">06</div><h3>Report</h3><p>Lessons added or pruned, index stats, probe results.</p></li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DEMO -->
+  <section class="section" id="demo">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <p class="kicker"><span class="num">04</span> See it run</p>
+        <h2>The terminal, unedited.</h2>
+        <p class="section-lede">Compose a task, watch the transcript, keep the session panel open. TODO and changed files sit beside the run, not in a separate window.</p>
+      </div>
+      <figure class="demo-frame" data-reveal>
+        <img src="assets/gif-demo.gif" alt="Animated demo of the GIF terminal UI: typing a task, the run transcript with tool calls, and the session panel showing TODO and FILES." loading="lazy" />
+        <figcaption class="demo-cap"><span><b>gif</b> 0.9 · bubble tea TUI</span><span>compose → run → session</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <!-- PROVIDERS -->
+  <section class="section" id="providers">
+    <div class="wrap">
+      <div class="section-head" data-reveal>
+        <p class="kicker"><span class="num">05</span> Providers</p>
+        <h2>Bring your own model. Or run it on your laptop.</h2>
+        <p class="section-lede">One provider-agnostic client, 28 registered providers, and any OpenAI-compatible endpoint. Keys live in the auth store or the environment, never in <code>gif.yaml</code>.</p>
+      </div>
+      <div class="provider-cloud" data-reveal>
+        <span class="provider-pill">OpenAI</span>
+        <span class="provider-pill">Anthropic</span>
+        <span class="provider-pill">Google Gemini</span>
+        <span class="provider-pill">xAI</span>
+        <span class="provider-pill">Groq</span>
+        <span class="provider-pill">Mistral</span>
+        <span class="provider-pill">DeepSeek</span>
+        <span class="provider-pill">Qwen</span>
+        <span class="provider-pill">Zhipu GLM</span>
+        <span class="provider-pill">Moonshot Kimi</span>
+        <span class="provider-pill">Sarvam</span>
+        <span class="provider-pill">Ollama</span>
+        <span class="provider-pill">Azure</span>
+        <span class="provider-pill">GitHub Models</span>
+        <span class="provider-pill">Hugging Face</span>
+        <span class="provider-pill">Together</span>
+        <span class="provider-pill">Fireworks</span>
+        <span class="provider-pill">Cerebras</span>
+        <span class="provider-pill">Perplexity</span>
+        <span class="provider-pill">Cohere</span>
+        <span class="provider-pill">vLLM</span>
+        <span class="provider-pill">llama.cpp</span>
+        <span class="provider-pill">LiteLLM</span>
+        <span class="provider-pill">OpenRouter</span>
+        <span class="provider-pill more">+ any OpenAI-compatible endpoint</span>
+      </div>
+      <p class="provider-note"><b>gif providers</b> · <b>gif models</b> · <b>gif auth</b> · <b>gif doctor</b></p>
+    </div>
+  </section>
+
+  <!-- INSTALL -->
+  <section class="section" id="install" style="border-bottom:0">
+    <div class="wrap install-grid">
+      <div data-reveal>
+        <p class="kicker"><span class="num">06</span> Install</p>
+        <h2>One binary. No runtime.</h2>
+        <p class="section-lede">Go compiles to a single static binary. No Node, no Python, no virtualenv. Download a release, or install it with the Go toolchain you already have.</p>
+        <div class="install-meta">
+          <span>Windows · macOS · Linux</span>
+          <span>Go ≥ 1.24</span>
+          <span>MIT</span>
+        </div>
+      </div>
+
+      <div class="install-card" data-reveal style="--d:.08s">
+        <div class="tabs" role="tablist" aria-label="Install methods">
+          <button class="tab active" role="tab" aria-selected="true" aria-controls="panel-go" id="tab-go" data-tab="go">Go install</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="panel-release" id="tab-release" data-tab="release" tabindex="-1">Release binary</button>
+          <button class="tab" role="tab" aria-selected="false" aria-controls="panel-source" id="tab-source" data-tab="source" tabindex="-1">From source</button>
+          <button class="copy" id="copyBtn" type="button">
+            <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 5.5v-1a1.5 1.5 0 0 0-1.5-1.5H4.5A1.5 1.5 0 0 0 3 4.5V9a1.5 1.5 0 0 0 1.5 1.5h1" stroke="currentColor" stroke-width="1.3"/></svg>
+            <span id="copyLabel" aria-live="polite">Copy</span>
+          </button>
+        </div>
+
+        <div class="code-panel active" id="panel-go" role="tabpanel" aria-labelledby="tab-go">
+<pre><span class="cm"># one command, if you already have Go</span>
+go install github.com/KunjShah95/gif/cmd/gif@latest
+
+<span class="cm"># verify keys, models, checker and TTY</span>
+gif doctor
+
+<span class="cm"># start a session in any repository</span>
+gif run -tui</pre>
+        </div>
+
+        <div class="code-panel" id="panel-release" role="tabpanel" aria-labelledby="tab-release">
+<pre><span class="cm"># download the archive for your OS from Releases,</span>
+<span class="cm"># unzip, then put gif (gif.exe on Windows) on PATH</span>
+
+gif doctor
+gif run -tui <span class="dim">-provider</span> ollama <span class="dim">-model</span> qwen3.5-coder:latest</pre>
+        </div>
+
+        <div class="code-panel" id="panel-source" role="tabpanel" aria-labelledby="tab-source">
+<pre>git clone https://github.com/KunjShah95/gif
+<span class="hl">cd</span> gif
+go build -o gif ./cmd/gif
+
+<span class="cm"># build, vet, test, then run the golden suite</span>
+go build ./... && go vet ./... && go test ./...
+./gif eval -tasks evals/tasks</pre>
+        </div>
+
+        <div class="install-foot"><span><b>offline tests</b> · deterministic fake LLM</span><span>no API key required</span></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-top">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="GIF home">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M20 12a8 8 0 1 1-2.34-5.66" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <path d="M20 3.5V8h-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="brand-word">gif</span>
+        </a>
+        <p>Go Intelligent Fixer. A self-healing, MCP-native coding agent, written in Go from the loop up.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Product</h4>
+        <a href="#what">What it does</a>
+        <a href="#heal">Self-healing</a>
+        <a href="#sleep">Sleep cycle</a>
+        <a href="#providers">Providers</a>
+        <a href="#install">Install</a>
+      </div>
+      <div class="footer-col">
+        <h4>Docs</h4>
+        <a href="https://github.com/KunjShah95/gif/blob/main/README.md">README</a>
+        <a href="https://github.com/KunjShah95/gif/blob/main/docs/21-install-and-run.md">Install &amp; run</a>
+        <a href="https://github.com/KunjShah95/gif/blob/main/docs/03-hld.md">Architecture</a>
+        <a href="https://github.com/KunjShah95/gif/blob/main/docs/09-evaluation-and-observability.md">Evaluations</a>
+      </div>
+      <div class="footer-col">
+        <h4>Elsewhere</h4>
+        <a href="https://github.com/KunjShah95/gif">GitHub</a>
+        <a href="https://github.com/KunjShah95/gif/releases">Releases</a>
+        <a href="https://github.com/KunjShah95/gif/blob/main/LICENSE">MIT License</a>
+      </div>
+    </div>
+    <div class="footer-word" aria-hidden="true">gif<span>.</span></div>
+    <div class="footer-bottom">
+      <span>© 2026 GIF · built in Go, not wrapped in Python</span>
+      <span>no telemetry · local by default</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /* nav border on scroll */
+  const nav = document.getElementById('nav');
+  const onScroll = () => nav.classList.toggle('scrolled', window.scrollY > 8);
+  onScroll();
+  window.addEventListener('scroll', onScroll, { passive: true });
+
+  /* hero spotlight */
+  const hero = document.getElementById('hero');
+  if (hero && !reduce) {
+    hero.addEventListener('pointermove', (e) => {
+      const r = hero.getBoundingClientRect();
+      hero.style.setProperty('--mx', `${e.clientX - r.left}px`);
+      hero.style.setProperty('--my', `${e.clientY - r.top}px`);
+    });
+  }
+
+  /* scroll reveal */
+  const revealEls = document.querySelectorAll('[data-reveal]');
+  if ('IntersectionObserver' in window && !reduce) {
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -8% 0px' });
+    revealEls.forEach((el) => io.observe(el));
+  } else {
+    revealEls.forEach((el) => el.classList.add('in'));
+  }
+
+  /* terminal timeline */
+  const termBody = document.getElementById('termBody');
+  const railFill = document.getElementById('railFill');
+  const railLabel = document.getElementById('railLabel');
+  const replay = document.getElementById('replay');
+  const lines = termBody ? [...termBody.querySelectorAll('.tl')] : [];
+  const timers = [];
+  let played = false;
+
+  const setRail = (pct, label) => {
+    railFill.style.width = `${pct}%`;
+    if (label) {
+      const [num, ...rest] = label.split('·');
+      railLabel.innerHTML = `<b>${num.trim()}</b> · ${rest.join('·').trim()}`;
+    }
+  };
+
+  const play = () => {
+    timers.forEach(clearTimeout);
+    timers.length = 0;
+    replay.classList.remove('show');
+    lines.forEach((l) => l.classList.remove('on'));
+    setRail(0, '01 · stable');
+    const last = lines.reduce((max, l) => Math.max(max, Number(l.dataset.at) || 0), 0);
+    lines.forEach((l) => {
+      const at = Number(l.dataset.at) || 0;
+      timers.push(setTimeout(() => {
+        l.classList.add('on');
+        if (l.dataset.rail) setRail(Number(l.dataset.rail), l.dataset.label);
+      }, at));
+    });
+    timers.push(setTimeout(() => replay.classList.add('show'), last + 700));
+  };
+
+  if (lines.length) {
+    if (reduce) {
+      lines.forEach((l) => l.classList.add('on'));
+      setRail(100, '06 · verified');
+    } else {
+      const start = () => {
+        if (played) return;
+        played = true;
+        play();
+      };
+      if ('IntersectionObserver' in window) {
+        const tio = new IntersectionObserver((entries) => {
+          entries.forEach((e) => { if (e.isIntersecting) { start(); tio.disconnect(); } });
+        }, { threshold: 0.35 });
+        tio.observe(termBody);
+      } else {
+        start();
+      }
+      replay.addEventListener('click', play);
+    }
+  }
+
+  /* install tabs */
+  const tabs = [...document.querySelectorAll('.tab')];
+  const panels = [...document.querySelectorAll('.code-panel')];
+  const activate = (tab) => {
+    tabs.forEach((t) => {
+      const on = t === tab;
+      t.classList.toggle('active', on);
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+    });
+    panels.forEach((p) => p.classList.toggle('active', p.id === `panel-${tab.dataset.tab}`));
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => activate(tab));
+    tab.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      next.focus();
+      activate(next);
+    });
+  });
+
+  /* copy */
+  const copyBtn = document.getElementById('copyBtn');
+  const copyLabel = document.getElementById('copyLabel');
+  copyBtn.addEventListener('click', async () => {
+    const active = document.querySelector('.code-panel.active');
+    if (!active) return;
+    try {
+      await navigator.clipboard.writeText(active.innerText.trim());
+      copyLabel.textContent = 'Copied';
+    } catch {
+      copyLabel.textContent = 'Select it';
+    }
+    setTimeout(() => { copyLabel.textContent = 'Copy'; }, 1800);
+  });
+})();
+</script>
+</body>
+</html>

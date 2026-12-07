@@ -1,0 +1,88 @@
+# 18 — OpenCode TUI: What We Studied on GitHub and Implemented in GIF
+
+Source inspected: `anomalyco/opencode` (dev branch), `packages/tui/src/`
+(TypeScript/Solid on OpenTUI), plus `packages/session-ui`, `packages/theme`.
+GIF is Go+Bubble Tea, so these are **pattern equivalents**, not copied code.
+
+## OpenCode structure observed
+
+```
+packages/tui/src/
+  app.tsx                      root layout / routing / keybinds
+  component/
+    command-palette.tsx        Ctrl+P palette
+    dialog-model/status/mcp/session-list/theme-list/...   modal dialogs
+    prompt/index.tsx           prompt editor (78KB)
+    prompt/autocomplete.tsx    /commands + @file mentions popup
+    prompt/history.tsx         prompt history ↑/↓
+    session-frame.tsx          session layout frame
+    session-tabs.tsx           session tab rail
+    patch-diff.tsx             diff rendering in transcript
+    logo.tsx                   splash/welcome logo
+    spinner.tsx, shimmer-text.tsx, fade-in-text.tsx
+  feature-plugins/
+    home/footer.tsx
+    prompt/{footer,btw,goal}.tsx
+    sidebar/{context,todo,mcp,limit,footer}.tsx     ← sidebar panels
+    system/{diff-viewer,stats,notifications}.tsx
+  context/{panel,permission,program-status,keymap,theme,...}.tsx
+```
+
+## GIF equivalents (internal/tui/*.go)
+
+| OpenCode (TS/OpenTUI) | GIF (Go/Bubble Tea) |
+|-----------------------|---------------------|
+| `app.tsx` root + keymap | `run.go`/`compose.go` Update loops + global keys (`` ` `` console, `/` search, tab focus) |
+| `session-frame` + tabs | Transcript / Changes / Session **TabSelect** + bordered ScrollBoxes |
+| `prompt/index` editor | Textarea in titled **Task** box; Output box above with follow/paused state |
+| `prompt/autocomplete` | `/` command suggestions overlay above the Task box (tab/enter complete, ↑↓ select) |
+| `prompt/history` | ↑/↓ history while box empty/recalled |
+| `command-palette` (Ctrl+P) | Picker modal (`overlayPicker`) with filterable model/provider Selects |
+| `dialog-model/mcp/status` | Slash commands + Select pickers (`/model` async list, `/provider`, `/status` card) |
+| `sidebar/todo` | Session panel **TODO** section from plan/step events (▶ current, ✓ done) |
+| `sidebar/context` | Session panel: provider/model/task/elapsed |
+| `sidebar/mcp` | Session panel tools/checks/checkpoints counters (RUN) |
+| `sidebar/limit` | Session panel progress bar (turns/max) + tokens |
+| `sidebar/footer` | Session panel KEYS section |
+| `dialog-workspace-file-changes` / system diff-viewer | **FILES** section (changed files from write_file events) + Changes tab with RenderDiff patches |
+| `patch-diff.tsx` | `diff.go` RenderDiff + diff.go coloring in transcript |
+| `logo.tsx` / splash | `asciifont.go` + welcome view in compose |
+| `spinner/shimmer` | Bubbles spinner + waiting state (last-event timer) |
+| `program-status` / notifications | Status bar + toast notifications (top-right overlay, TTL) |
+| `theme` package | `theme.go` tokens from OpenTUI documented defaults (SelBg, diff Add/Del, accents) |
+| dialogs (session list etc.) | *Deliberate non-copy:* GIF is single-run CLI — sessions are run dirs on disk (`gif restore`), views are tabs, not parallel server sessions |
+
+## FormatEvent contract (payload.go)
+
+The run screen is driven by `FormatEvent(kind, payload)`:
+tool events become compact heads (`⚙ tool target`) and carry structured
+`Code` (read/write file content, syntax-highlighted), `Diff` (unified patches),
+`Path/Filetype`; side events (checkpoint saves, passing checks, policy asks)
+route to the console via `IsSideEvent`; failures get `errorHint` one-liners
+(e.g. Ollama refused → "start it with `ollama serve`"). Plan/step events feed
+the TODO panel; write_file events feed FILES — both rendered in the Session
+sidebar/tab (`sessionText`), mirroring OpenCode's sidebar feature-plugins.
+
+## Persistent session prompt (gif 0.6.0)
+
+OpenCode's session screen keeps its prompt docked at the bottom forever:
+submit → answer streams above → prompt is ready for the next message.
+GIF's run screen now works the same way (`session_prompt.go`):
+
+- The **Task box is always visible** — while typing, while a run streams
+  (typing queues one pending task), and after Done (focus returns to it).
+- Multi-task sessions: each submit is a new run (new run-id/store dir) in
+  the same program/transcript; conversational history (last 5 task/answer
+  pairs) is carried into subsequent runs (`Options.History`).
+- Focus cycles content → tabs → prompt (Tab); Esc in the prompt blurs back
+  to content; Ctrl+C quits from anywhere. Slash commands, Ctrl+R dictate,
+  Ctrl+T speak, Ctrl+V/drop image attach all work from the docked prompt.
+- `gif run -tui` is now this single session program (the old compose
+  program is superseded); with `-task` it auto-submits once on start.
+
+## Deliberate differences (documented, not accidental)
+
+- No multi-session server/tabs (GIF: one run per invocation; history on disk).
+- No plugin slots yet (doc 08/14 MCP+A2A are GIF's extension points instead).
+- Mouse support: wheel scroll + tab clicks (Shift-drag native selection),
+  not full OpenTUI pointer event routing.

@@ -1,0 +1,185 @@
+"use client";
+
+import { motion } from "framer-motion";
+import type { ReactNode } from "react";
+import { SectionHead } from "./SectionHead";
+
+const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
+function Tile({
+  className,
+  title,
+  delay = 0,
+  children,
+  visual,
+}: {
+  className?: string;
+  title: string;
+  delay?: number;
+  children: ReactNode;
+  visual: ReactNode;
+}) {
+  return (
+    <motion.article
+      className={`tile ${className ?? ""}`}
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, margin: "0px 0px -8% 0px" }}
+      transition={{ duration: 0.8, delay, ease: EASE }}
+    >
+      <div className="tile-media" aria-hidden="true">
+        {visual}
+      </div>
+      <div className="tile-cap">
+        <h3>{title}</h3>
+        <p>{children}</p>
+      </div>
+    </motion.article>
+  );
+}
+
+export function What() {
+  return (
+    <section className="section" id="what">
+      <div className="wrap">
+        <SectionHead
+          label="What it does"
+          title={
+            <>
+              The harness <em>is</em> the product.
+            </>
+          }
+          lede="GIF is the loop, the tools, the recovery and the evaluation harness, written in Go and measured against each other."
+        />
+
+        <div className="tiles">
+          <Tile
+            className="t-7"
+            title="The loop, with receipts"
+            visual={
+              <div className="v-flow">
+                <span className="chip on">plan</span>
+                <span className="arrow" />
+                <span className="chip">act</span>
+                <span className="arrow" />
+                <span className="chip">verify</span>
+                <span className="arrow" />
+                <span className="chip">reflect</span>
+              </div>
+            }
+          >
+            ReAct by default, plan-and-execute with <code>-plan</code>, and a reflection pass when a
+            step fails. Every turn lands in a replayable transcript.
+          </Tile>
+
+          <Tile
+            className="t-5"
+            title="MCP in both directions"
+            delay={0.06}
+            visual={
+              <div className="v-mcp">
+                <span className="node">external servers</span>
+                <span className="link" />
+                <span className="node core">gif</span>
+                <span className="link" />
+                <span className="node">your editor</span>
+              </div>
+            }
+          >
+            It consumes MCP tool servers and ships its own. Plugins from <code>gif.yaml</code> join
+            the same tool interface.
+          </Tile>
+
+          <Tile
+            className="t-4"
+            title="Checkpoint before every write"
+            visual={
+              <ol className="v-stack">
+                <li>checkpoint 03</li>
+                <li>checkpoint 04</li>
+                <li className="restore">restore 04 · re-plan</li>
+                <li className="dim">checkpoint 05</li>
+              </ol>
+            }
+          >
+            Each mutating tool call snapshots the workspace first, so a bad edit costs one call to
+            undo.
+          </Tile>
+
+          <Tile
+            className="t-8"
+            title="It sleeps on its failures"
+            delay={0.06}
+            visual={
+              <div className="v-lesson">
+                <div className="v-lesson-top">
+                  <span>lesson 012</span>
+                  <span>used 2× · kept</span>
+                </div>
+                <p>
+                  “<code>go test</code> times out in this repo. Target the package and pass{" "}
+                  <code>-short</code>.”
+                </p>
+                <div className="v-meter">
+                  <i style={{ width: "78%" }} />
+                </div>
+              </div>
+            }
+          >
+            Between tasks it replays old traces into lessons, decays the ones that stopped working,
+            and feeds the good ones into your next run.
+          </Tile>
+
+          <Tile
+            className="t-4"
+            title="Any model you like"
+            visual={
+              <div className="v-stat">
+                <strong>28</strong>
+                <span>providers behind one client</span>
+              </div>
+            }
+          >
+            Frontier, open-weight or local, chosen per role without touching the harness.
+          </Tile>
+
+          <Tile
+            className="t-4"
+            title="Stays on your machine"
+            delay={0.06}
+            visual={
+              <div className="v-local">
+                <code>$ gif privacy</code>
+                <span>sessions · local sqlite</span>
+                <span>traces · local sqlite</span>
+                <span>lessons · local sqlite</span>
+                <span className="v-local-ok">nothing leaves except model calls</span>
+              </div>
+            }
+          >
+            Sessions, traces and lessons live in a local database, and one command shows what can
+            leave.
+          </Tile>
+
+          <Tile
+            className="t-4"
+            title="Measured, not assumed"
+            delay={0.12}
+            visual={
+              <div className="v-bars">
+                <span style={{ height: "34%" }} />
+                <span style={{ height: "52%" }} />
+                <span className="on" style={{ height: "86%" }} />
+                <span style={{ height: "61%" }} />
+                <span style={{ height: "43%" }} />
+              </div>
+            }
+          >
+            Golden tasks, ablations and cost budgets. Healing can be switched off to prove what it
+            adds.
+          </Tile>
+        </div>
+      </div>
+    </section>
+  );
+}

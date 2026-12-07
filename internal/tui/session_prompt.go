@@ -37,6 +37,9 @@ func (m *Model) promptBoxH() int { return m.prompt.Height() + 2 }
 // EnableSessionPrompt turns the run screen into a persistent session:
 // prompt focused, attachments from state, optional auto-submit of the
 // preset task (m.task) via Init.
+// WithWorkspace sets the footer cwd chip (OpenCode-style status bar).
+func (m Model) WithWorkspace(ws string) Model { m.workspace = ws; return m }
+
 func (m *Model) EnableSessionPrompt(st *commands.State, tts, stt audio.Client, submit func(task string, images []string, plan bool), resume func(id string) error) {
 	m.cmdState = st
 	m.tts, m.stt = tts, stt
@@ -169,7 +172,11 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 	if m.cmdState != nil {
 		m.cmdState.Task = v
 	}
-	m.transcript.Append(userMsgStyle.Render("❯ " + truncate(v, 180)))
+	ww := m.width - m.sidebarWidth()
+	if ww < 20 {
+		ww = 20
+	}
+	m.transcript.Append(userMsgStyle.Width(ww).Render("❯ " + v))
 	m.running = true
 	m.turns = 0
 	m.shownTurn = 0
@@ -384,6 +391,16 @@ func (m *Model) promptBoxView(w int) string {
 			bottom += " · "
 		}
 		bottom += "mcp"
+	}
+	if m.cmdState != nil {
+		prov := orDash(m.cmdState.Provider)
+		if m.cmdState.Model != "" {
+			prov += " · " + m.cmdState.Model
+		}
+		if bottom != "" {
+			bottom += " · "
+		}
+		bottom += prov
 	}
 	return Box(m.prompt.View(), w, m.promptBoxH(), BoxOpts{
 		Title: title, BottomTitle: bottom, BottomAlign: lipgloss.Right,

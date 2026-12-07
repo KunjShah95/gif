@@ -45,7 +45,7 @@ import (
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-const version = "gif 0.9.0"
+const version = "gif 0.9.1"
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
@@ -941,6 +941,7 @@ func cmdRun(args []string) error {
 			fmt.Fprintf(os.Stderr, "resumed %s (%d messages, task: %s)\n", id, len(h), truncate(prevTask, 80))
 			return nil
 		}
+		model = model.WithWorkspace(root)
 		model.EnableSessionPrompt(cs, ttsC, sttC, submit, resumeFn)
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {

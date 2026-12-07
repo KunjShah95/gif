@@ -1,10 +1,13 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/KunjShah95/gif/internal/commands"
 )
@@ -103,5 +106,42 @@ func TestSessionPromptSlashStatus(t *testing.T) {
 	}
 	if !strings.Contains(m.transcript.PlainText(), "provider=ollama") {
 		t.Fatalf("status output missing:\n%s", m.transcript.PlainText())
+	}
+}
+
+func TestComposeWelcomeNarrowCenteredBox(t *testing.T) {
+	// OpenCode home-style: on the welcome screen the Task box is narrower
+	// than the terminal and centered, with provider · model in its footer.
+	st := &commands.State{Provider: "ollama", Model: "qwen3.5-coder:latest"}
+	cm := NewComposeWithState(context.Background(), nil, nil, "", st)
+	out, _ := cm.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	cm = out.(ComposeModel)
+	v := cm.View()
+	if !strings.Contains(ansi.Strip(v), "ollama · qwen3.5-coder:latest") {
+		t.Fatalf("prompt footer model missing:\n%s", ansi.Strip(v))
+	}
+	for _, ln := range strings.Split(v, "\n") {
+		if strings.Contains(ansi.Strip(ln), "Task") && strings.Contains(ln, "╭") {
+			if w := lipgloss.Width(strings.TrimRight(ln, " ")); w >= 160 || w < 40 {
+				t.Fatalf("welcome Task box width=%d, want centered narrower than 160", w)
+			}
+			return
+		}
+	}
+	t.Fatal("Task box border line not found")
+}
+
+func TestRunFooterWorkspaceAndDiffStats(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "fix it")
+	m = m.WithWorkspace(`C:\Users\jksha\myrepo`)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	m.onEvent(FormatEvent("tool", map[string]any{"tool": "edit_file", "args": `{"path":"add.go","old":"a - b","new":"a + b"}`, "result": "--- a/add.go\n+++ b/add.go\n@@ -1,1 +1,1 @@\n-x\n+y\n"}))
+	s := ansi.Strip(m.sessionText(40, true))
+	if !strings.Contains(s, "+1") || !strings.Contains(s, "-1") {
+		t.Fatalf("diff stats missing in session panel:\n%s", s)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "myrepo") {
+		t.Fatalf("footer cwd chip missing:\n%s", ansi.Strip(m.View()))
 	}
 }

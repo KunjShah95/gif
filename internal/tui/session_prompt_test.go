@@ -397,3 +397,57 @@ func TestSpotlightStagesFileAndSelectsModel(t *testing.T) {
 		t.Fatal("esc should close Spotlight")
 	}
 }
+
+func TestPromptQueuesWhileRunning(t *testing.T) {
+	var submitted []string
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil,
+		func(task string, _ []string, _ bool) { submitted = append(submitted, task) }, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+
+	m.running = true // a task is in flight; the box must stay editable
+	m = typeText(m, "queued one")
+	out, cmd := m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if cmd != nil {
+		t.Fatal("queueing must not start a second run")
+	}
+	m = typeText(m, "queued two")
+	out, _ = m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if len(m.pendingQ) != 2 || m.pendingQ[0] != "queued one" || m.pendingQ[1] != "queued two" {
+		t.Fatalf("queue = %v", m.pendingQ)
+	}
+	if m.prompt.Value() != "" {
+		t.Fatalf("prompt should clear after queueing, got %q", m.prompt.Value())
+	}
+	if !strings.Contains(m.View(), "2 queued") {
+		t.Fatalf("queue indicator missing from view:\n%s", m.View())
+	}
+
+	// Finishing the run dequeues the first task and starts it.
+	out, cmd = m.Update(DoneMsg{Status: "done", Turns: 1, Final: "ok"})
+	m = out.(Model)
+	if cmd == nil || !m.running || len(m.pendingQ) != 1 {
+		t.Fatalf("dequeue failed: cmd=%v running=%v queue=%v", cmd != nil, m.running, m.pendingQ)
+	}
+	cmd()
+	if len(submitted) != 1 || submitted[0] != "queued one" {
+		t.Fatalf("submitted = %v", submitted)
+	}
+}
+
+func TestCtrlXClearsQueue(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil,
+		func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	m.pendingQ = []string{"a", "b"}
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = out.(Model)
+	if len(m.pendingQ) != 0 {
+		t.Fatalf("queue = %v", m.pendingQ)
+	}
+}

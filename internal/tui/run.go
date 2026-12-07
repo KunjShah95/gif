@@ -379,9 +379,9 @@ func (m *Model) onDone(msg DoneMsg) tea.Cmd {
 	final, note := msg.Final, msg.Note
 	m.final = final
 	m.transcript.AppendRender(func(w int) string { return summaryCard(title, final, note, col, w) })
-	if m.submitFn != nil {
+	if m.submitFn != nil && len(m.pendingQ) == 0 {
 		m.transcript.Append(footerStyle.Render("next task: type in the Task box below · [ ] review tabs · tab back to content"))
-	} else {
+	} else if m.submitFn == nil {
 		m.transcript.Append(footerStyle.Render("press q, esc or enter to exit · [ ] to review changes"))
 	}
 	m.transcript.ScrollTo(1 << 30)
@@ -389,6 +389,7 @@ func (m *Model) onDone(msg DoneMsg) tea.Cmd {
 	if len(m.pendingQ) > 0 {
 		p := m.pendingQ[0]
 		m.pendingQ = m.pendingQ[1:]
+		m.transcript.Append(fg(theme.Muted).Render("dequeued: " + truncate(p, 100)))
 		return m.startSubmit(p)
 	}
 	if m.submitFn != nil {

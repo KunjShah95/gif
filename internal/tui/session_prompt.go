@@ -199,6 +199,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+k", "spotlight: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
+		row("ctrl+x", "clear queued tasks"),
 		row("↑↓", "scroll · history in prompt"),
 		row("`", "debug console"),
 		row("?", "this help"),
@@ -313,6 +314,14 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case "ctrl+k":
 		return *m, m.openSpotlight()
+	case "ctrl+x":
+		if len(m.pendingQ) == 0 {
+			return *m, m.showToast("queue is empty", true)
+		}
+		n := len(m.pendingQ)
+		m.pendingQ = nil
+		m.layout()
+		return *m, m.showToast(fmt.Sprintf("cleared %d queued task(s)", n), false)
 	case "ctrl+r":
 		return *m, m.toggleRecordCmd()
 	case "ctrl+t":
@@ -383,7 +392,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s", len(m.pendingQ), truncate(v, 100))))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x clears)", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}
@@ -402,6 +411,9 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 	}
 	m.transcript.Append(userMsgStyle.Width(ww).Render("❯ " + v))
 	m.running = true
+	// The box stays editable during the run: typing goes into a queue.
+	m.focus = focusPrompt
+	m.prompt.Focus()
 	m.turns = 0
 	m.shownTurn = 0
 	m.planSteps = nil
@@ -630,8 +642,14 @@ func (m *Model) promptBoxView(w int) string {
 		title = "Task · running (type to queue)"
 	}
 	bottom := ""
+	if n := len(m.pendingQ); n > 0 {
+		bottom = fmt.Sprintf("⏳ %d queued", n)
+	}
 	if n := len(m.attachments); n > 0 {
-		bottom = fmt.Sprintf("🖼 %d attached", n)
+		if bottom != "" {
+			bottom += " · "
+		}
+		bottom += fmt.Sprintf("🖼 %d attached", n)
 	}
 	if m.cmdState != nil && m.cmdState.MCP {
 		if bottom != "" {

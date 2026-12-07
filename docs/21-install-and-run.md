@@ -118,8 +118,16 @@ release is published; the `.sigstore.json` bundles are uploaded next to the
 artifacts. Verify one with:
 
 ```powershell
-cosign verify-blob --bundle gif_0.8.0_windows_amd64.zip.sigstore.json gif_0.8.0_windows_amd64.zip
+cosign verify-blob `
+  --bundle gif_0.8.0_windows_amd64.zip.sigstore.json `
+  --certificate-identity-regexp '^https://github.com/KunjShah95/gif/.github/workflows/release.yml@refs/tags/v' `
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com `
+  gif_0.8.0_windows_amd64.zip
 ```
+
+The identity/issuer constraints are required for keyless verification: they
+pin the signature to this repository's release workflow instead of any
+OIDC-issued certificate.
 
 Installed users can ask for updates without leaving the terminal:
 `gif update -check` (compares against the latest GitHub release; it never

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -162,6 +163,65 @@ func TestHTTPHandlerRejectsNonJSONContentType(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnsupportedMediaType {
 		t.Fatalf("text/plain status = %d", resp.StatusCode)
+	}
+}
+
+// The HTTP client must complete the initialize handshake and echo the
+// session id on every later request.
+func TestHTTPClientSessionHandshake(t *testing.T) {
+	var sawInit, sawNotif, sawSession bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			sawInit = true
+			if got := r.Header.Get("Mcp-Session-Id"); got != "" {
+				t.Errorf("initialize sent a session id: %q", got)
+			}
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{}}`, req.ID)
+		case "notifications/initialized":
+			sawNotif = true
+			if got := r.Header.Get("Mcp-Session-Id"); got != "sess-1" {
+				t.Errorf("notification session = %q", got)
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			sawSession = r.Header.Get("Mcp-Session-Id") == "sess-1"
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"tools":[]}}`, req.ID)
+		default:
+			t.Errorf("unexpected method %q", req.Method)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := DialHTTPToken(context.Background(), srv.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ListTools(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !sawInit || !sawNotif || !sawSession {
+		t.Fatalf("handshake incomplete: init=%v notif=%v session=%v", sawInit, sawNotif, sawSession)
+	}
+}
+
+// A cancelled run must cancel in-flight remote MCP calls.
+func TestHTTPClientRespectsContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	c := &HTTPClient{URL: srv.URL, next: 1}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.ListTools(ctx); err == nil {
+		t.Fatal("expected a context error, got nil")
 	}
 }
 

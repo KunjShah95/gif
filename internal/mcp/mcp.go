@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
@@ -309,16 +308,18 @@ func listTools(call func(string, any) (json.RawMessage, error)) ([]llm.ToolSchem
 
 // ToolFunc adapts the MCP client to the agent loop's tool interface.
 func (c *Client) ToolFunc() func(ctx context.Context, call llm.ToolCall) (string, error) {
-	return toolFunc(c.call)
+	return toolFunc(func(_ context.Context, method string, params any) (json.RawMessage, error) {
+		return c.call(method, params)
+	})
 }
 
-func toolFunc(call func(string, any) (json.RawMessage, error)) func(ctx context.Context, tc llm.ToolCall) (string, error) {
+func toolFunc(call func(context.Context, string, any) (json.RawMessage, error)) func(ctx context.Context, tc llm.ToolCall) (string, error) {
 	return func(ctx context.Context, tc llm.ToolCall) (string, error) {
 		var args json.RawMessage = tc.Args
 		if len(args) == 0 {
 			args = json.RawMessage(`{}`)
 		}
-		raw, err := call("tools/call", map[string]any{"name": tc.Name, "arguments": args})
+		raw, err := call(ctx, "tools/call", map[string]any{"name": tc.Name, "arguments": args})
 		if err != nil {
 			return "", err
 		}
@@ -357,11 +358,12 @@ func (c *Client) Close() error {
 // HTTPClient talks to a remote MCP server over streamable HTTP. It supports
 // the same ListTools/ToolFunc surface as the stdio Client.
 type HTTPClient struct {
-	URL   string
-	Token string // bearer token sent as Authorization, when set
-	HTTP  *http.Client
-	next  int
-	mu    sync.Mutex
+	URL       string
+	Token     string // bearer token sent as Authorization, when set
+	SessionID string // Mcp-Session-Id issued by the server at initialize
+	HTTP      *http.Client
+	next      int
+	mu        sync.Mutex
 }
 
 // DialHTTP connects to an MCP HTTP endpoint and performs initialize.
@@ -372,16 +374,53 @@ func DialHTTP(ctx context.Context, url string) (*HTTPClient, error) {
 // DialHTTPToken is DialHTTP with a bearer token (GIF_MCP_HTTP_TOKEN).
 func DialHTTPToken(ctx context.Context, url, token string) (*HTTPClient, error) {
 	c := &HTTPClient{URL: strings.TrimRight(url, "/"), Token: token, next: 1}
-	if _, err := c.callCtx(ctx, "initialize", map[string]any{}); err != nil {
+	params := map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "gif", "version": "0.9"},
+	}
+	if _, err := c.callCtx(ctx, "initialize", params); err != nil {
 		return nil, fmt.Errorf("mcp initialize: %w", err)
+	}
+	// A notification has no id and expects no JSON-RPC response (202).
+	if err := c.notify(ctx, "notifications/initialized", map[string]any{}); err != nil {
+		return nil, fmt.Errorf("mcp initialized notification: %w", err)
 	}
 	return c, nil
 }
 
-func (c *HTTPClient) call(method string, params any) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	return c.callCtx(ctx, method, params)
+// notify sends a JSON-RPC notification (no id, no response body expected).
+func (c *HTTPClient) notify(ctx context.Context, method string, params any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, _ := json.Marshal(params)
+	reqBody, _ := json.Marshal(rpcReq{JSONRPC: "2.0", Method: method, Params: p})
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL, bytes.NewReader(reqBody))
+	if err != nil {
+		return err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	hreq.Header.Set("Accept", "application/json, text/event-stream")
+	if c.Token != "" {
+		hreq.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	if c.SessionID != "" {
+		hreq.Header.Set("Mcp-Session-Id", c.SessionID)
+	}
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	resp, err := hc.Do(hreq)
+	if err != nil {
+		return fmt.Errorf("mcp http %s: %w", method, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
 }
 
 func (c *HTTPClient) callCtx(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -400,6 +439,9 @@ func (c *HTTPClient) callCtx(ctx context.Context, method string, params any) (js
 	if c.Token != "" {
 		hreq.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if c.SessionID != "" {
+		hreq.Header.Set("Mcp-Session-Id", c.SessionID)
+	}
 	hc := c.HTTP
 	if hc == nil {
 		hc = &http.Client{}
@@ -409,6 +451,13 @@ func (c *HTTPClient) callCtx(ctx context.Context, method string, params any) (js
 		return nil, fmt.Errorf("mcp http %s: %w", method, err)
 	}
 	defer resp.Body.Close()
+	// Streamable-HTTP servers issue a session id at initialize; later
+	// requests must echo it or the server rejects them.
+	if method == "initialize" {
+		if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+			c.SessionID = sid
+		}
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return nil, fmt.Errorf("mcp http %s: status %d: %s", method, resp.StatusCode, strings.TrimSpace(string(body)))
@@ -452,11 +501,13 @@ func decodeRPCResponse(body []byte, id int) (rpcResp, error) {
 }
 
 func (c *HTTPClient) ListTools(ctx context.Context) ([]llm.ToolSchema, error) {
-	return listTools(c.call)
+	return listTools(func(method string, params any) (json.RawMessage, error) {
+		return c.callCtx(ctx, method, params)
+	})
 }
 
 func (c *HTTPClient) ToolFunc() func(ctx context.Context, call llm.ToolCall) (string, error) {
-	return toolFunc(c.call)
+	return toolFunc(c.callCtx)
 }
 
 // Close is a no-op for HTTP (the connection is not owned by the client).

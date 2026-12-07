@@ -143,8 +143,17 @@ type Model struct {
 	workspace    string // for the footer cwd chip (OpenCode-style status bar)
 	diffAdd      int
 	diffDel      int
-	stream       string // accumulated text of the in-flight streamed reply
-	approval     *approvalState
+	// Session-screen picker dialog + help overlay + prompt mentions
+	pickMode    bool
+	pickKind    string // "model" | "provider"
+	pickLbl     string
+	picker      Select
+	showHelp    bool
+	sessionNo   int
+	mentionUses map[string]int
+	mentionIdx  int
+	stream      string // accumulated text of the in-flight streamed reply
+	approval    *approvalState
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -255,7 +264,7 @@ func (m Model) dims() (w, h int) {
 func (m *Model) layout() {
 	w, h := m.dims()
 	mainW := w - m.sidebarWidth()
-	boxH := max(3, h-2-m.tabs.Height()-m.promptBoxH())
+	boxH := max(3, h-2-m.tabs.Height()-m.promptBoxH()-m.railH())
 	m.transcript.SetSize(mainW-2, boxH-2)
 	m.changes.SetSize(mainW-2, boxH-2)
 	m.prompt.SetWidth(max(10, mainW-6))
@@ -320,6 +329,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onSpeakDone(msg)
 	case clipboardMsg:
 		return m.onClipboardMsg(msg)
+	case modelsMsg:
+		return m.onModelsRun(msg)
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	case tea.MouseMsg:
@@ -526,6 +537,39 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	// Picker/help dialogs own the keyboard while open.
+	if m.pickMode {
+		switch k {
+		case "esc":
+			m.pickMode = false
+			return m, nil
+		case "ctrl+c":
+			return m.quit()
+		case "enter":
+			if sel, ok := m.picker.Selected(); ok && m.cmdState != nil {
+				if m.pickKind == "provider" {
+					m.cmdState.Provider = sel.Value
+					m.provider = sel.Value
+				} else {
+					m.cmdState.Model = sel.Value
+					m.model = sel.Value
+				}
+				m.pickMode = false
+				return m, m.showToast(m.pickKind+": "+sel.Value, false)
+			}
+			m.pickMode = false
+			return m, nil
+		default:
+			m.picker.HandleKey(k, msg.Runes)
+			return m, nil
+		}
+	}
+	if m.showHelp {
+		if k == "esc" || k == "?" {
+			m.showHelp = false
+		}
+		return m, nil
+	}
 	// Global keys first (OpenTUI: global keypress listeners precede focus).
 	if k == "ctrl+c" {
 		return m.quit()
@@ -576,6 +620,9 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		default:
 			m.focus = focusTabs
 		}
+		return m, nil
+	case "?":
+		m.showHelp = true
 		return m, nil
 	case "[", "]":
 		m.tabs.HandleKey(k)
@@ -743,7 +790,7 @@ func (m Model) View() string {
 	w, h := m.dims()
 	sideW := m.sidebarWidth()
 	mainW := w - sideW
-	bodyH := max(4, h-2-m.promptBoxH())
+	bodyH := max(4, h-2-m.promptBoxH()-m.railH())
 	boxH := max(3, bodyH-m.tabs.Height())
 
 	right := footerStyle.Render(orDash(m.provider))
@@ -781,9 +828,14 @@ func (m Model) View() string {
 			opts.BottomTitle = fmt.Sprintf("⏸ paused %d/%d · end to follow", sb.Offset()+1, sb.RowCount())
 		}
 	}
-	main := lipgloss.JoinVertical(lipgloss.Left, tabs, Box(content, mainW, boxH, opts), m.promptBoxView(mainW))
+	rows := []string{}
+	if m.railH() > 0 {
+		rows = append(rows, m.sessionRailView(mainW))
+	}
+	rows = append(rows, tabs, Box(content, mainW, boxH, opts), m.promptBoxView(mainW))
+	main := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	if sideW > 0 {
-		side := Box(m.sessionText(sideW-4, false), sideW, bodyH+m.promptBoxH(), BoxOpts{Title: "Session", BorderStyle: "rounded", PadX: 1})
+		side := Box(m.sessionText(sideW-4, false), sideW, bodyH+m.promptBoxH()+m.railH(), BoxOpts{Title: "Session", BorderStyle: "rounded", PadX: 1})
 		main = lipgloss.JoinHorizontal(lipgloss.Top, main, side)
 	}
 
@@ -819,6 +871,12 @@ func (m Model) View() string {
 	view := lipgloss.JoinVertical(lipgloss.Left, head, main, foot)
 	view = overlayToast(view, m.toast, m.toastErr, w)
 	view = m.overlayApproval(view, w)
+	if m.pickMode {
+		view = m.overlayRunPicker(view, w, h)
+	}
+	if m.showHelp {
+		view = m.overlayHelp(view, w, h)
+	}
 	return overlayConsole(view, &m.console, w, h)
 }
 

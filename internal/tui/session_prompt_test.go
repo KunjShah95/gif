@@ -109,6 +109,73 @@ func TestSessionPromptSlashStatus(t *testing.T) {
 	}
 }
 
+func TestSessionPromptMentionCompletion(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	st := &commands.State{Provider: "ollama", Model: "qwen", Files: []string{"add.go", "utils/helper.go", "notes.md"}}
+	m.EnableSessionPrompt(st, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	m = typeText(m, "fix @add")
+	if len(m.mentionSuggestions()) == 0 {
+		t.Fatal("expected @add suggestions")
+	}
+	out, _ = m.Update(key(tea.KeyTab))
+	m = out.(Model)
+	if !strings.Contains(m.prompt.Value(), "@add.go ") {
+		t.Fatalf("mention not completed: %q", m.prompt.Value())
+	}
+	if m.mentionUses["add.go"] != 1 {
+		t.Fatalf("frecency not recorded: %v", m.mentionUses)
+	}
+}
+
+func TestRunModelPickerSelectsModel(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "fix it")
+	st := &commands.State{Provider: "ollama", Model: "qwen"}
+	m.EnableSessionPrompt(st, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	m.enterRunPicker("Select model", []Option{
+		{Name: "qwen3.5-coder:latest", Value: "qwen3.5-coder:latest"},
+		{Name: "llama3.1", Value: "llama3.1"},
+	}, "model")
+	if !strings.Contains(m.View(), "Select model") {
+		t.Fatalf("picker not rendered:\n%s", m.View())
+	}
+	out, _ = m.Update(key(tea.KeyDown))
+	m = out.(Model)
+	out, _ = m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if st.Model != "llama3.1" || m.pickMode {
+		t.Fatalf("model=%q pickMode=%v", st.Model, m.pickMode)
+	}
+}
+
+func TestRunHelpDialogAndSessionRail(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "fix it")
+	m = m.WithWorkspace(`C:\Users\jksha\myrepo`)
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	v := m.View()
+	if !strings.Contains(v, "▣ session") || !strings.Contains(v, "myrepo") {
+		t.Fatalf("session rail missing:\n%s", v)
+	}
+	// esc blurs prompt -> content, then ? opens help
+	out, _ = m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	out, _ = m.Update(typeRunes("?")[0])
+	m = out.(Model)
+	if !m.showHelp || !strings.Contains(m.View(), "Keybindings") {
+		t.Fatalf("help dialog not open:\n%s", m.View())
+	}
+	out, _ = m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if m.showHelp {
+		t.Fatal("esc should close help")
+	}
+}
+
 func TestComposeWelcomeNarrowCenteredBox(t *testing.T) {
 	// OpenCode home-style: on the welcome screen the Task box is narrower
 	// than the terminal and centered, with provider · model in its footer.

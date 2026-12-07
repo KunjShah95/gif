@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -32,14 +34,214 @@ func newSessionPrompt() textarea.Model {
 	return ti
 }
 
-func (m *Model) promptBoxH() int { return m.prompt.Height() + 2 }
+func (m *Model) promptBoxH() int {
+	h := m.prompt.Height() + 2
+	if len(m.mentionSuggestions()) > 0 {
+		h++ // suggestion line above the box
+	}
+	return h
+}
+
+// WithWorkspace sets the footer cwd chip (OpenCode-style status bar).
+func (m Model) WithWorkspace(ws string) Model { m.workspace = ws; return m }
+
+// --- @file mentions with frecency (OpenCode prompt/mention) ---
+
+func (m *Model) mentionToken() (int, string, bool) {
+	v := m.prompt.Value()
+	idx := strings.LastIndex(v, "@")
+	if idx < 0 {
+		return 0, "", false
+	}
+	if idx > 0 && v[idx-1] != ' ' && v[idx-1] != '\n' {
+		return 0, "", false
+	}
+	q := v[idx+1:]
+	if strings.ContainsAny(q, " \n\t") {
+		return 0, "", false
+	}
+	return idx, q, true
+}
+
+func (m *Model) mentionSuggestions() []string {
+	_, q, ok := m.mentionToken()
+	if !ok || m.cmdState == nil {
+		return nil
+	}
+	lq := strings.ToLower(q)
+	var matches []string
+	for _, f := range m.cmdState.Files {
+		if q == "" || strings.Contains(strings.ToLower(f), lq) {
+			matches = append(matches, f)
+		}
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		ui, uj := m.mentionUses[matches[i]], m.mentionUses[matches[j]]
+		if ui != uj {
+			return ui > uj // frecency: most-used mentions first
+		}
+		return matches[i] < matches[j]
+	})
+	if len(matches) > 6 {
+		matches = matches[:6]
+	}
+	return matches
+}
+
+func (m *Model) acceptMention() bool {
+	sugs := m.mentionSuggestions()
+	if len(sugs) == 0 {
+		return false
+	}
+	if m.mentionIdx < 0 || m.mentionIdx >= len(sugs) {
+		m.mentionIdx = 0
+	}
+	start, _, _ := m.mentionToken()
+	pick := sugs[m.mentionIdx]
+	v := m.prompt.Value()
+	m.prompt.SetValue(v[:start+1] + pick + " ")
+	if m.mentionUses == nil {
+		m.mentionUses = map[string]int{}
+	}
+	m.mentionUses[pick]++
+	m.mentionIdx = 0
+	m.syncPromptHeight()
+	return true
+}
+
+// --- Picker dialog (OpenCode dialog-model/provider) ---
+
+func (m *Model) enterRunPicker(label string, opts []Option, kind string) {
+	m.picker = NewSelect(opts)
+	m.picker.Filterable = len(opts) > 8
+	if m.cmdState != nil {
+		if kind == "provider" {
+			m.picker.SelectValue(m.cmdState.Provider)
+		} else {
+			m.picker.SelectValue(m.cmdState.Model)
+		}
+	}
+	m.pickMode = true
+	m.pickKind = kind
+	m.pickLbl = label
+}
+
+func providerOptionsList() []Option {
+	var out []Option
+	for _, p := range llm.Providers {
+		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region, Value: p.Name})
+	}
+	return out
+}
+
+func (m *Model) onModelsRun(msg modelsMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.transcript.Append(fg(theme.Error).Render("models: " + truncate(msg.err.Error(), 180)))
+		if h := errorHint(msg.err.Error()); h != "" {
+			m.transcript.Append(fg(theme.Warn).Render(h))
+		}
+		return *m, m.showToast("could not list models", true)
+	}
+	if len(msg.models) == 0 {
+		m.transcript.Append(fg(theme.Muted).Render("no models reported by " + msg.provider))
+		return *m, nil
+	}
+	opts := make([]Option, 0, len(msg.models))
+	for _, id := range msg.models {
+		opts = append(opts, Option{Name: id, Value: id})
+	}
+	m.enterRunPicker("Select model · "+msg.provider, opts, "model")
+	return *m, nil
+}
+
+func (m *Model) overlayRunPicker(view string, w, h int) string {
+	mw := min(72, w-4)
+	vis := m.picker.Visible()
+	rows := min(max(1, len(vis)), 10)
+	extra := 2
+	if m.picker.Filterable {
+		extra += 2
+	}
+	mh := max(5, min(rows+extra, h-4))
+	listH := mh - extra
+	var body string
+	if m.picker.Filterable {
+		cursor := lipgloss.NewStyle().Foreground(theme.Accent).Render("█")
+		f := fg(theme.Accent).Render("› ") + fg(theme.Text).Render(m.picker.Filter) + cursor
+		if m.picker.Filter == "" {
+			f = fg(theme.Accent).Render("› ") + cursor + fg(theme.Faint).Render(" type to filter")
+		}
+		body = f + "\n\n"
+	}
+	body += m.picker.View(mw-2, listH)
+	modal := Box(body, mw, mh, BoxOpts{
+		Title: m.pickLbl, BottomTitle: "↑↓ select · enter confirm · esc cancel",
+		BottomAlign: lipgloss.Center, BorderStyle: "rounded", Focused: true,
+	})
+	return Overlay(view, modal, (w-mw)/2, max(1, (h-mh)/3))
+}
+
+// --- Keybinds help dialog (?) ---
+
+func (m *Model) overlayHelp(view string, w, h int) string {
+	row := func(k, d string) string {
+		return fg(theme.Accent).Render(padRight(k, 12)) + fg(theme.Muted).Render(d)
+	}
+	lines := []string{
+		row("enter", "run task / confirm"),
+		row("tab", "cycle focus content→tabs→prompt"),
+		row("[ ]", "switch tab"),
+		row("/", "find in transcript"),
+		row("ctrl+p", "command palette (compose)"),
+		row("ctrl+r / ctrl+t", "dictate / speak"),
+		row("ctrl+v", "paste image path"),
+		row("↑↓", "scroll · history in prompt"),
+		row("`", "debug console"),
+		row("?", "this help"),
+		row("esc", "blur prompt / close dialog"),
+		row("ctrl+c", "quit"),
+	}
+	bw := min(64, w-4)
+	bh := len(lines) + 2
+	box := Box(strings.Join(lines, "\n"), bw, bh, BoxOpts{
+		Title: "Keybindings", BottomTitle: "esc close", BottomAlign: lipgloss.Center,
+		BorderStyle: "rounded", Focused: true, PadX: 1,
+	})
+	return Overlay(view, box, (w-bw)/2, max(1, (h-bh)/3))
+}
+
+// --- Session rail (OpenCode session-tabs rail, single-session form) ---
+
+func (m *Model) railH() int {
+	if m.submitFn != nil {
+		return 1
+	}
+	return 0
+}
+
+func (m *Model) sessionRailView(w int) string {
+	label := "workspace"
+	if m.workspace != "" {
+		label = filepath.Base(m.workspace)
+	}
+	task := "new session"
+	if m.sessionNo > 0 {
+		task = fmt.Sprintf("task #%d", m.sessionNo)
+	}
+	left := fg(theme.Accent).Render(" ▣ session") + fg(theme.Muted).Render(fmt.Sprintf(" · %s · %s", label, task))
+	right := ""
+	if m.cmdState != nil {
+		right = orDash(m.cmdState.Provider)
+		if m.cmdState.Model != "" {
+			right += " · " + m.cmdState.Model
+		}
+	}
+	return barStyled(w, left, fg(theme.Muted).Render(right+" "))
+}
 
 // EnableSessionPrompt turns the run screen into a persistent session:
 // prompt focused, attachments from state, optional auto-submit of the
 // preset task (m.task) via Init.
-// WithWorkspace sets the footer cwd chip (OpenCode-style status bar).
-func (m Model) WithWorkspace(ws string) Model { m.workspace = ws; return m }
-
 func (m *Model) EnableSessionPrompt(st *commands.State, tts, stt audio.Client, submit func(task string, images []string, plan bool), resume func(id string) error) {
 	m.cmdState = st
 	m.tts, m.stt = tts, stt
@@ -95,6 +297,9 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prompt.Blur()
 		return *m, nil
 	case "tab":
+		if m.acceptMention() {
+			return *m, nil
+		}
 		m.focus = focusContent
 		m.prompt.Blur()
 		return *m, nil
@@ -112,6 +317,15 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return clipboardMsg{text: s, err: err}
 		}
 	case "up", "down":
+		if sugs := m.mentionSuggestions(); len(sugs) > 0 {
+			if msg.String() == "up" && m.mentionIdx > 0 {
+				m.mentionIdx--
+			}
+			if msg.String() == "down" && m.mentionIdx < len(sugs)-1 {
+				m.mentionIdx++
+			}
+			return *m, nil
+		}
 		if m.historyKey(msg.String()) {
 			return *m, nil
 		}
@@ -142,6 +356,9 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		}
 		return *m, nil
 	}
+	if m.acceptMention() {
+		return *m, nil // first Enter completes the @mention; second submits
+	}
 	// Record history (skip consecutive duplicates).
 	if len(m.history) == 0 || m.history[len(m.history)-1] != v {
 		m.history = append(m.history, v)
@@ -168,6 +385,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) startSubmit(v string) tea.Cmd {
+	m.sessionNo++
 	m.task = v
 	if m.cmdState != nil {
 		m.cmdState.Task = v
@@ -200,6 +418,19 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 func (m *Model) sessionSlash(line string) tea.Cmd {
 	if m.cmdState == nil {
 		m.cmdState = &commands.State{Provider: m.provider, Model: m.model}
+	}
+	// Dialog-backed commands: /models fetches async then opens the picker;
+	// bare /provider opens the provider picker directly.
+	switch strings.TrimSpace(line) {
+	case "/models":
+		prov := m.cmdState.Provider
+		return func() tea.Msg {
+			ms, err := llm.ListModelsFor(context.Background(), prov)
+			return modelsMsg{provider: prov, models: ms, err: err}
+		}
+	case "/provider":
+		m.enterRunPicker("Select provider", providerOptionsList(), "provider")
+		return nil
 	}
 	cb := commands.Callbacks{
 		Attach: func(p string) error {
@@ -402,8 +633,20 @@ func (m *Model) promptBoxView(w int) string {
 		}
 		bottom += prov
 	}
-	return Box(m.prompt.View(), w, m.promptBoxH(), BoxOpts{
+	box := Box(m.prompt.View(), w, m.promptBoxH(), BoxOpts{
 		Title: title, BottomTitle: bottom, BottomAlign: lipgloss.Right,
 		BorderStyle: "rounded", Focused: m.focus == focusPrompt, PadX: 1,
 	})
+	if sugs := m.mentionSuggestions(); len(sugs) > 0 {
+		var parts []string
+		for i, s := range sugs {
+			if i == m.mentionIdx {
+				parts = append(parts, fg(theme.Accent).Render("> @"+s))
+			} else {
+				parts = append(parts, fg(theme.Muted).Render("@"+s))
+			}
+		}
+		return fg(theme.Faint).Render("▸ ") + strings.Join(parts, "  ") + "\n" + box
+	}
+	return box
 }

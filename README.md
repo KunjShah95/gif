@@ -69,6 +69,7 @@ export WebM/PNG, or copy the generated agent prompt/SKILL.md. Run
 | 24 | [docs/24-multi-provider.md](docs/24-multi-provider.md) | Multi-provider at OpenCode grade: 28-provider registry, auth store (`gif auth`), model catalog (context/caps/cost), key precedence |
 | 25 | [docs/25-harness-evals-selflearning.md](docs/25-harness-evals-selflearning.md) | Eval harness v2 (real-mode, ablations, metrics, cost budgets) and the self-learning loop: track outcomes → reinforce/decay lessons → inject |
 | 26 | [docs/26-opencode-tui-refinement.md](docs/26-opencode-tui-refinement.md) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
+| 27 | [docs/27-opencode-tui-parity.md](docs/27-opencode-tui-parity.md) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
 
 ## Repo layout (target — see 04-lld.md §2)
 
@@ -127,6 +128,7 @@ docs/                  this documentation set
   multi-task sessions with conversation history), replacing compose→run programs
 - [x] **gif 0.6.1:** `edit_file` surgical-edit tool (native + MCP, checkpointed);
   live-verified Liquid LFM3-1.7B head-to-head vs OpenCode on demo-fixadd (docs/19)
+- [x] **gif 0.10.0:** OpenCode TUI parity — session rail, model/provider picker dialogs in the session screen, `@file` mentions with frecency, `?` keybinds help (docs/27)
 - [x] **gif 0.9.1:** TUI refinement toward OpenCode — centered welcome prompt with provider·model footer, full-width user message blocks, cwd footer chip, sidebar diff stats (+/−) (docs/26)
 - [x] **gif 0.9.0:** harness/evals + self-learning — eval v2 (real-model mode, ablations, per-task tokens/cost/time metrics, JSON reports, `-learn`), golden suite at 7 scripted cards, lesson outcome scoring (reinforce/decay/prune), cost budgets (`-max-usd`) (docs/25)
 - [x] **gif 0.8.0:** multi-provider upgrade — 28-provider registry (incl. Azure/GitHub/HF/local servers), `gif auth` key store, model catalog with context/capabilities/pricing in `gif models`, doctor key-source detection (docs/24)

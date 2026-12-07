@@ -57,13 +57,71 @@ func Create(repo string) (*Tree, error) {
 		_ = os.RemoveAll(base)
 		return nil, err
 	}
+	// The delegate must see the same inputs it would without isolation:
+	// replay the workspace's uncommitted diff and copy untracked files.
+	if err := copyDirtyState(repo, dir); err != nil {
+		_, _ = git(repo, "worktree", "remove", "--force", dir)
+		_ = os.RemoveAll(base)
+		return nil, err
+	}
 	return &Tree{Repo: repo, Dir: dir}, nil
 }
 
-// Diff returns the worktree's changes (tracked + untracked), capped.
+// copyDirtyState replays uncommitted tracked changes and untracked
+// (non-ignored) files from repo into the worktree dir.
+func copyDirtyState(repo, dir string) error {
+	diff, err := git(repo, "diff", "HEAD", "--binary")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(diff) != "" {
+		cmd := exec.Command("git", "-C", dir, "apply", "--whitespace=nowarn", "-")
+		cmd.Stdin = strings.NewReader(diff + "\n")
+		if out, aerr := cmd.CombinedOutput(); aerr != nil {
+			return fmt.Errorf("copy uncommitted changes into worktree: %v: %s", aerr, strings.TrimSpace(string(out)))
+		}
+	}
+	untracked, err := git(repo, "ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, rel := range strings.Split(untracked, "\n") {
+		rel = strings.TrimSpace(rel)
+		if rel == "" {
+			continue
+		}
+		src := filepath.Join(repo, filepath.FromSlash(rel))
+		dst := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := copyFile(src, dst); err != nil {
+			return fmt.Errorf("copy untracked %s: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(src); err == nil {
+		mode = info.Mode().Perm()
+	}
+	return os.WriteFile(dst, data, mode)
+}
+
+// Diff returns the worktree's changes (tracked, untracked and ignored files
+// created by the task), capped. The worktree starts as a clean checkout, so
+// -f only picks up outputs the task itself produced.
 func (t *Tree) Diff() (string, error) {
-	_, _ = git(t.Dir, "add", "-N", ".")
-	out, err := git(t.Dir, "diff", "--no-color")
+	if _, err := git(t.Dir, "add", "-A", "-f", "--", ".", ":(exclude).git"); err != nil {
+		return "", err
+	}
+	out, err := git(t.Dir, "diff", "--cached", "--binary", "--no-color")
 	if err != nil {
 		return "", err
 	}

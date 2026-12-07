@@ -68,6 +68,79 @@ func TestCreateDiffRemove(t *testing.T) {
 	}
 }
 
+// Outputs the task writes into ignored paths must still reach the patch.
+func TestDiffIncludesIgnoredOutputs(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	gitRun(t, repo, "init")
+	gitRun(t, repo, "config", "user.email", "test@example.com")
+	gitRun(t, repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-m", "init")
+
+	tr, err := Create(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Remove()
+	if err := os.MkdirAll(filepath.Join(tr.Dir, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tr.Dir, "build", "out.bin"), []byte("artifact"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff, err := tr.Diff()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(diff, "build/out.bin") {
+		t.Fatalf("ignored output missing from the patch:\n%s", diff)
+	}
+}
+
+// The delegate must see uncommitted and untracked workspace files.
+func TestCreateCarriesDirtyState(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := t.TempDir()
+	gitRun(t, repo, "init")
+	gitRun(t, repo, "config", "user.email", "test@example.com")
+	gitRun(t, repo, "config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, repo, "add", ".")
+	gitRun(t, repo, "commit", "-m", "init")
+	// Dirty tracked change + untracked file.
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "u.txt"), []byte("untracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := Create(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Remove()
+	if b, _ := os.ReadFile(filepath.Join(tr.Dir, "a.txt")); strings.TrimSpace(string(b)) != "two" {
+		t.Fatalf("uncommitted change not carried: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(tr.Dir, "u.txt")); string(b) != "untracked\n" {
+		t.Fatalf("untracked file not carried: %q", b)
+	}
+}
+
 func TestCreateNotGit(t *testing.T) {
 	if _, err := Create(t.TempDir()); !errors.Is(err, ErrNotGit) {
 		t.Fatalf("err = %v, want ErrNotGit", err)

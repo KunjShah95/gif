@@ -1621,6 +1621,7 @@ func cmdServeA2A(args []string) error {
 		}
 		artifacts := []string{filepath.Join(root, ".gif", "runs", runID)}
 		if wt != nil {
+			summary += "\n(isolated worktree: edits are in delegated.patch and were NOT applied to the workspace)"
 			if diff, derr := wt.Diff(); derr == nil && strings.TrimSpace(diff) != "" {
 				patch := filepath.Join(root, ".gif", "runs", runID, "delegated.patch")
 				if os.MkdirAll(filepath.Dir(patch), 0o755) == nil && os.WriteFile(patch, []byte(diff), 0o644) == nil {

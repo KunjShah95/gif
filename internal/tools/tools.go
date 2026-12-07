@@ -216,7 +216,15 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		}
 		return RunShell(ctx, r.Root, cmd, 90*time.Second)
 	case "run_command":
-		return RunShell(ctx, r.Root, strArg(m, "command", "cmd"), 30*time.Second)
+		// Output can contain credentials even when the command itself does not
+		// name a secret file (grep -r, a script, a build log). Redact before the
+		// result reaches the model or the transcript.
+		out, err := RunShell(ctx, r.Root, strArg(m, "command", "cmd"), 30*time.Second)
+		out = guard.RedactString(out)
+		if err != nil {
+			return out, fmt.Errorf("%s", guard.RedactString(err.Error()))
+		}
+		return out, nil
 	case "git_status":
 		return RunShell(ctx, r.Root, "git status --short", 15*time.Second)
 	case "git_diff":

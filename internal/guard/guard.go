@@ -65,6 +65,32 @@ func IsSecret(base string) bool {
 	return false
 }
 
+// secretToken returns the first shell word in command that names a
+// secret-looking file. This is best-effort: shell expansion and quoting can
+// evade tokenisation, so run_command output is additionally redacted.
+func secretToken(command string) (string, bool) {
+	for _, tok := range strings.FieldsFunc(command, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\r', '\n', ';', '|', '&', '(', ')', '<', '>', ',', '=', '\'', '"', '`':
+			return true
+		}
+		return false
+	}) {
+		tok = strings.Trim(tok, "\"'`")
+		// Upload operands name files indirectly: curl --data-binary @.env,
+		// curl -F file=@id_rsa. Strip the '@' reference prefix before the
+		// basename check or the deny-list is trivially evaded.
+		tok = strings.TrimLeft(tok, "@")
+		if tok == "" {
+			continue
+		}
+		if IsSecret(filepath.Base(tok)) {
+			return tok, true
+		}
+	}
+	return "", false
+}
+
 // ResolveInWorkspace cleans target (joined to root if relative) and verifies
 // it stays inside the workspace — including through symlinks: a symlinked
 // file or directory inside the workspace that points outside is denied.
@@ -174,6 +200,9 @@ func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 		return Allow, "inside workspace"
 	case "run_command":
 		cmd := strings.ToLower(argString(args, "command", "cmd"))
+		if tok, found := secretToken(cmd); found {
+			return Deny, "command references secret-looking file " + tok + " — secret files are off limits"
+		}
 		for _, bad := range destructive {
 			if strings.Contains(cmd, bad) {
 				if p.ApproveDestructive {

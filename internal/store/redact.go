@@ -1,22 +1,13 @@
 package store
 
-import "regexp"
+import "github.com/KunjShah95/gif/internal/guard"
 
 // Secret redaction for persisted transcripts (docs/17 audit): tool args and
 // file contents can contain keys the model wrote or read; the on-disk
-// transcript must never store them in clear text.
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bsk-[A-Za-z0-9_-]{8,}\b`),
-	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`(?i)\bBearer\s+\S+`),
-	regexp.MustCompile(`(?i)(api[_-]?key|password|passwd|secret|token)\s*[:=]\s*\S+`),
-}
-
+// transcript must never store them in clear text. The patterns live in the
+// guard package so tool output and transcripts share one redaction policy.
 func redactString(s string) string {
-	for _, re := range secretPatterns {
-		s = re.ReplaceAllString(s, "***redacted***")
-	}
-	return s
+	return guard.RedactString(s)
 }
 
 // redactValue walks payloads recursively (maps, slices, strings).

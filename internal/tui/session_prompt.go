@@ -39,6 +39,9 @@ func (m *Model) promptBoxH() int {
 	if len(m.mentionSuggestions()) > 0 {
 		h++ // suggestion line above the box
 	}
+	if len(m.stagedFiles) > 0 {
+		h++ // staging line above the box
+	}
 	return h
 }
 
@@ -193,6 +196,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("[ ]", "switch tab"),
 		row("/", "find in transcript"),
 		row("ctrl+p", "command palette (compose)"),
+		row("ctrl+k", "spotlight: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
 		row("↑↓", "scroll · history in prompt"),
@@ -307,6 +311,8 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focus = focusTabs
 		m.prompt.Blur()
 		return *m, nil
+	case "ctrl+k":
+		return *m, m.openSpotlight()
 	case "ctrl+r":
 		return *m, m.toggleRecordCmd()
 	case "ctrl+t":
@@ -374,10 +380,10 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		return *m, m.showToast("session prompt not enabled in this mode — esc blurs, ctrl+c quits", true)
 	}
 	if m.running {
-		m.pending = v
+		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render("queued for after this run: " + truncate(v, 100)))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}
@@ -402,6 +408,14 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 	m.planCurrent = 0
 	m.prompt.SetValue("")
 	m.syncPromptHeight()
+	sendText := v
+	if len(m.stagedFiles) > 0 {
+		sendText += "\n\nStaged files (read these first):\n"
+		for _, f := range m.stagedFiles {
+			sendText += "- " + f + "\n"
+		}
+		m.stagedFiles = nil
+	}
 	fn := m.submitFn
 	imgs := append([]string{}, m.attachments...)
 	plan := m.cmdState != nil && m.cmdState.Plan
@@ -410,7 +424,7 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		fn(v, imgs, plan)
+		fn(sendText, imgs, plan)
 		return nil
 	}
 }
@@ -434,10 +448,12 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	}
 	cb := commands.Callbacks{
 		Attach: func(p string) error {
-			if !m.tryAttachSession(p) {
-				return fmt.Errorf("not an existing image file: %s", p)
+			// Images attach as vision; any other existing file is staged
+			// and sent with the next task as context.
+			if m.tryAttachSession(p) || m.stageFile(p) {
+				return nil
 			}
-			return nil
+			return fmt.Errorf("not an existing file: %s", p)
 		},
 		Speak: func(text string) error {
 			if m.tts == nil {
@@ -637,6 +653,14 @@ func (m *Model) promptBoxView(w int) string {
 		Title: title, BottomTitle: bottom, BottomAlign: lipgloss.Right,
 		BorderStyle: "rounded", Focused: m.focus == focusPrompt, PadX: 1,
 	})
+	var prefix []string
+	if len(m.stagedFiles) > 0 {
+		var chips []string
+		for _, f := range m.stagedFiles {
+			chips = append(chips, fg(theme.Accent).Render("📎 "+f))
+		}
+		prefix = append(prefix, fg(theme.Faint).Render("staged: ")+strings.Join(chips, "  "))
+	}
 	if sugs := m.mentionSuggestions(); len(sugs) > 0 {
 		var parts []string
 		for i, s := range sugs {
@@ -646,7 +670,10 @@ func (m *Model) promptBoxView(w int) string {
 				parts = append(parts, fg(theme.Muted).Render("@"+s))
 			}
 		}
-		return fg(theme.Faint).Render("▸ ") + strings.Join(parts, "  ") + "\n" + box
+		prefix = append(prefix, fg(theme.Faint).Render("▸ ")+strings.Join(parts, "  "))
+	}
+	if len(prefix) > 0 {
+		return strings.Join(prefix, "\n") + "\n" + box
 	}
 	return box
 }

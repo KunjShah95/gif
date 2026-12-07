@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -210,5 +212,188 @@ func TestRunFooterWorkspaceAndDiffStats(t *testing.T) {
 	}
 	if !strings.Contains(ansi.Strip(m.View()), "myrepo") {
 		t.Fatalf("footer cwd chip missing:\n%s", ansi.Strip(m.View()))
+	}
+}
+
+func TestSessionPromptQueueWhileRunning(t *testing.T) {
+	// Multiple prompts sent while a run is active queue in order and each
+	// is submitted after the previous run finishes.
+	var submitted []string
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil,
+		func(task string, _ []string, _ bool) { submitted = append(submitted, task) }, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	m = typeText(m, "first")
+	out, cmd := m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if cmd != nil {
+		cmd()
+	}
+	if !m.running {
+		t.Fatal("first task should be running")
+	}
+	// Queue two more while running.
+	for _, q := range []string{"second", "third"} {
+		m = typeText(m, q)
+		out, _ = m.Update(key(tea.KeyEnter))
+		m = out.(Model)
+	}
+	if len(m.pendingQ) != 2 || m.pendingQ[0] != "second" || m.pendingQ[1] != "third" {
+		t.Fatalf("queue=%v", m.pendingQ)
+	}
+	// Each Done drains exactly one queued prompt, in order.
+	for _, want := range []string{"second", "third"} {
+		out, cmd = m.Update(DoneMsg{Status: "done", Turns: 1, Final: "ok"})
+		m = out.(Model)
+		if cmd != nil {
+			cmd()
+		}
+		if submitted[len(submitted)-1] != want {
+			t.Fatalf("drained submit=%v want last=%q", submitted, want)
+		}
+		if !m.running {
+			t.Fatalf("queued %q should be running", want)
+		}
+	}
+	out, _ = m.Update(DoneMsg{Status: "done", Turns: 1, Final: "ok"})
+	m = out.(Model)
+	if m.running || len(m.pendingQ) != 0 {
+		t.Fatalf("queue should be empty and idle: running=%v q=%v", m.running, m.pendingQ)
+	}
+	if len(submitted) != 3 {
+		t.Fatalf("submitted=%v", submitted)
+	}
+}
+
+func TestSessionPromptStagingMultipleFiles(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("package x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, b := mk("alpha.go"), mk("beta.go")
+
+	var submitted []string
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen", Workspace: dir}, nil, nil,
+		func(task string, _ []string, _ bool) { submitted = append(submitted, task) }, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+
+	if !m.stageFile(a) || !m.stageFile(b) {
+		t.Fatal("stageFile should accept both real files")
+	}
+	if m.stageFile(a) && len(m.stagedFiles) != 2 {
+		t.Fatalf("duplicate staging must dedupe: %v", m.stagedFiles)
+	}
+	if m.stageFile(dir) {
+		t.Fatal("directories must not stage")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "staged:") {
+		t.Fatalf("staging chips missing from prompt:\n%s", ansi.Strip(m.View()))
+	}
+	// Workspace-relative staging (the cmdState.Files form).
+	if !m.stageFile("alpha.go") {
+		t.Fatal("workspace-relative path should stage via workspace resolution")
+	}
+
+	m = typeText(m, "fix both files")
+	out, cmd := m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if cmd != nil {
+		cmd()
+	}
+	if len(submitted) != 1 {
+		t.Fatalf("submitted=%v", submitted)
+	}
+	if !strings.Contains(submitted[0], "Staged files") || !strings.Contains(submitted[0], a) || !strings.Contains(submitted[0], b) {
+		t.Fatalf("staged files not sent with task:\n%s", submitted[0])
+	}
+	if len(m.stagedFiles) != 0 {
+		t.Fatalf("staging must clear after send: %v", m.stagedFiles)
+	}
+}
+
+func TestSpotlightStagesFileAndSelectsModel(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "spotunique.go")
+	if err := os.WriteFile(p, []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := &commands.State{Provider: "ollama", Model: "qwen", Workspace: dir, Files: []string{p}}
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(st, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	m.spotModels = []string{"llama3.1"}
+
+	// ctrl+k opens Spotlight from the prompt.
+	out, _ = m.Update(key(tea.KeyCtrlK))
+	m = out.(Model)
+	if !m.spotMode {
+		t.Fatal("ctrl+k should open Spotlight")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Spotlight") {
+		t.Fatalf("Spotlight not rendered:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Filter to the unique file and activate it -> staged.
+	m.spotQuery = "spotunique"
+	m.spotIdx = 0
+	items := m.spotItems()
+	found := false
+	for i, it := range items {
+		if it.kind == "file" && it.value == p {
+			found = true
+			m.spotIdx = i
+		}
+	}
+	if !found {
+		t.Fatalf("file item missing from spotlight: %+v", items)
+	}
+	out, _ = m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if m.spotMode {
+		t.Fatal("selection should close Spotlight")
+	}
+	if len(m.stagedFiles) != 1 || m.stagedFiles[0] != p {
+		t.Fatalf("spotlight file should stage: %v", m.stagedFiles)
+	}
+
+	// Reopen, filter to a model, activate -> model switched live.
+	out, _ = m.Update(key(tea.KeyCtrlK))
+	m = out.(Model)
+	m.spotQuery = "llama3.1"
+	m.spotIdx = 0
+	found = false
+	for i, it := range m.spotItems() {
+		if it.kind == "model" {
+			found = true
+			m.spotIdx = i
+		}
+	}
+	if !found {
+		t.Fatalf("model item missing: %+v", m.spotItems())
+	}
+	out, _ = m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if st.Model != "llama3.1" || m.model != "llama3.1" {
+		t.Fatalf("model not switched: state=%q model=%q", st.Model, m.model)
+	}
+
+	// Esc closes without changes.
+	out, _ = m.Update(key(tea.KeyCtrlK))
+	m = out.(Model)
+	if !m.spotMode {
+		t.Fatal("ctrl+k should reopen Spotlight")
+	}
+	out, _ = m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if m.spotMode {
+		t.Fatal("esc should close Spotlight")
 	}
 }

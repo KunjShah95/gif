@@ -168,7 +168,13 @@ type Model struct {
 	history     []string
 	histIdx     int
 	histShown   string
-	pending     string
+	pendingQ    []string // queued prompts while a run is active
+	stagedFiles []string // files staged in the prompt (sent with next task)
+	// Spotlight palette (ctrl+k): unified search over commands/files/models/sessions
+	spotMode   bool
+	spotQuery  string
+	spotIdx    int
+	spotModels []string
 	// search (/ or ctrl+f) and transient toasts
 	searching bool
 	query     string
@@ -331,6 +337,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.onClipboardMsg(msg)
 	case modelsMsg:
 		return m.onModelsRun(msg)
+	case spotModelsMsg:
+		if msg.err == nil {
+			m.spotModels = msg.models
+		}
+		return m, nil
 	case tea.KeyMsg:
 		return m.onKey(msg)
 	case tea.MouseMsg:
@@ -375,9 +386,9 @@ func (m *Model) onDone(msg DoneMsg) tea.Cmd {
 	}
 	m.transcript.ScrollTo(1 << 30)
 	Logf(LevelInfo, "run finished status=%s turns=%d", msg.Status, m.turns)
-	if m.pending != "" {
-		p := m.pending
-		m.pending = ""
+	if len(m.pendingQ) > 0 {
+		p := m.pendingQ[0]
+		m.pendingQ = m.pendingQ[1:]
 		return m.startSubmit(p)
 	}
 	if m.submitFn != nil {
@@ -570,6 +581,9 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.spotMode {
+		return m.spotKey(msg)
+	}
 	// Global keys first (OpenTUI: global keypress listeners precede focus).
 	if k == "ctrl+c" {
 		return m.quit()
@@ -621,6 +635,8 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = focusTabs
 		}
 		return m, nil
+	case "ctrl+k":
+		return m, m.openSpotlight()
 	case "?":
 		m.showHelp = true
 		return m, nil
@@ -876,6 +892,9 @@ func (m Model) View() string {
 	}
 	if m.showHelp {
 		view = m.overlayHelp(view, w, h)
+	}
+	if m.spotMode {
+		view = m.overlaySpotlight(view, w, h)
 	}
 	return overlayConsole(view, &m.console, w, h)
 }

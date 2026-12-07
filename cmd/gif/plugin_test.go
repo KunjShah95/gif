@@ -45,10 +45,12 @@ func TestPluginMCPServerFromConfig(t *testing.T) {
 		},
 		{Text: "done"},
 	}}
+	approved := 0
 	cfg := runConfig{
 		root: ws, st: st, runID: runID,
 		policy:     guard.Policy{Root: ws},
 		maxTurns:   5,
+		approveFn:  func(tool, reason, args string) bool { approved++; return true },
 		mcpServers: []config.MCPServer{{Name: "plug", URL: hs.URL}},
 	}
 	res, err := runAgent(context.Background(), cfg, client, "use the plugin")
@@ -72,6 +74,10 @@ func TestPluginMCPServerFromConfig(t *testing.T) {
 	}
 	if string(data) != "via plugin" {
 		t.Fatalf("file = %q", data)
+	}
+	// A mutating plugin tool must go through the approval path.
+	if approved == 0 {
+		t.Fatal("mutating plugin tool ran without asking for approval")
 	}
 	// A likely-mutating plugin tool is checkpointed first.
 	events, err := st.ReadEvents(runID)

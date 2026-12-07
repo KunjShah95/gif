@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os/exec"
@@ -186,6 +187,13 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "MCP streamable HTTP accepts POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	// Requiring JSON forces a CORS preflight for browser requests (we answer
+	// none), so a cross-origin page cannot drive the tool server with a
+	// "simple" text/plain POST.
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		http.Error(w, "unsupported content type: application/json required", http.StatusUnsupportedMediaType)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))

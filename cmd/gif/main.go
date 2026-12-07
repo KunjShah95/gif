@@ -501,6 +501,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	// External MCP servers from gif.yaml ("plugin slots"): connect, merge
 	// their tools, and route calls by name. Native tools win name clashes.
 	pluginTools := map[string]bool{}
+	pluginMutating := map[string]bool{}
 	route := map[string]agent.ToolFunc{}
 	taken := map[string]bool{}
 	for _, s := range schemas {
@@ -566,6 +567,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		taken[sk.Name] = true
 		pluginTools[sk.Name] = true
+		if sk.Mutating {
+			pluginMutating[sk.Name] = true
+		}
 		schemas = append(schemas, sk.Schema())
 		skill := sk
 		route[sk.Name] = func(ctx context.Context, tc llm.ToolCall) (string, error) {
@@ -601,6 +605,12 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		for n := range pluginTools {
 			pol.ExtraTools[n] = true
+		}
+		for n := range pluginMutating {
+			if pol.ExtraMutating == nil {
+				pol.ExtraMutating = map[string]bool{}
+			}
+			pol.ExtraMutating[n] = true
 		}
 	}
 	opts := agent.Options{

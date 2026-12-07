@@ -34,6 +34,9 @@ type Policy struct {
 	// ExtraTools are names of external MCP/plugin tools allowed by the policy
 	// (their arguments are opaque to the workspace path checks).
 	ExtraTools map[string]bool
+	// ExtraMutating marks registered external tools that change state even
+	// when their name does not look mutating (e.g. a skill manifest).
+	ExtraMutating map[string]bool
 }
 
 var destructive = []string{
@@ -219,7 +222,7 @@ func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 			// Registration alone is not authorization: a plugin that can
 			// write, delete or execute needs the same approval as a
 			// destructive native command.
-			if !p.ApproveDestructive && LooksMutating(tool) {
+			if !p.ApproveDestructive && (p.ExtraMutating[tool] || LooksMutating(tool)) {
 				return Ask, "external MCP/plugin tool may modify the workspace; needs approval"
 			}
 			return Allow, "external MCP/plugin tool (registered)"

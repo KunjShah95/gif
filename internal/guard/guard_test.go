@@ -28,6 +28,13 @@ func TestPluginToolsGatedByMutation(t *testing.T) {
 	if d, _ := p.Check("plug__delete_file", nil); d != Allow {
 		t.Fatalf("approved mutating plugin tool: want allow, got %v", d)
 	}
+	// A manifest can declare a stateful tool whose name looks harmless.
+	p2 := pol(t, false)
+	p2.ExtraTools = map[string]bool{"skill__fetch": true}
+	p2.ExtraMutating = map[string]bool{"skill__fetch": true}
+	if d, _ := p2.Check("skill__fetch", nil); d != Ask {
+		t.Fatalf("manifest-declared mutating skill: want ask, got %v", d)
+	}
 }
 
 func TestInsideAllowed(t *testing.T) {

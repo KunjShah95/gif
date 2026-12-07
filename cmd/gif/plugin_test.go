@@ -115,7 +115,7 @@ func main() { b, _ := io.ReadAll(os.Stdin); _ = os.WriteFile("skill-args.json", 
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"name":"echo","description":"record args","command":["go","run","` +
+	manifest := `{"name":"echo","description":"record args","mutating":true,"command":["go","run","` +
 		filepath.ToSlash(filepath.Join("progs", "echo", "main.go")) + `"],"parameters":{"type":"object"}}`
 	if err := os.WriteFile(filepath.Join(skillDir, "skill.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -137,10 +137,12 @@ func main() { b, _ := io.ReadAll(os.Stdin); _ = os.WriteFile("skill-args.json", 
 		{ToolCalls: []llm.ToolCall{{Name: "skill__echo", Args: json.RawMessage(`{"path":"a.go"}`)}}},
 		{Text: "done"},
 	}}
+	approved := 0
 	res, err := runAgent(context.Background(), runConfig{
 		root: ws, st: st, runID: runID,
-		policy:   guard.Policy{Root: ws},
-		maxTurns: 5, skills: loaded.Skills,
+		policy:    guard.Policy{Root: ws},
+		approveFn: func(tool, reason, args string) bool { approved++; return true },
+		maxTurns:  5, skills: loaded.Skills,
 	}, client, "use the skill")
 	if err != nil {
 		t.Fatal(err)
@@ -154,5 +156,8 @@ func main() { b, _ := io.ReadAll(os.Stdin); _ = os.WriteFile("skill-args.json", 
 	}
 	if string(got) != `{"path":"a.go"}` {
 		t.Fatalf("skill stdin = %q", got)
+	}
+	if approved == 0 {
+		t.Fatal("manifest-declared mutating skill ran without approval")
 	}
 }

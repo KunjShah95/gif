@@ -85,6 +85,130 @@ func TestSnapshotRestoreGitBacked(t *testing.T) {
 	}
 }
 
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ws := t.TempDir()
+	runGit(t, ws, "init")
+	return ws
+}
+
+func writeFile(t *testing.T, root, rel, body string) {
+	t.Helper()
+	p := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func gitSnapshot(t *testing.T, ws string) string {
+	t.Helper()
+	snap := filepath.Join(t.TempDir(), "snap")
+	if err := Snapshot(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(snap, gitTreeMarker)); err != nil {
+		t.Fatalf("expected a git-backed checkpoint: %v", err)
+	}
+	return snap
+}
+
+// Non-ASCII / spaced paths must survive restore: git C-quotes them without -z.
+func TestRestoreGitKeepsNonASCIIPaths(t *testing.T) {
+	ws := gitRepo(t)
+	writeFile(t, ws, "café.go", "v1")
+	writeFile(t, ws, "with space.txt", "space")
+	snap := gitSnapshot(t, ws)
+
+	writeFile(t, ws, "café.go", "v2")
+	if err := os.Remove(filepath.Join(ws, "with space.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "café.go")); string(b) != "v1" {
+		t.Fatalf("café.go = %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "with space.txt")); err != nil {
+		t.Fatalf("spaced file not restored: %v", err)
+	}
+}
+
+// A path that changed type (file <-> directory) must still be restored.
+func TestRestoreGitHandlesTypeChanges(t *testing.T) {
+	ws := gitRepo(t)
+	writeFile(t, ws, "x", "file-in-snapshot")
+	writeFile(t, ws, "d/inner.txt", "nested")
+	snap := gitSnapshot(t, ws)
+
+	// x was a file, now a directory; d was a directory, now a file.
+	if err := os.Remove(filepath.Join(ws, "x")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ws, "x/y.txt", "now a dir")
+	if err := os.RemoveAll(filepath.Join(ws, "d")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, ws, "d", "now a file")
+
+	if err := Restore(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "x")); string(b) != "file-in-snapshot" {
+		t.Fatalf("x = %q (want the snapshot file)", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "d", "inner.txt")); string(b) != "nested" {
+		t.Fatalf("d/inner.txt = %q", b)
+	}
+}
+
+// A nested repository cannot be represented by a single tree: snapshot must
+// fall back to the copy format, and restore must not delete it.
+func TestSnapshotNestedRepoFallsBackToCopy(t *testing.T) {
+	ws := gitRepo(t)
+	writeFile(t, ws, "top.txt", "top")
+	nested := filepath.Join(ws, "third_party", "lib")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, nested, "init")
+	writeFile(t, nested, "inner.txt", "inner")
+
+	snap := filepath.Join(t.TempDir(), "snap")
+	if err := Snapshot(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(snap, gitTreeMarker)); !os.IsNotExist(err) {
+		t.Fatalf("nested repo must fall back to copy, marker err=%v", err)
+	}
+	if err := Restore(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(nested, "inner.txt")); err != nil {
+		t.Fatalf("nested repo file was deleted by restore: %v", err)
+	}
+}
+
+// The checkpoint objects are pinned by a ref, so git gc cannot prune them.
+func TestCheckpointSurvivesGitGC(t *testing.T) {
+	ws := gitRepo(t)
+	writeFile(t, ws, "a.txt", "v1")
+	snap := gitSnapshot(t, ws)
+	runGit(t, ws, "gc", "--prune=now", "--quiet")
+	if err := Restore(ws, snap); err != nil {
+		t.Fatalf("restore after gc: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(b) != "v1" {
+		t.Fatalf("a.txt = %q", b)
+	}
+}
+
 func TestSnapshotNonGitFallsBackToCopy(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "x.txt"), []byte("x"), 0o644); err != nil {

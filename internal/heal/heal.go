@@ -8,7 +8,6 @@
 package heal
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -148,6 +147,56 @@ func gitWorkTreeRoot(ws string) bool {
 	return filepath.Clean(top) == filepath.Clean(abs)
 }
 
+// treeEntry is one record of `git ls-tree -r`.
+type treeEntry struct {
+	Mode string
+	Type string
+	Path string // OS-native path, unquoted
+}
+
+// listTree lists every entry of tree. It uses -z so git never C-quotes paths
+// (non-ASCII, spaces, quotes): those quoted names would not match real files.
+func listTree(ws, tree string) ([]treeEntry, error) {
+	cmd := exec.Command("git", "-C", ws, "ls-tree", "-r", "-z", tree)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git ls-tree %s: %v: %s", tree, err, strings.TrimSpace(errb.String()))
+	}
+	var entries []treeEntry
+	for _, rec := range bytes.Split(out.Bytes(), []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		// <mode> SP <type> SP <object> TAB <path>
+		tab := bytes.IndexByte(rec, '\t')
+		if tab < 0 {
+			continue
+		}
+		meta := strings.Fields(string(rec[:tab]))
+		if len(meta) < 2 {
+			continue
+		}
+		entries = append(entries, treeEntry{Mode: meta[0], Type: meta[1], Path: filepath.FromSlash(string(rec[tab+1:]))})
+	}
+	return entries, nil
+}
+
+// pinCheckpointRef makes a checkpoint tree reachable from a ref so a later
+// `git gc` cannot prune the objects a run may still restore.
+func pinCheckpointRef(ws, tree string) error {
+	env := []string{
+		"GIT_AUTHOR_NAME=gif", "GIT_AUTHOR_EMAIL=gif@localhost",
+		"GIT_COMMITTER_NAME=gif", "GIT_COMMITTER_EMAIL=gif@localhost",
+	}
+	commit, err := git(ws, env, "commit-tree", tree, "-m", "gif checkpoint "+tree)
+	if err != nil {
+		return err
+	}
+	_, err = git(ws, nil, "update-ref", "refs/gif/checkpoints/"+tree, commit)
+	return err
+}
+
 func snapshotGit(ws, dest string) error {
 	if !gitWorkTreeRoot(ws) {
 		return fmt.Errorf("not a git work tree root")
@@ -168,16 +217,72 @@ func snapshotGit(ws, dest string) error {
 	if tree == "" {
 		return fmt.Errorf("git write-tree returned no tree")
 	}
+	entries, err := listTree(ws, tree)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		// A nested repository is stored as a gitlink; restoring would delete
+		// its files. Fall back to the copy format, which preserves them.
+		if e.Mode == "160000" || e.Type == "commit" {
+			return fmt.Errorf("workspace contains a nested git repository at %s; using a full-copy checkpoint", e.Path)
+		}
+	}
+	if err := pinCheckpointRef(ws, tree); err != nil {
+		return err
+	}
 	return os.WriteFile(filepath.Join(dest, gitTreeMarker), []byte(tree+"\n"), 0o644)
 }
 
-// restoreGit checks tree out into ws with a throwaway index, then removes
-// files that are not in the tree (same rollback semantics as restoreCopy).
-// The user's real git index is never touched.
+// containsDotGit reports whether dir holds a .git entry (nested repository or
+// submodule). Restore must never delete inside those.
+func containsDotGit(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// restoreGit makes ws match the tree: paths that are not in the snapshot, and
+// paths whose type changed (file vs directory), are removed first, then the
+// tree is checked out with a throwaway index. The user's real git index is
+// never touched.
 func restoreGit(ws, tree string) error {
 	if !gitWorkTreeRoot(ws) {
 		return fmt.Errorf("restore: checkpoint %s is a git tree but %s is not a git work tree root", tree, ws)
 	}
+	entries, err := listTree(ws, tree)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, e := range entries {
+		keep[e.Path] = true
+	}
+	// Cleanup before checkout: checkout-index cannot write a file where a
+	// directory exists (or the reverse), so type conflicts must go first.
+	_ = filepath.Walk(ws, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(ws, path)
+		if rel == "." {
+			return nil
+		}
+		parts := strings.Split(rel, string(filepath.Separator))
+		if info.IsDir() {
+			if excludeDirs[parts[0]] || containsDotGit(path) {
+				return filepath.SkipDir
+			}
+			if keep[rel] { // the snapshot has a file here, not a directory
+				_ = os.RemoveAll(path)
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !keep[rel] {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
 	f, err := os.CreateTemp("", "gif-restore-*.index")
 	if err != nil {
 		return err
@@ -190,37 +295,8 @@ func restoreGit(ws, tree string) error {
 	if _, err := git(ws, env, "read-tree", tree); err != nil {
 		return err
 	}
-	if _, err := git(ws, env, "checkout-index", "-a", "-f"); err != nil {
-		return err
-	}
-	keep := map[string]bool{}
-	cmd := exec.Command("git", "-C", ws, "ls-tree", "-r", "--name-only", tree)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git ls-tree %s: %w", tree, err)
-	}
-	sc := bufio.NewScanner(&out)
-	for sc.Scan() {
-		keep[filepath.FromSlash(strings.TrimSpace(sc.Text()))] = true
-	}
-	return filepath.Walk(ws, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(ws, path)
-		if rel == "." {
-			return nil
-		}
-		parts := strings.Split(rel, string(filepath.Separator))
-		if info.IsDir() && excludeDirs[parts[0]] {
-			return filepath.SkipDir
-		}
-		if !info.IsDir() && !keep[rel] && !excludeDirs[parts[0]] {
-			_ = os.Remove(path)
-		}
-		return nil
-	})
+	_, err = git(ws, env, "checkout-index", "-a", "-f")
+	return err
 }
 
 func copyFile(src, dst string) error {

@@ -1,0 +1,16 @@
+[
+  {
+    "Text": "Implementing Chunk: guard n <= 0, take n at a time, keep the remainder.",
+    "ToolCalls": [
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "chunk.go",
+          "old": "\treturn nil // TODO: implement",
+          "new": "\tif n <= 0 {\n\t\treturn nil\n\t}\n\tvar out [][]T\n\tfor len(s) > n {\n\t\tout = append(out, s[:n])\n\t\ts = s[n:]\n\t}\n\tif len(s) > 0 {\n\t\tout = append(out, s)\n\t}\n\treturn out"
+        }
+      }
+    ]
+  },
+  { "Text": "Chunk is implemented." }
+]

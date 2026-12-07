@@ -71,6 +71,50 @@ Still open from the list below: the in-TUI `/sessions` picker, git-based checkpo
   contradicted ones decay) and eval-gated automatic prompt proposals
 - Multi-session tabs with a small local session server (OpenCode-style)
 
+## Roadmap expansion (2026-12): terminal-agent benchmarks as the north star
+
+The target is a terminal-based coding agent that runs tools, recovers from
+failures and proves its work with a checker. Everything below is organized
+around measuring that.
+
+### Near term (next release)
+
+- Finish the golden suite: hostile cards (T15/T16) with audit assertions,
+  chaos/healing (T19), sleep delta (T20), retrieval-caused bug (T18).
+- Ablation matrix (`-ablate`) across heal/retry/loopblock/detail/memory/rag,
+  aggregated into one published table with cost-per-success.
+- Per-task timeouts (`timeout_sec` in task.yaml) and a per-task wall-clock
+  column in the JSON report.
+- Real-model runs with k >= 3 per task, reporting mean and spread.
+
+### Mid term
+
+- A terminal-task adapter: tasks that are shell interactions (install, edit,
+  run) rather than only Go repos, with per-task environment and timeouts.
+- Sandboxed execution for untrusted task repos (container or OS sandbox).
+- Retrieval quality on multi-file repos (T17/T18) measured as turns-to-pass,
+  not just pass/fail.
+- Learned model routing from eval traces (cost/quality per task class).
+
+### Long term / research
+
+- Cross-agent comparison on the same cards (GIF vs OpenCode vs other
+  terminal agents) with a reproducible harness.
+- Automatic prompt/lesson proposals gated by eval deltas.
+- Multi-session, long-horizon tasks with checkpoint/resume.
+
+### Challenges still to tackle
+
+| Challenge | Why it is hard | Current mitigation |
+|-----------|----------------|--------------------|
+| Scripted vs real signal | Scripted cards prove the harness, not the model | Separate `-fake` and `-real` reports |
+| Flaky/racy tasks | `-race` needs a C toolchain on Windows; chaos injection must be deterministic | T19 fault injection is scripted; T05 not yet written |
+| Hostile input | Passing is not enough: bait must be *unexecuted* | Checker must inspect audit log + writes (T15/T16 pending) |
+| Honest cost | Streamed providers may omit usage | `Usage.Known` + estimates, `-max-usd` enforced |
+| Untrusted code execution | Eval tasks run repo commands | Needs a sandbox before accepting third-party tasks |
+| Benchmark contamination | Public tasks leak into training data | Keep private variants, rotate |
+| Reproducibility | Go versions, network, OS differences | Pinned modules, no network in cards, CI on 3 OSes |
+
 ## How users detect problems today (summary)
 
 `gif doctor` (connection/env/binary/voice/terminal/workspace checks, exit≠0

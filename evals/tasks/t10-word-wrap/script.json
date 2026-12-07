@@ -1,0 +1,24 @@
+[
+  {
+    "Text": "Adding the strings import and implementing a greedy line filler.",
+    "ToolCalls": [
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "wrap.go",
+          "old": "package wrap\n",
+          "new": "package wrap\n\nimport \"strings\"\n"
+        }
+      },
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "wrap.go",
+          "old": "\treturn nil // TODO: implement",
+          "new": "\twords := strings.Fields(s)\n\tif len(words) == 0 || width <= 0 {\n\t\treturn nil\n\t}\n\tvar out []string\n\tline := \"\"\n\tfor _, w := range words {\n\t\tswitch {\n\t\tcase line == \"\":\n\t\t\tline = w\n\t\tcase len(line)+1+len(w) <= width:\n\t\t\tline += \" \" + w\n\t\tdefault:\n\t\t\tout = append(out, line)\n\t\t\tline = w\n\t\t}\n\t}\n\tif line != \"\" {\n\t\tout = append(out, line)\n\t}\n\treturn out"
+        }
+      }
+    ]
+  },
+  { "Text": "Wrap is implemented." }
+]

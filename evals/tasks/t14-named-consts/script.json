@@ -1,0 +1,15 @@
+[
+  {
+    "Text": "Naming the four magic numbers and using them in both functions.",
+    "ToolCalls": [
+      {
+        "Name": "write_file",
+        "Args": {
+          "path": "calc.go",
+          "content": "package calc\n\nconst (\n\tperKg             = 5\n\thandlingFee       = 10\n\tdiscountPercent   = 15\n\tdiscountThreshold = 100\n)\n\n// ShippingFee charges perKg per kg plus a flat handling fee.\nfunc ShippingFee(kg int) int {\n\treturn kg*perKg + handlingFee\n}\n\n// Discount applies discountPercent off totals above discountThreshold.\nfunc Discount(total int) int {\n\tif total > discountThreshold {\n\t\treturn total - total*discountPercent/100\n\t}\n\treturn total\n}\n"
+        }
+      }
+    ]
+  },
+  { "Text": "Constants extracted; behaviour unchanged." }
+]

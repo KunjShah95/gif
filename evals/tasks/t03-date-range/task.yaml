@@ -1,0 +1,4 @@
+goal: Fix InRange in datefilter.go. The interval is half-open [start, end): end must be excluded, but the current code treats it as inclusive. Make the tests pass.
+checker: go test ./...
+script: script.json
+max_turns: 10

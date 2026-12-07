@@ -129,7 +129,11 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	timeout := 10 * time.Minute
+	if v, err := strconv.Atoi(meta["timeout_sec"]); err == nil && v > 0 {
+		timeout = time.Duration(v) * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	// Lessons only influence a real model; scripted runs ignore the system
 	// prompt, so injecting (and later scoring) them there would fake success.

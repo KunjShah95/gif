@@ -1,0 +1,4 @@
+goal: Extract the magic numbers in calc.go into named constants in the same file, without changing behaviour. Keep the change to calc.go only; the tests must still pass.
+checker: go test ./...
+script: script.json
+max_turns: 10

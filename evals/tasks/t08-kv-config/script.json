@@ -1,0 +1,24 @@
+[
+  {
+    "Text": "Adding the imports and implementing the scanner loop.",
+    "ToolCalls": [
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "config.go",
+          "old": "package kvconfig\n",
+          "new": "package kvconfig\n\nimport (\n\t\"bufio\"\n\t\"fmt\"\n\t\"strings\"\n)\n"
+        }
+      },
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "config.go",
+          "old": "\treturn nil, nil // TODO: implement",
+          "new": "\tout := map[string]string{}\n\tsc := bufio.NewScanner(strings.NewReader(input))\n\tlineNo := 0\n\tfor sc.Scan() {\n\t\tlineNo++\n\t\tline := strings.TrimSpace(sc.Text())\n\t\tif line == \"\" || strings.HasPrefix(line, \"#\") {\n\t\t\tcontinue\n\t\t}\n\t\tk, v, ok := strings.Cut(line, \"=\")\n\t\tif !ok {\n\t\t\treturn nil, fmt.Errorf(\"line %d: expected key=value\", lineNo)\n\t\t}\n\t\tout[strings.TrimSpace(k)] = strings.TrimSpace(v)\n\t}\n\treturn out, sc.Err()"
+        }
+      }
+    ]
+  },
+  { "Text": "Parse is implemented." }
+]

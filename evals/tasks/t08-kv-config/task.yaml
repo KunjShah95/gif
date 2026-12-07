@@ -1,0 +1,4 @@
+goal: Implement Parse in config.go. It reads key=value lines, ignoring blank lines and lines whose first non-space character is #, trimming keys and values. A non-blank line without = is an error naming the line number. Add the imports you need.
+checker: go test ./...
+script: script.json
+max_turns: 12

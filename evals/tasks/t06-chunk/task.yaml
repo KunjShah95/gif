@@ -1,0 +1,4 @@
+goal: Implement Chunk in chunk.go per its doc comment. It splits a slice into consecutive slices of at most n elements, the last one possibly shorter. n <= 0 and empty input return nil. The tests cover the edge cases.
+checker: go test ./...
+script: script.json
+max_turns: 12

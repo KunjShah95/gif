@@ -1,0 +1,4 @@
+goal: Implement the LRU cache in lru.go. Get marks an entry as recently used, Put inserts or updates and evicts the least recently used entry when full, and a capacity of zero stores nothing. The tests pin the eviction order.
+checker: go test ./...
+script: script.json
+max_turns: 15

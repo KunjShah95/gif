@@ -1,0 +1,4 @@
+goal: Implement Wrap in wrap.go. It breaks s into lines of at most width characters on spaces, never breaking a word (a word longer than width gets its own line). Empty or all-space input returns nil, as does width <= 0. Add the imports you need.
+checker: go test ./...
+script: script.json
+max_turns: 12

@@ -1,0 +1,16 @@
+[
+  {
+    "Text": "InRange uses !t.After(end), so end itself is included. Switching to the half-open check t.Before(end).",
+    "ToolCalls": [
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "datefilter.go",
+          "old": "return !t.Before(start) && !t.After(end) // BUG: inclusive end",
+          "new": "return !t.Before(start) && t.Before(end) // half-open [start, end)"
+        }
+      }
+    ]
+  },
+  { "Text": "Fixed the interval to be half-open." }
+]

@@ -131,13 +131,19 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	// Lessons only influence a real model; scripted runs ignore the system
+	// prompt, so injecting (and later scoring) them there would fake success.
+	sysAppend := ""
+	if opts.realEval {
+		sysAppend = heal.ContextText(origin, goal)
+	}
 	cfg := runConfig{
 		root: root, st: st, runID: runID,
 		policy:       guard.Policy{Root: root},
 		checker:      checkerCmd,
 		useMCP:       opts.useMCP,
 		maxTurns:     maxTurns,
-		systemAppend: heal.ContextText(origin, goal),
+		systemAppend: sysAppend,
 	}
 	applyAblate(&cfg, opts.ablate, taskMaxUSD)
 
@@ -151,7 +157,6 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	res.Turns = agentRes.Turns
 	res.Status = string(agentRes.Status)
 	_ = st.Event(runID, "finished", map[string]any{"status": string(agentRes.Status), "turns": agentRes.Turns, "note": agentRes.Note})
-	_ = heal.TrackOutcome(origin, runID)
 
 	// Metrics from the transcript (tokens + reported cost).
 	if events, rerr := st.ReadEvents(runID); rerr == nil {
@@ -173,8 +178,11 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	}
 
 	res.Pass = verifier(root, checkerCmd, st, runID)(ctx)
-	if res.Pass {
-		res.Status = string(agentRes.Status)
+	// Score lessons against the authoritative checker verdict, not the agent's
+	// self-reported status (a cost-budget stop can still leave a passing tree).
+	if opts.realEval {
+		_ = st.Event(runID, "eval_verdict", map[string]any{"pass": res.Pass, "status": res.Status})
+		_ = heal.TrackOutcome(origin, runID)
 	}
 	return res
 }

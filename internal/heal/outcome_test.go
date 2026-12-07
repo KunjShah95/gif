@@ -20,6 +20,55 @@ func writeRun(t *testing.T, ws, id, status string) {
 	}
 }
 
+func writeEvents(t *testing.T, ws, id, events string) {
+	t.Helper()
+	dir := filepath.Join(ws, ".gif", "runs", id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(events), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Patterns can contain brackets (a checker line like "got [1 2] want [2 3]").
+func TestTrackOutcomeHandlesBracketedPatterns(t *testing.T) {
+	ws := t.TempDir()
+	p := "got [1 2] want [2 3]"
+	if err := SaveLessons(ws, []Lesson{{Pattern: p, Lesson: "off by one", Uses: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	writeEvents(t, ws, "r1",
+		`{"kind":"system","payload":{"system_append":"Lessons:\n- [`+p+`] adjust indexes (used ×1)"}}`+"\n"+
+			`{"kind":"finished","payload":{"status":"done"}}`+"\n")
+	if err := TrackOutcome(ws, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	lessons, _ := LoadLessons(ws)
+	if len(lessons) != 1 || lessons[0].Successes != 1 {
+		t.Fatalf("bracketed lesson not scored: %+v", lessons)
+	}
+}
+
+// The checker verdict (eval_verdict) overrides a "partial" agent status.
+func TestTrackOutcomePrefersEvalVerdict(t *testing.T) {
+	ws := t.TempDir()
+	if err := SaveLessons(ws, []Lesson{{Pattern: "nil map", Lesson: "guard nil", Uses: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	writeEvents(t, ws, "r1",
+		`{"kind":"system","payload":{"system_append":"- [nil map] guard nil"}}`+"\n"+
+			`{"kind":"finished","payload":{"status":"partial"}}`+"\n"+
+			`{"kind":"eval_verdict","payload":{"pass":true,"status":"partial"}}`+"\n")
+	if err := TrackOutcome(ws, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	lessons, _ := LoadLessons(ws)
+	if len(lessons) != 1 || lessons[0].Successes != 1 || lessons[0].Failures != 0 {
+		t.Fatalf("verdict not used: %+v", lessons)
+	}
+}
+
 func TestTrackOutcomeReinforcesAndDecays(t *testing.T) {
 	ws := t.TempDir()
 	if err := SaveLessons(ws, []Lesson{{Pattern: "missing-symbol compile errors", Lesson: "search definitions first", Uses: 3}}); err != nil {

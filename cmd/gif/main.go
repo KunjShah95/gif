@@ -901,7 +901,12 @@ func cmdRun(args []string) error {
 					}
 					cfg3 := cfg2
 					cfg3.runID = subID
-					return runAgent(ctx2, cfg3, client, brief)
+					sub, serr := runAgent(ctx2, cfg3, client, brief)
+					// Each step gets its own transcript: score its injected
+					// lessons from its own finished event, not the parent's.
+					_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
+					_ = heal.TrackOutcome(root, subID)
+					return sub, serr
 				}, func(kind string, p map[string]any) {
 					_ = st.Event(runID2, kind, p)
 					prog.Send(tui.FormatEvent(kind, p))
@@ -999,7 +1004,10 @@ func cmdRun(args []string) error {
 			cfg2 := cfg
 			cfg2.runID = subID
 			fmt.Fprintf(os.Stderr, "[plan step %d] %s\n", idx+1, brief)
-			return runAgent(ctx2, cfg2, client, brief)
+			sub, serr := runAgent(ctx2, cfg2, client, brief)
+			_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
+			_ = heal.TrackOutcome(root, subID)
+			return sub, serr
 		}, func(kind string, p map[string]any) {
 			_ = st.Event(runID, kind, p)
 			if kind == "plan" {

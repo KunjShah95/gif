@@ -38,6 +38,7 @@ import (
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
+	"github.com/KunjShah95/gif/internal/plugins"
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
@@ -442,6 +443,7 @@ type runConfig struct {
 	useMCP           bool
 	mcpHTTP          string
 	mcpServers       []config.MCPServer
+	skills           []plugins.Skill
 	maxTurns         int
 	images           []llm.Image
 	prompt           bool
@@ -500,6 +502,10 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	// their tools, and route calls by name. Native tools win name clashes.
 	pluginTools := map[string]bool{}
 	route := map[string]agent.ToolFunc{}
+	taken := map[string]bool{}
+	for _, s := range schemas {
+		taken[s.Name] = true
+	}
 	if len(cfg.mcpServers) > 0 {
 		var conns []mcp.ToolClient
 		defer func() {
@@ -507,10 +513,6 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 				_ = c.Close()
 			}
 		}()
-		taken := map[string]bool{}
-		for _, s := range schemas {
-			taken[s.Name] = true
-		}
 		for _, srv := range cfg.mcpServers {
 			var conn mcp.ToolClient
 			var derr error
@@ -555,6 +557,21 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 		}
 	}
+	// Local skill tools (.gif/skills): same catalogue/policy path as MCP
+	// plugins. Only loaded from a trusted workspace by cmdRun.
+	for _, sk := range cfg.skills {
+		if taken[sk.Name] {
+			fmt.Fprintf(os.Stderr, "warning: skill %q clashes with an existing tool; skipped\n", sk.Name)
+			continue
+		}
+		taken[sk.Name] = true
+		pluginTools[sk.Name] = true
+		schemas = append(schemas, sk.Schema())
+		skill := sk
+		route[sk.Name] = func(ctx context.Context, tc llm.ToolCall) (string, error) {
+			return skill.Run(ctx, tc.Args)
+		}
+	}
 	if len(route) > 0 {
 		base := execFn
 		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
@@ -579,7 +596,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	}
 	pol := cfg.policy
 	if len(pluginTools) > 0 {
-		pol.ExtraTools = map[string]bool{}
+		if pol.ExtraTools == nil {
+			pol.ExtraTools = map[string]bool{}
+		}
 		for n := range pluginTools {
 			pol.ExtraTools[n] = true
 		}
@@ -629,6 +648,7 @@ func cmdRun(args []string) error {
 	approve := fs.Bool("approve", false, "auto-approve destructive-pattern commands (still audited + checkpointed)")
 	maxTurns := fs.Int("max-turns", 25, "max agent turns")
 	useTUI := fs.Bool("tui", false, "Bubble Tea TUI: compose screen (type/dictate/attach images) + live run screen")
+	useCompose := fs.Bool("compose", false, "open the compose screen (type/dictate/attach images) before the run; requires -tui")
 	planFlag := fs.Bool("plan", false, "plan-and-execute: planner splits task into steps, each run as a worker brief")
 	ablateF := fs.String("ablate", "", "ablation experiments (comma list): heal,retry,loopblock,detail,memory,rag")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD spend per run (0 = off; GIF_MAX_USD env)")
@@ -655,11 +675,25 @@ func cmdRun(args []string) error {
 	// apply settings that execute code, redirect API traffic, inject prompts
 	// or weaken approvals when the user explicitly trusts the workspace:
 	// a malicious profile could otherwise run commands or exfiltrate keys.
-	if !*trustCfg && os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") == "" {
+	trusted := *trustCfg || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != ""
+	if !trusted {
 		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve {
 			fmt.Fprintln(os.Stderr, "note: ignoring gif.yaml executable settings (untrusted workspace); pass -trust-config to apply them")
 		}
 		prof.BaseURL, prof.Checker, prof.MCPServers, prof.SystemAppend, prof.Approve = "", "", nil, "", false
+	}
+	// Local skill tools execute workspace code too, so they follow the same
+	// trust decision as gif.yaml.
+	var skills []plugins.Skill
+	if trusted {
+		lr := plugins.Load(root)
+		for _, w := range lr.Warnings {
+			fmt.Fprintf(os.Stderr, "warning: skill: %s\n", w)
+		}
+		skills = lr.Skills
+		if len(skills) > 0 {
+			fmt.Fprintf(os.Stderr, "skills: %d loaded from %s\n", len(skills), plugins.Dir(root))
+		}
 	}
 	// Precedence: explicit flag > environment > gif.yaml > built-in default.
 	effProvider, effModel, effBase := *provider, *model, ""
@@ -699,7 +733,7 @@ func cmdRun(args []string) error {
 			*useTUI = false
 		}
 	}
-	if false && *useTUI { // compose program superseded by the persistent session prompt (run screen)
+	if *useCompose && *useTUI { // opt-in pre-run compose screen (the session prompt is the default)
 		ttsC, _ := audio.FromEnv(os.Getenv("GIF_TTS_PROVIDER"))
 		sttC, _ := audio.FromEnv(os.Getenv("GIF_STT_PROVIDER"))
 		cs := &commands.State{MCP: *useMCP, Speak: *speak}
@@ -751,7 +785,7 @@ func cmdRun(args []string) error {
 		}
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice {
-		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers)
+		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills)
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI {
 		// -voice already filled the task above; reaching here means no
@@ -792,6 +826,7 @@ func cmdRun(args []string) error {
 		useMCP:           *useMCP,
 		mcpHTTP:          *mcpHTTP,
 		mcpServers:       prof.MCPServers,
+		skills:           skills,
 		maxTurns:         effMaxTurns,
 		images:           images,
 		prompt:           !*useTUI,
@@ -1313,7 +1348,7 @@ func cmdModels(args []string) error {
 
 // cmdRepl is the plain-terminal interactive loop: type a task to run it,
 // slash commands manage provider/model/images/voice for the session.
-func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer) error {
+func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill) error {
 	st, err := store.Open(root)
 	if err != nil {
 		return err
@@ -1390,6 +1425,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 			useMCP:           state.MCP,
 			mcpHTTP:          mcpHTTP,
 			mcpServers:       mcpServers,
+			skills:           skills,
 			maxTurns:         maxTurns,
 			images:           images,
 			prompt:           true,
@@ -1529,6 +1565,11 @@ func cmdServeA2A(args []string) error {
 		return fmt.Errorf("refusing to serve the A2A agent on %s without auth: set GIF_A2A_TOKEN (or bind 127.0.0.1)", *host)
 	}
 	card := gifCard(*name, "http://"+addr)
+	// Advertise local skill tools in the Agent Card (manifest read only; no
+	// skill command runs here).
+	for _, sk := range plugins.Load(root).Skills {
+		card.Skills = append(card.Skills, a2a.Skill{Name: sk.Name, Description: sk.Description})
+	}
 	handler := a2a.NewAuthHandler(card, func(ctx context.Context, taskID, task string) (a2a.Result, error) {
 		runID, err := st.NewRun(task)
 		if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
+	"github.com/KunjShah95/gif/internal/plugins"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
 )
@@ -92,5 +93,66 @@ func TestPluginMCPServerFromConfig(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no checkpoint event for the plugin write: %+v", events)
+	}
+}
+
+// A local skill under .gif/skills is loaded, advertised and callable by the
+// agent, with its JSON arguments delivered on stdin.
+func TestSkillToolFromWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	prog := filepath.Join(ws, "progs", "echo")
+	if err := os.MkdirAll(prog, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := `package main
+import ("io"; "os")
+func main() { b, _ := io.ReadAll(os.Stdin); _ = os.WriteFile("skill-args.json", b, 0o644) }
+`
+	if err := os.WriteFile(filepath.Join(prog, "main.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skillDir := filepath.Join(plugins.Dir(ws), "echo")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"name":"echo","description":"record args","command":["go","run","` +
+		filepath.ToSlash(filepath.Join("progs", "echo", "main.go")) + `"],"parameters":{"type":"object"}}`
+	if err := os.WriteFile(filepath.Join(skillDir, "skill.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded := plugins.Load(ws)
+	if len(loaded.Skills) != 1 {
+		t.Fatalf("skills = %+v warnings = %v", loaded.Skills, loaded.Warnings)
+	}
+
+	st, err := store.Open(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := st.NewRun("skill test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &llm.Fake{Script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{Name: "skill__echo", Args: json.RawMessage(`{"path":"a.go"}`)}}},
+		{Text: "done"},
+	}}
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: runID,
+		policy:   guard.Policy{Root: ws},
+		maxTurns: 5, skills: loaded.Skills,
+	}, client, "use the skill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != "done" {
+		t.Fatalf("status = %s note = %s", res.Status, res.Note)
+	}
+	got, err := os.ReadFile(filepath.Join(ws, "skill-args.json"))
+	if err != nil {
+		t.Fatalf("skill did not run: %v", err)
+	}
+	if string(got) != `{"path":"a.go"}` {
+		t.Fatalf("skill stdin = %q", got)
 	}
 }

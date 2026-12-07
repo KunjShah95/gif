@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode"
 )
 
 type Decision int
@@ -165,24 +166,85 @@ func argString(args json.RawMessage, keys ...string) string {
 	return ""
 }
 
-// mutatingWords classify an external tool by name. MCP tool schemas are
-// opaque to us, so a name that suggests a write or a command is treated as
-// mutating and gated like a destructive native tool.
-var mutatingWords = []string{
-	"write", "edit", "create", "delete", "remove", "move", "rename", "run",
-	"exec", "command", "patch", "update", "insert", "apply", "push", "deploy",
-}
+// External tools are classified by whole word tokens in their advertised
+// name (MCP tool schemas are opaque to us). Substring matching is not used:
+// it both gated read-only names that happen to contain a mutating substring
+// ("list_runs" contains "run", "get_credit_balance" contains "edit") and
+// waved through destructive names with no listed substring
+// ("merge_pull_request", "drop_table", "shell").
 
-// LooksMutating reports whether an external tool name suggests it changes the
-// workspace or executes something.
-func LooksMutating(name string) bool {
-	l := strings.ToLower(name)
-	for _, w := range mutatingWords {
-		if strings.Contains(l, w) {
-			return true
+// toolNameTokens splits a tool name into lowercase tokens on separators
+// (_, -, ., /, space) and camelCase boundaries:
+// "plug__read_notes" -> [plug read notes], "getCreditBalance" -> [get credit balance].
+func toolNameTokens(name string) []string {
+	var tokens []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			tokens = append(tokens, strings.ToLower(string(cur)))
+			cur = nil
 		}
 	}
-	return false
+	runes := []rune(name)
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return tokens
+}
+
+// mutatingTokens are whole-token verbs/nouns that indicate a write, a
+// destructive action, or command execution.
+var mutatingTokens = map[string]bool{
+	"add": true, "apply": true, "clear": true, "command": true, "create": true,
+	"delete": true, "deploy": true, "download": true, "drop": true, "edit": true,
+	"eval": true, "exec": true, "execute": true, "insert": true, "install": true,
+	"kill": true, "merge": true, "move": true, "patch": true, "post": true,
+	"publish": true, "push": true, "put": true, "release": true, "remove": true,
+	"rename": true, "reset": true, "restart": true, "restore": true, "rollback": true,
+	"run": true, "send": true, "shell": true, "spawn": true, "stop": true,
+	"sync": true, "truncate": true, "uninstall": true, "update": true,
+	"upload": true, "write": true,
+}
+
+// readOnlyTokens are whole-token verbs that indicate a pure query. A tool
+// with one of these tokens and no mutating token is allowed without asking.
+var readOnlyTokens = map[string]bool{
+	"browse": true, "cat": true, "check": true, "count": true, "describe": true,
+	"diff": true, "exists": true, "explain": true, "fetch": true, "find": true,
+	"get": true, "head": true, "inspect": true, "list": true, "load": true,
+	"lookup": true, "preview": true, "query": true, "read": true, "scan": true,
+	"search": true, "show": true, "status": true, "tail": true, "view": true,
+}
+
+// LooksMutating reports whether an external tool must be treated as
+// mutating — gated by approval and checkpointed like a destructive native
+// tool. True when any name token is mutating. Names with no recognizable
+// read-only token are also treated as mutating: an unrecognized external
+// tool is asked about, never silently allowed (a plugin's advertised name
+// is not evidence of what it does).
+func LooksMutating(name string) bool {
+	readOnly := false
+	for _, tok := range toolNameTokens(name) {
+		if mutatingTokens[tok] {
+			return true
+		}
+		if readOnlyTokens[tok] {
+			readOnly = true
+		}
+	}
+	return !readOnly
 }
 
 // Check gates one tool call. Returns decision + human-readable reason (audited).

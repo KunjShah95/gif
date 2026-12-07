@@ -493,13 +493,14 @@ func (m *Model) onEvent(ev EventMsg) {
 		}
 	case ev.Diff != "":
 		patch := ev.Diff
-		for _, ln := range strings.Split(patch, "\n") {
-			switch {
-			case strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++"):
-				m.diffAdd++
-			case strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---"):
-				m.diffDel++
-			}
+		// Only an actual edit counts toward the sidebar totals: a
+		// read-only git_diff (or a .patch read_file) can carry the same
+		// patch shape without changing anything. ev.File is set only for
+		// editing tools (see formatTool).
+		if ev.File != "" {
+			add, del := countDiffLines(patch)
+			m.diffAdd += add
+			m.diffDel += del
 		}
 		render := func(w int) string { return RenderDiff(patch, w) }
 		m.transcript.AppendRender(render)

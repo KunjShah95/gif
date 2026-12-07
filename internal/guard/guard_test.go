@@ -37,6 +37,32 @@ func TestPluginToolsGatedByMutation(t *testing.T) {
 	}
 }
 
+func TestPluginToolNameClassification(t *testing.T) {
+	p := pol(t, false)
+	// Read-only names that merely CONTAIN a mutating substring must not ask:
+	// "list_runs" contains "run", "get_credit_balance" contains "edit".
+	for _, name := range []string{"list_runs", "get_credit_balance", "plug__get_credit_balance", "getCreditBalance", "search_files"} {
+		p.ExtraTools = map[string]bool{name: true}
+		if d, _ := p.Check(name, nil); d != Allow {
+			t.Errorf("%s: want allow (read-only name), got %v", name, d)
+		}
+	}
+	// Destructive names with no formerly-listed substring must ask, as must
+	// names no classifier recognizes (unknown != safe).
+	for _, name := range []string{"merge_pull_request", "drop_table", "sync", "shell", "deleteFile", "plug__frobnicate"} {
+		p.ExtraTools = map[string]bool{name: true}
+		if d, _ := p.Check(name, nil); d != Ask {
+			t.Errorf("%s: want ask (mutating/unknown name), got %v", name, d)
+		}
+	}
+	// --approve still lifts the ask for all of the above.
+	p.ApproveDestructive = true
+	p.ExtraTools = map[string]bool{"merge_pull_request": true}
+	if d, _ := p.Check("merge_pull_request", nil); d != Allow {
+		t.Errorf("approved mutating tool: want allow, got %v", d)
+	}
+}
+
 func TestInsideAllowed(t *testing.T) {
 	d, _ := pol(t, false).Check("read_file", json.RawMessage(`{"path":"src/main.go"}`))
 	if d != Allow {

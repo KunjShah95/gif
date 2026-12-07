@@ -22,6 +22,34 @@ func IsUnifiedDiff(text string) bool {
 	return false
 }
 
+// countDiffLines counts added/removed lines the same way RenderDiff sees
+// them: only inside a hunk, by first character. File headers (--- / +++)
+// outside hunks are not counted, but an added source line beginning with
+// "++" (rendered "+++…") or a removed line beginning with "--" inside a
+// hunk IS counted — the hunk state, not the first three characters,
+// decides.
+func countDiffLines(patch string) (add, del int) {
+	inHunk := false
+	for _, ln := range strings.Split(strings.TrimRight(patch, "\n"), "\n") {
+		switch {
+		case hunkRe.MatchString(ln):
+			inHunk = true
+		case inHunk && strings.HasPrefix(ln, "+"):
+			add++
+		case inHunk && strings.HasPrefix(ln, "-"):
+			del++
+		case inHunk && (strings.HasPrefix(ln, " ") || ln == "" || strings.HasPrefix(ln, `\`)):
+			// context / "\ No newline" marker: still inside the hunk
+		default:
+			// File headers (--- / +++) and anything else ends the hunk.
+			// Checked AFTER the hunk cases: inside a hunk, "--- x" is a
+			// removed line whose content starts with "--", not a header.
+			inHunk = false
+		}
+	}
+	return add, del
+}
+
 // RenderDiff is OpenTUI's DiffRenderable (view:"unified", showLineNumbers):
 // an old/new line-number gutter, a sign column, and full-row added/removed
 // backgrounds using OpenTUI's default colors. Non-diff lines around the

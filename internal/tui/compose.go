@@ -148,9 +148,27 @@ func (m ComposeModel) middleHeight() int {
 	return max(3, h-1-(m.input.Height()+2)-2) // header, task box, status line, bar
 }
 
+// welcomeBoxW is the centered home-screen prompt width (OpenCode home).
+func welcomeBoxW(w int) int {
+	bw := min(76, max(24, w*62/100))
+	if bw > w-4 {
+		bw = max(16, w-4)
+	}
+	return bw
+}
+
 func (m *ComposeModel) layout() {
 	w, _ := m.dims()
-	m.input.SetWidth(max(10, w-4))
+	boxW := w
+	if m.output.Len() == 0 {
+		boxW = welcomeBoxW(w)
+	}
+	// Textarea width is the box interior (borders + padding reserve 4
+	// columns). Never clamp it above the interior: at narrow terminal
+	// widths that clips whatever the user types. Width is owned here, not
+	// in View — a textarea copied in View shares its viewport pointer, so
+	// SetWidth on the copy silently resizes the real input.
+	m.input.SetWidth(max(1, boxW-4))
 	m.output.SetSize(w-2, m.middleHeight()-2)
 }
 
@@ -159,6 +177,7 @@ func (m *ComposeModel) appendOutput(s string) {
 		return
 	}
 	m.output.Append(fg(theme.Text).Render(strings.TrimRight(s, "\n")))
+	m.layout() // leaving the welcome state widens the Task box
 }
 
 func (m *ComposeModel) setFocus(f int) tea.Cmd {
@@ -248,9 +267,10 @@ func (m *ComposeModel) slashExecute(line string) tea.Cmd {
 			}
 			return "tools: " + strings.Join(names, ", ") + " (native + MCP)"
 		},
-		Clear: func() { m.output.Clear() },
+		Clear: func() { m.output.Clear(); m.layout() },
 	}
 	m.output.Append(headerStyle.Render("› ") + fg(theme.Accent).Render(line))
+	m.layout() // first output leaves the welcome state: widen the Task box
 	if name, args, _ := commands.Parse(line); (name == "model" && args == "") || name == "models" {
 		m.status = "loading models from " + orDash(m.cmdState.Provider) + "…"
 		return m.loadModels()
@@ -672,17 +692,13 @@ func (m ComposeModel) View() string {
 	parts = append(parts, prov)
 	taskBottom := strings.Join(parts, " · ")
 	boxW := w
-	inputView := m.input.View()
 	if m.output.Len() == 0 {
-		// Home/welcome state: narrower, centered prompt (OpenCode home screen).
-		boxW = min(76, max(24, w*62/100))
-		if boxW > w-4 {
-			boxW = max(16, w-4)
-		}
-		ti := m.input
-		ti.SetWidth(max(20, boxW-6))
-		inputView = ti.View()
+		// Home/welcome state: narrower, centered prompt (OpenCode home
+		// screen). The textarea width itself is owned by layout(); View
+		// must not SetWidth on a copy (the copy shares the viewport).
+		boxW = welcomeBoxW(w)
 	}
+	inputView := m.input.View()
 	box := Box(inputView, boxW, m.input.Height()+2, BoxOpts{
 		Title: "Task", BottomTitle: taskBottom, BottomAlign: lipgloss.Right,
 		BorderStyle: "rounded", Focused: m.focus == focusInput, PadX: 1,

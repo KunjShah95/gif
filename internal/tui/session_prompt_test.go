@@ -215,6 +215,80 @@ func TestRunFooterWorkspaceAndDiffStats(t *testing.T) {
 	}
 }
 
+func TestCountDiffLinesHunkAware(t *testing.T) {
+	// Headers outside hunks don't count; inside a hunk the first marker
+	// decides, so added "+++i" / removed "-- comment" lines DO count.
+	patch := "--- a/x.go\n+++ b/x.go\n@@ -1,2 +1,3 @@\n-old\n-- removed comment\n+++i++\n context\n"
+	add, del := countDiffLines(patch)
+	if add != 1 || del != 2 {
+		t.Fatalf("add=%d del=%d, want 1/2", add, del)
+	}
+	// Lines outside any hunk never count.
+	add, del = countDiffLines("+not in hunk\n--- a/x\n+++ b/x\n")
+	if add != 0 || del != 0 {
+		t.Fatalf("outside hunk: add=%d del=%d, want 0/0", add, del)
+	}
+}
+
+func TestDiffTotalsOnlyCountEdits(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "fix it")
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	patch := "--- a/add.go\n+++ b/add.go\n@@ -1,1 +1,1 @@\n-x\n+y\n"
+	// A read-only git_diff carrying the same patch must not inflate totals.
+	m.onEvent(FormatEvent("tool", map[string]any{"tool": "git_diff", "args": `{}`, "result": patch}))
+	if m.diffAdd != 0 || m.diffDel != 0 {
+		t.Fatalf("git_diff counted: +%d -%d", m.diffAdd, m.diffDel)
+	}
+	// A real edit counts.
+	m.onEvent(FormatEvent("tool", map[string]any{"tool": "edit_file", "args": `{"path":"add.go","old":"x","new":"y"}`, "result": patch}))
+	if m.diffAdd != 1 || m.diffDel != 1 {
+		t.Fatalf("edit not counted: +%d -%d", m.diffAdd, m.diffDel)
+	}
+	// Totals reset on the next submit (per-run stats, not session-cumulative).
+	m.startSubmit("next task")
+	if m.diffAdd != 0 || m.diffDel != 0 {
+		t.Fatalf("counters not reset on submit: +%d -%d", m.diffAdd, m.diffDel)
+	}
+}
+
+func TestComposeNarrowTerminalPromptWidth(t *testing.T) {
+	// At 24 columns the welcome box interior is 16 wide; the textarea must
+	// be sized to that interior, not clamped to a minimum of 20.
+	st := &commands.State{Provider: "ollama", Model: "qwen"}
+	cm := NewComposeWithState(context.Background(), nil, nil, "", st)
+	out, _ := cm.Update(tea.WindowSizeMsg{Width: 24, Height: 40})
+	cm = out.(ComposeModel)
+	if got, want := cm.input.Width(), welcomeBoxW(24)-4; got != want {
+		t.Fatalf("welcome textarea width=%d want box interior %d", got, want)
+	}
+	for _, ln := range strings.Split(cm.View(), "\n") {
+		if lipgloss.Width(ln) > 24 {
+			t.Fatalf("line exceeds 24 cols (%d): %q", lipgloss.Width(ln), ansi.Strip(ln))
+		}
+	}
+}
+
+func TestComposeViewDoesNotResizeInput(t *testing.T) {
+	// Regression: View used to SetWidth on a textarea copy, which shares
+	// the viewport pointer and silently shrank the real input after the
+	// first command left the welcome state.
+	st := &commands.State{Provider: "ollama", Model: "qwen"}
+	cm := NewComposeWithState(context.Background(), nil, nil, "", st)
+	out, _ := cm.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
+	cm = out.(ComposeModel)
+	before := cm.input.Width()
+	_ = cm.View()
+	if got := cm.input.Width(); got != before {
+		t.Fatalf("View mutated input width: %d -> %d", before, got)
+	}
+	// Leaving the welcome state (first output) widens the box via layout.
+	cm.appendOutput("hello")
+	if got, want := cm.input.Width(), 160-4; got != want {
+		t.Fatalf("post-welcome input width=%d want %d", got, want)
+	}
+}
+
 func TestSessionPromptQueueWhileRunning(t *testing.T) {
 	// Multiple prompts sent while a run is active queue in order and each
 	// is submitted after the previous run finishes.

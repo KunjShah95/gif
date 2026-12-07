@@ -163,6 +163,7 @@ func (m *ComposeModel) onModels(msg modelsMsg) tea.Cmd {
 		if h := errorHint(msg.err.Error()); h != "" {
 			m.output.Append(fg(theme.Warn).Render("hint: " + h))
 		}
+		m.layout()
 		m.status = "could not list models"
 		return m.showToast("could not list models", true)
 	}

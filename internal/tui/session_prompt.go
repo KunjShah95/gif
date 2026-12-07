@@ -418,6 +418,8 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 	m.shownTurn = 0
 	m.planSteps = nil
 	m.planCurrent = 0
+	m.diffAdd = 0
+	m.diffDel = 0
 	m.prompt.SetValue("")
 	m.syncPromptHeight()
 	sendText := v

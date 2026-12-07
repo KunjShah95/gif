@@ -13,6 +13,23 @@ func pol(t *testing.T, approve bool) Policy {
 	return Policy{Root: abs, ApproveDestructive: approve}
 }
 
+func TestPluginToolsGatedByMutation(t *testing.T) {
+	p := pol(t, false)
+	p.ExtraTools = map[string]bool{"plug__read_notes": true, "plug__delete_file": true, "plug__deploy": true}
+	if d, _ := p.Check("plug__read_notes", nil); d != Allow {
+		t.Fatalf("read-only plugin tool: want allow, got %v", d)
+	}
+	for _, name := range []string{"plug__delete_file", "plug__deploy"} {
+		if d, _ := p.Check(name, nil); d != Ask {
+			t.Fatalf("%s: want ask, got %v", name, d)
+		}
+	}
+	p.ApproveDestructive = true
+	if d, _ := p.Check("plug__delete_file", nil); d != Allow {
+		t.Fatalf("approved mutating plugin tool: want allow, got %v", d)
+	}
+}
+
 func TestInsideAllowed(t *testing.T) {
 	d, _ := pol(t, false).Check("read_file", json.RawMessage(`{"path":"src/main.go"}`))
 	if d != Allow {

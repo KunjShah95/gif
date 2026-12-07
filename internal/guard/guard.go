@@ -136,6 +136,26 @@ func argString(args json.RawMessage, keys ...string) string {
 	return ""
 }
 
+// mutatingWords classify an external tool by name. MCP tool schemas are
+// opaque to us, so a name that suggests a write or a command is treated as
+// mutating and gated like a destructive native tool.
+var mutatingWords = []string{
+	"write", "edit", "create", "delete", "remove", "move", "rename", "run",
+	"exec", "command", "patch", "update", "insert", "apply", "push", "deploy",
+}
+
+// LooksMutating reports whether an external tool name suggests it changes the
+// workspace or executes something.
+func LooksMutating(name string) bool {
+	l := strings.ToLower(name)
+	for _, w := range mutatingWords {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // Check gates one tool call. Returns decision + human-readable reason (audited).
 func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 	switch tool {
@@ -167,6 +187,12 @@ func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 		return Allow, "read-only tool"
 	default:
 		if p.ExtraTools[tool] {
+			// Registration alone is not authorization: a plugin that can
+			// write, delete or execute needs the same approval as a
+			// destructive native command.
+			if !p.ApproveDestructive && LooksMutating(tool) {
+				return Ask, "external MCP/plugin tool may modify the workspace; needs approval"
+			}
 			return Allow, "external MCP/plugin tool (registered)"
 		}
 		return Deny, "unknown tool: " + tool

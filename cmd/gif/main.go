@@ -45,7 +45,7 @@ import (
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-const version = "gif 0.9.0"
+const version = "gif 0.9.1"
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
@@ -176,7 +176,7 @@ func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt 
 				return "policy: human denied this action. Choose a different approach.", nil
 			}
 		}
-		needsCheckpoint := tools.Mutating(call.Name) || (pol.ExtraTools[call.Name] && looksMutating(call.Name))
+		needsCheckpoint := tools.Mutating(call.Name) || (pol.ExtraTools[call.Name] && guard.LooksMutating(call.Name))
 		if needsCheckpoint {
 			seq++
 			dest := st.CheckpointDir(runID, seq)
@@ -194,18 +194,6 @@ func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt 
 		}
 		return out, err
 	}
-}
-
-// looksMutating classifies an external MCP tool by name so plugin tools get a
-// checkpoint before likely writes (their schemas are opaque to us).
-func looksMutating(name string) bool {
-	l := strings.ToLower(name)
-	for _, w := range []string{"write", "edit", "create", "delete", "remove", "move", "rename", "run", "exec", "command", "patch", "update", "insert", "apply", "push", "deploy"} {
-		if strings.Contains(l, w) {
-			return true
-		}
-	}
-	return false
 }
 
 func verifier(root, checker string, st *store.Store, runID string) agent.Verify {
@@ -953,6 +941,7 @@ func cmdRun(args []string) error {
 			fmt.Fprintf(os.Stderr, "resumed %s (%d messages, task: %s)\n", id, len(h), truncate(prevTask, 80))
 			return nil
 		}
+		model = model.WithWorkspace(root)
 		model.EnableSessionPrompt(cs, ttsC, sttC, submit, resumeFn)
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {
@@ -1029,6 +1018,9 @@ func cmdServeMCP(args []string) error {
 		}
 		if token != "" {
 			fmt.Fprintln(os.Stderr, "MCP HTTP auth: clients must send Authorization: Bearer $GIF_MCP_HTTP_TOKEN")
+		}
+		if host, _, _ := net.SplitHostPort(listenAddr); !isLoopbackHost(host) {
+			fmt.Fprintf(os.Stderr, "WARNING: MCP tools are reachable beyond this machine on %s\n", listenAddr)
 		}
 		fmt.Fprintf(os.Stderr, "MCP HTTP listening on http://%s (POST JSON-RPC)\n", listenAddr)
 		hs := &http.Server{

@@ -657,17 +657,39 @@ func (m ComposeModel) View() string {
 		middle = strings.Join(fitLines(m.welcome(w, midH), w, midH), "\n")
 	}
 
-	taskBottom := ""
+	// Prompt footer (OpenCode-style): attachments/mcp, then provider · model.
+	prov := orDash(m.cmdState.Provider)
+	if m.cmdState.Model != "" {
+		prov += " · " + m.cmdState.Model
+	}
+	parts := []string{}
 	if n := len(m.attachments); n > 0 {
-		taskBottom = fmt.Sprintf("🖼 %d attached", n)
+		parts = append(parts, fmt.Sprintf("🖼 %d attached", n))
 	}
 	if m.cmdState.MCP {
-		taskBottom = strings.TrimPrefix(taskBottom+" · mcp", " · ")
+		parts = append(parts, "mcp")
 	}
-	box := Box(m.input.View(), w, m.input.Height()+2, BoxOpts{
+	parts = append(parts, prov)
+	taskBottom := strings.Join(parts, " · ")
+	boxW := w
+	inputView := m.input.View()
+	if m.output.Len() == 0 {
+		// Home/welcome state: narrower, centered prompt (OpenCode home screen).
+		boxW = min(76, max(24, w*62/100))
+		if boxW > w-4 {
+			boxW = max(16, w-4)
+		}
+		ti := m.input
+		ti.SetWidth(max(20, boxW-6))
+		inputView = ti.View()
+	}
+	box := Box(inputView, boxW, m.input.Height()+2, BoxOpts{
 		Title: "Task", BottomTitle: taskBottom, BottomAlign: lipgloss.Right,
 		BorderStyle: "rounded", Focused: m.focus == focusInput, PadX: 1,
 	})
+	if m.output.Len() == 0 {
+		box = lipgloss.PlaceHorizontal(w, lipgloss.Center, box)
+	}
 
 	st := m.status
 	if m.recording {

@@ -26,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"path/filepath"
+
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -138,6 +140,9 @@ type Model struct {
 	planSteps    []string
 	planCurrent  int
 	changedFiles []string
+	workspace    string // for the footer cwd chip (OpenCode-style status bar)
+	diffAdd      int
+	diffDel      int
 	stream       string // accumulated text of the in-flight streamed reply
 	approval     *approvalState
 	// Persistent session prompt (session_prompt.go)
@@ -197,7 +202,7 @@ func NewRunWithInfo(cancel context.CancelFunc, provider, model, task string) Mod
 	if task != "" {
 		m.autoTask = task
 		m.transcript.AppendRender(func(w int) string {
-			return headerStyle.Render("▍task ") + fg(theme.Text).Bold(true).Render(task)
+			return userMsgStyle.Width(w).Render("❯ " + task)
 		})
 	}
 	Logf(LevelInfo, "run started provider=%s model=%s", provider, model)
@@ -465,6 +470,14 @@ func (m *Model) onEvent(ev EventMsg) {
 		}
 	case ev.Diff != "":
 		patch := ev.Diff
+		for _, ln := range strings.Split(patch, "\n") {
+			switch {
+			case strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++"):
+				m.diffAdd++
+			case strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---"):
+				m.diffDel++
+			}
+		}
 		render := func(w int) string { return RenderDiff(patch, w) }
 		m.transcript.AppendRender(render)
 		m.changes.AppendRender(render)
@@ -685,6 +698,9 @@ func (m Model) sessionText(w int, heading bool) string {
 	}
 	if len(m.changedFiles) > 0 {
 		lines = append(lines, "", sideHead.Render("FILES"))
+		if m.diffAdd+m.diffDel > 0 {
+			lines = append(lines, fg(theme.AddSign).Render(fmt.Sprintf("  +%d", m.diffAdd))+fg(theme.DelSign).Render(fmt.Sprintf(" -%d", m.diffDel)))
+		}
 		for i, f := range m.changedFiles {
 			if i >= 6 {
 				lines = append(lines, fg(theme.Faint).Render(fmt.Sprintf("+%d more", len(m.changedFiles)-6)))
@@ -785,6 +801,9 @@ func (m Model) View() string {
 		left += fmt.Sprintf("/%d", m.maxTurns)
 	}
 	left += fmt.Sprintf(" · %s tok · %s ", fmtTokens(m.tokensIn+m.tokensOut), fmtDur(m.elapsed()))
+	if m.workspace != "" {
+		left += "· " + filepath.Base(m.workspace) + " "
+	}
 	hints := keyHints([][2]string{{"[ ]", "tabs"}, {"/", "find"}, {"`", "console"}, {"q", "quit"}})
 	if !m.running {
 		hints = keyHints([][2]string{{"[ ]", "tabs"}, {"/", "find"}, {"y", "copy answer"}, {"q/enter", "exit"}})

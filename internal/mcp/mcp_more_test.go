@@ -146,6 +146,25 @@ func TestHTTPHandlerRequiresTokenAndLoopbackOrigin(t *testing.T) {
 	}
 }
 
+func TestHTTPHandlerRejectsNonJSONContentType(t *testing.T) {
+	hs := httptest.NewServer(NewHTTPHandler(newTestServer(t)))
+	defer hs.Close()
+	// A "simple" cross-origin POST shape (text/plain) must not reach the tools.
+	req, err := http.NewRequest(http.MethodPost, hs.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain status = %d", resp.StatusCode)
+	}
+}
+
 func TestHTTPHandlerRejectsGET(t *testing.T) {
 	hs := httptest.NewServer(NewHTTPHandler(newTestServer(t)))
 	defer hs.Close()

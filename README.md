@@ -22,6 +22,8 @@ self-healing ( incl. a *sleep-time consolidation* cycle) · self-improvement
 > reliable, safer, and cheaper — by implementing the agent loop, tool protocol,
 > recovery, and evaluation harness ourselves in Go, and measuring what actually helps?*
 
+![GIF — the coding agent that heals itself](docs/assets/og-image.png)
+
 ## Screenshots
 
 ![GIF session demo — type a task, watch it run in the transcript, session panel alongside](docs/assets/gif-demo.gif)

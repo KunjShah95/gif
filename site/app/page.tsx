@@ -69,7 +69,7 @@ const structuredData = {
       name: "gif",
       codeRepository: REPO_URL,
       programmingLanguage: "Go",
-      runtimePlatform: "Go 1.24+",
+      runtimePlatform: "Go 1.27+",
       license: `${REPO_URL}/blob/main/LICENSE`,
       targetProduct: { "@id": `${SITE_URL}/#software` },
     },

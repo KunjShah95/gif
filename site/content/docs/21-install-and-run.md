@@ -8,7 +8,7 @@ never need the Go toolchain; developers optionally build from source.
 | Audience | Path | Needs |
 |----------|------|-------|
 | **End user** (no Go) | Download release archive → put `gif`/`gif.exe` on PATH → run | Binary + (Ollama **or** API key) |
-| **Developer** | `go install github.com/KunjShah95/gif/cmd/gif@latest` or clone + `go build` | Go ≥ 1.24.2 |
+| **Developer** | `go install github.com/KunjShah95/gif/cmd/gif@latest` or clone + `go build` | Go ≥ 1.27.4 |
 | **Evaluator / viva demo** | Prebuilt binary + `--fake` or local Ollama | Works fully offline (fake LLM / local models) |
 
 Optional extras (only for voice features): `ffmpeg` (dictation capture),

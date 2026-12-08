@@ -229,7 +229,7 @@ export function Terminal() {
       if (key === "gif privacy") return play(privacyLines, 45);
       if (key === "gif sleep") return play(sleepLines, 45);
       if (key === "gif --version" || key === "gif -v") {
-        return play([{ kind: "output", text: "gif 0.11.0 · go1.24.2 windows/amd64", tone: "ok" }]);
+        return play([{ kind: "output", text: "gif 0.11.0 · go1.27.4 windows/amd64", tone: "ok" }]);
       }
 
       if (key === "help" || key === "gif" || key === "gif --help") return play(helpLines, 30);

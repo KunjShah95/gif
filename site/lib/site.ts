@@ -81,7 +81,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "How do I install GIF?",
-    a: "With Go 1.24 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. No Node, Python or virtualenv is needed.",
+    a: "With Go 1.27 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. No Node, Python or virtualenv is needed.",
   },
 ];
 

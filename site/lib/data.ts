@@ -162,6 +162,6 @@ export const installTabs: InstallTab[] = [
       [{ text: "go build ./... && go vet ./... && go test ./..." }],
       [{ text: "./gif eval -tasks evals/tasks" }],
     ],
-    foot: { left: "Go ≥ 1.24", right: "MIT" },
+    foot: { left: "Go ≥ 1.27", right: "MIT" },
   },
 ];

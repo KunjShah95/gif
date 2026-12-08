@@ -190,6 +190,6 @@ go vet ./...
 go test ./...
 ```
 
-Requires Go ≥ 1.24.2 (Bubble Tea deps). No API key needed for tests/evals —
+Requires Go ≥ 1.27.4 (Bubble Tea deps). No API key needed for tests/evals —
 they run against a deterministic fake LLM so CI is free and offline.
 Real runs: `gif providers`, then `-provider NAME -model NAME` or env vars.

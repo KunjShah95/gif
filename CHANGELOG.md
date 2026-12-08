@@ -5,6 +5,14 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.11.0
+
+### Changed
+- Toolchain and dependencies refreshed to current stable releases: Go 1.27.4,
+  latest module versions, and the current GitHub Actions majors
+  (`checkout@v7`, `setup-go@v7`, `goreleaser-action@v7`,
+  `cosign-installer@v4`); the marketing site runs Next.js 16.5.1.
+
 ### Added
 - TUI approval dialog for policy `Ask` decisions (`y` approve / `n` deny) —
   destructive-but-legitimate tools are usable in the session screen.

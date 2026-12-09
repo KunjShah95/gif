@@ -19,15 +19,15 @@ type palette struct {
 
 // theme is the active palette. Switch it with SetTheme, never by hand, so the
 // cached styles below are rebuilt.
-var theme = themes["opencode"]
+var theme = themes["gif"]
 
 // themeOrder is the order shown in the theme picker.
-var themeOrder = []string{"opencode", "tokyonight", "nord", "dracula", "gruvbox", "catppuccin", "solarized"}
+var themeOrder = []string{"gif", "tokyonight", "nord", "dracula", "gruvbox", "catppuccin", "solarized"}
 
 // themes are small original palettes in the spirit of well-known editor
-// schemes; the names mirror OpenCode's built-in theme list.
+// schemes; the names follow common editor-theme names.
 var themes = map[string]palette{
-	"opencode": {
+	"gif": {
 		Text: "#E6E6E6", Muted: "#8A8F98", Faint: "#5A5F68",
 		Border: "#4C566A", BorderFocus: "#FAB283", Accent: "#FAB283", Accent2: "#5C9CF5",
 		Success: "#22C55E", Warn: "#F5A742", Error: "#EF4444", Info: "#56B6C2",
@@ -88,6 +88,9 @@ var themes = map[string]palette{
 // SetTheme switches the active palette and rebuilds every cached style.
 // It reports false for an unknown name and leaves the theme unchanged.
 func SetTheme(name string) bool {
+	if name == "opencode" { // legacy saved preference
+		name = "gif"
+	}
 	p, ok := themes[name]
 	if !ok {
 		return false
@@ -98,7 +101,7 @@ func SetTheme(name string) bool {
 	return true
 }
 
-var activeTheme = "opencode"
+var activeTheme = "gif"
 
 func fg(c lipgloss.Color) lipgloss.Style { return lipgloss.NewStyle().Foreground(c) }
 

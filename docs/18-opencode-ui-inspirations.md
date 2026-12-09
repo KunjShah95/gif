@@ -90,13 +90,11 @@ GIF's run screen now works the same way (`session_prompt.go`):
 ## Session screen: palette alias and context chip (gif 0.9.x)
 
 - `ctrl+p` now opens the same palette as `ctrl+k` in the session screen
-  (OpenCode's command palette key); the help dialog lists both.
-- The session rail shows live context use in the OpenCode-sidebar style,
+  (GIF's command palette key); the help dialog lists both.
+- The session rail shows live context use in the GIF-sidebar style,
   e.g. `12.3k · 12%`: the prompt tokens of the latest LLM turn against the
   harness compaction budget (`GIF_CONTEXT_TOKENS`, default 100k).
-- Not done: runtime theme switching (styles are built from package-level
-  color tokens at init, so it needs a styles refactor) and OpenCode's
-  `ctrl+x` leader chords (done: see below).
+- Not done at this point: runtime theme switching (added later, see below).
 
 ### Leader chords (`ctrl+x`)
 
@@ -116,8 +114,8 @@ until the first task. `c` sets a one-shot flag (`commands.RequestCompact`)
 that makes the harness compact the next run's history regardless of budget.
 
 `ctrl+x t` opens a theme picker (also Spotlight: type `theme`). Seven built-in
-palettes (`opencode`, `tokyonight`, `nord`, `dracula`, `gruvbox`, `catppuccin`,
-`solarized`) are original token sets named after OpenCode's built-in themes;
+palettes (`gif`, `tokyonight`, `nord`, `dracula`, `gruvbox`, `catppuccin`,
+`solarized`) are original token sets named after common editor themes;
 the choice is saved in `tui.json` and restored at startup. Implementation:
 `theme` is a mutable palette and `SetTheme` rebuilds the cached styles.
 Studied (MIT) `anomalyco/opencode` `packages/tui` keybind and theme config;

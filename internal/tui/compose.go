@@ -148,7 +148,7 @@ func (m ComposeModel) middleHeight() int {
 	return max(3, h-1-(m.input.Height()+2)-2) // header, task box, status line, bar
 }
 
-// welcomeBoxW is the centered home-screen prompt width (OpenCode home).
+// welcomeBoxW is the centered home-screen prompt width (GIF home).
 func welcomeBoxW(w int) int {
 	bw := min(76, max(24, w*62/100))
 	if bw > w-4 {
@@ -677,7 +677,7 @@ func (m ComposeModel) View() string {
 		middle = strings.Join(fitLines(m.welcome(w, midH), w, midH), "\n")
 	}
 
-	// Prompt footer (OpenCode-style): attachments/mcp, then provider · model.
+	// Prompt footer (GIF-style): attachments/mcp, then provider · model.
 	prov := orDash(m.cmdState.Provider)
 	if m.cmdState.Model != "" {
 		prov += " · " + m.cmdState.Model
@@ -693,7 +693,7 @@ func (m ComposeModel) View() string {
 	taskBottom := strings.Join(parts, " · ")
 	boxW := w
 	if m.output.Len() == 0 {
-		// Home/welcome state: narrower, centered prompt (OpenCode home
+		// Home/welcome state: narrower, centered prompt (GIF home
 		// screen). The textarea width itself is owned by layout(); View
 		// must not SetWidth on a copy (the copy shares the viewport).
 		boxW = welcomeBoxW(w)

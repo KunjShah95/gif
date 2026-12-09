@@ -83,7 +83,7 @@ func TestRunCountersAndSummary(t *testing.T) {
 }
 
 func TestSessionPanelsPlanAndFiles(t *testing.T) {
-	// OpenCode sidebar/todo + workspace-file-changes inspiration (doc 18):
+	// GIF sidebar/todo + workspace-file-changes inspiration (doc 18):
 	// plan events fill TODO, write_file events fill FILES in Session panel.
 	m := NewRunWithInfo(func() {}, "ollama", "qwen", "fix it")
 	m.onEvent(FormatEvent("plan", map[string]any{"steps": []string{"read add.go", "fix Add", "run tests"}}))

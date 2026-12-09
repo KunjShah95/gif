@@ -70,7 +70,7 @@ func TestSessionPromptPersistsAndSubmitsTwice(t *testing.T) {
 
 func TestProgramSessionPromptPersistent(t *testing.T) {
 	// Real BubbleTea program: type -> submit -> done -> type again -> submit.
-	// The prompt box must survive across runs (OpenCode-style session).
+	// The prompt box must survive across runs (GIF-style session).
 	var submitted []string
 	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
 	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil,
@@ -180,7 +180,7 @@ func TestRunHelpDialogAndSessionRail(t *testing.T) {
 }
 
 func TestComposeWelcomeNarrowCenteredBox(t *testing.T) {
-	// OpenCode home-style: on the welcome screen the Task box is narrower
+	// GIF home-style: on the welcome screen the Task box is narrower
 	// than the terminal and centered, with provider · model in its footer.
 	st := &commands.State{Provider: "ollama", Model: "qwen3.5-coder:latest"}
 	cm := NewComposeWithState(context.Background(), nil, nil, "", st)
@@ -620,7 +620,7 @@ func TestThemeSwitchRebuildsStyles(t *testing.T) {
 	prev := prefsPath
 	prefsFile := filepath.Join(t.TempDir(), "tui.json")
 	prefsPath = func() string { return prefsFile }
-	defer func() { prefsPath = prev; SetTheme("opencode") }()
+	defer func() { prefsPath = prev; SetTheme("gif") }()
 
 	if SetTheme("nope") {
 		t.Fatal("unknown theme must be rejected")

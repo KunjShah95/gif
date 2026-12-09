@@ -16,7 +16,7 @@ import (
 	"github.com/KunjShah95/gif/internal/llm"
 )
 
-// Persistent session prompt (OpenCode-style): the Task box stays docked at
+// Persistent session prompt (GIF-style): the Task box stays docked at
 // the bottom of the run screen forever. Submit a task -> it runs above ->
 // focus returns to the box for the next task. Typing while a run is active
 // queues one pending task. Slash commands run in-session.
@@ -43,10 +43,10 @@ func (m *Model) promptBoxH() int {
 	return h
 }
 
-// WithWorkspace sets the footer cwd chip (OpenCode-style status bar).
+// WithWorkspace sets the footer cwd chip (GIF-style status bar).
 func (m Model) WithWorkspace(ws string) Model { m.workspace = ws; return m }
 
-// --- @file mentions with frecency (OpenCode prompt/mention) ---
+// --- @file mentions with frecency (GIF prompt/mention) ---
 
 func (m *Model) mentionToken() (int, string, bool) {
 	v := m.prompt.Value()
@@ -110,7 +110,7 @@ func (m *Model) acceptMention() bool {
 	return true
 }
 
-// --- Picker dialog (OpenCode dialog-model/provider) ---
+// --- Picker dialog (GIF dialog-model/provider) ---
 
 func (m *Model) enterRunPicker(label string, opts []Option, kind string) {
 	m.picker = NewSelect(opts)
@@ -235,7 +235,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 	return Overlay(view, box, (w-bw)/2, max(1, (h-bh)/3))
 }
 
-// --- Session rail (OpenCode session-tabs rail, single-session form) ---
+// --- Session rail (GIF session-tabs rail, single-session form) ---
 
 func (m *Model) railH() int {
 	if m.submitFn != nil {
@@ -717,7 +717,7 @@ func (m *Model) promptBoxView(w int) string {
 }
 
 // leaderChord runs the key pressed after the ctrl+x leader. Any key that is
-// not a known chord just cancels the leader (OpenCode behaviour).
+// not a known chord just cancels the leader (GIF behaviour).
 func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "n":

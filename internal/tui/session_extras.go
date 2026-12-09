@@ -15,7 +15,7 @@ import (
 	"github.com/KunjShah95/gif/internal/commands"
 )
 
-// This file holds the OpenCode-style session screen extras: leader-chord
+// This file holds the GIF-style session screen extras: leader-chord
 // dialogs (status, MCP, timeline, sessions), transcript export, the full
 // screen diff viewer, session tabs and the home screen. Everything here is an
 // independent Go implementation of the behaviour, not a port of any code.
@@ -99,7 +99,7 @@ func (m Model) overlayDialog(view string, w, h int) string {
 
 // --- Picker-backed dialogs: sessions, timeline ---
 
-// openSessionsDialog lists recent runs (OpenCode dialog-session-list /
+// openSessionsDialog lists recent runs (GIF dialog-session-list /
 // ctrl+o open menu). Selecting one reopens it in its own session tab.
 func (m *Model) openSessionsDialog() tea.Cmd {
 	var opts []Option
@@ -263,7 +263,7 @@ type sessTab struct {
 }
 
 // openSessionTab shows a past run in its own read-only tab next to the live
-// session (OpenCode session-tabs). The live transcript is never touched.
+// session (GIF session-tabs). The live transcript is never touched.
 func (m *Model) openSessionTab(id string, lines []string) {
 	for i, t := range m.sessTabs {
 		if t.id == id {

@@ -20,7 +20,7 @@ import (
 )
 
 // Spotlight (ctrl+k): unified fuzzy search over slash commands, workspace
-// files, provider models, and past sessions — OpenCode prompt/autocomplete
+// files, provider models, and past sessions — GIF prompt/autocomplete
 // + command-palette in one overlay. Selecting a file stages it; selecting
 // a session reopens its transcript lines into the current transcript.
 

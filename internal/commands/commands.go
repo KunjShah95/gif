@@ -1,4 +1,4 @@
-// Package commands implements GIF's slash-command system (OpenCode/OpenTUI
+// Package commands implements GIF's slash-command system (OpenTUI
 // command-palette pattern): /help /provider /providers /model /models
 // /attach /image /speak /tts /voice /tools /status /clear /plan /sessions
 // /run /exit. One registry drives the TUI compose screen, the Ctrl+P palette,
@@ -25,7 +25,7 @@ type State struct {
 	Speak    bool
 	MCP      bool
 	BaseURL  string // display only (resolved provider endpoint)
-	// Session display context for the TUI sidebar (OpenCode-style panels).
+	// Session display context for the TUI sidebar (GIF-style panels).
 	Workspace string   // absolute workspace root
 	Files     []string // workspace-relative file paths for @-mention completion
 	Lessons   int      // sleep-consolidation lessons available
@@ -82,7 +82,7 @@ type Result struct {
 var compactRequested atomic.Bool
 
 // RequestCompact asks the harness to compact conversation history before the
-// next run, even if it is under the token budget (OpenCode "compact session").
+// next run, even if it is under the token budget (GIF "compact session").
 func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.

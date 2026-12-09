@@ -139,11 +139,11 @@ type Model struct {
 	cancel      context.CancelFunc
 	extraImages []string
 	final       string
-	// Session panels: plan TODO + changed files (OpenCode sidebar/todo inspo)
+	// Session panels: plan TODO + changed files (GIF sidebar/todo inspo)
 	planSteps    []string
 	planCurrent  int
 	changedFiles []string
-	workspace    string // for the footer cwd chip (OpenCode-style status bar)
+	workspace    string // for the footer cwd chip (GIF-style status bar)
 	diffAdd      int
 	diffDel      int
 	// Session-screen picker dialog + help overlay + prompt mentions
@@ -154,10 +154,10 @@ type Model struct {
 	showHelp       bool
 	dlg            *textDialog // status / MCP dialog
 	diffV          *diffViewer // full-screen diff viewer
-	sessTabs       []sessTab   // reopened past sessions (OpenCode session tabs)
+	sessTabs       []sessTab   // reopened past sessions (GIF session tabs)
 	sessTab        int         // 0 = live session, i>0 = sessTabs[i-1]
 	placeholderIdx int
-	leader         bool // ctrl+x pressed: the next key is a chord (OpenCode leader)
+	leader         bool // ctrl+x pressed: the next key is a chord (GIF leader)
 	sideHidden     bool // ctrl+x b toggles the sidebar
 	sessionNo      int
 	mentionUses    map[string]int
@@ -329,7 +329,7 @@ func contextLimit() int {
 	return 100000
 }
 
-// ctxChip renders the OpenCode-sidebar-style "12.3k · 12%" context usage, or
+// ctxChip renders the GIF-sidebar-style "12.3k · 12%" context usage, or
 // "" before the first LLM turn.
 func ctxChip(lastIn, limit int) string {
 	if lastIn <= 0 {

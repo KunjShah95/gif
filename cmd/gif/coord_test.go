@@ -388,6 +388,7 @@ func TestProgressInLedgerAndSelectiveSteering(t *testing.T) {
 		jc("task_create", map[string]any{"brief": "slow worker"}),
 		jc("task_create", map[string]any{"brief": "fast worker"}),
 		jc("task_report", map[string]any{"id": "t2", "wait_seconds": 30}),
+		jc("task_report", map[string]any{"id": "t1", "wait_seconds": 1}), // gives the slow task time to make progress
 		jc("task_list", map[string]any{}),
 		jc("task_message", map[string]any{"id": "t1", "message": "stop exploring and report now"}),
 		jc("task_message", map[string]any{"id": "t2", "message": "too late"}),

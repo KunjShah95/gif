@@ -40,6 +40,7 @@ import (
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
 	"github.com/KunjShah95/gif/internal/plugins"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/ptc"
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/store"
@@ -208,6 +209,39 @@ func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt 
 			if out2, err2 := exec(ctx, call); err2 == nil {
 				out, err = out2, nil
 			}
+		}
+		return out, err
+	}
+}
+
+// hooked runs PreToolUse/PostToolUse hooks around the gated tool function.
+// A blocking PreToolUse hook short-circuits the call (never executed, never
+// checkpointed); hook activity is audited like any other decision.
+func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
+	hk, warns := project.LoadHooks(cfg.root, home, cfg.trustHooks)
+	for _, w := range warns {
+		fmt.Fprintln(os.Stderr, "[hooks]", w)
+	}
+	if hk.Empty() && cfg.rules.Empty() {
+		return next
+	}
+	return func(ctx context.Context, call llm.ToolCall) (string, error) {
+		if why := cfg.rules.Check(call.Name, call.Args); why != "" {
+			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", why)
+			return "policy denied: " + why + ". Choose a different approach.", nil
+		}
+		var args any
+		_ = json.Unmarshal(call.Args, &args)
+		pl := map[string]any{"tool": call.Name, "args": args, "workspace": cfg.root}
+		if blocked, msg := hk.Run(ctx, "PreToolUse", cfg.root, call.Name, pl); blocked {
+			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", msg)
+			return msg + ". Choose a different approach.", nil
+		}
+		out, err := next(ctx, call)
+		pl["result"] = truncate(out, 4000)
+		pl["error"] = err != nil
+		if _, msg := hk.Run(ctx, "PostToolUse", cfg.root, call.Name, pl); msg != "" {
+			out += "\n[hook] " + msg
 		}
 		return out, err
 	}
@@ -488,6 +522,8 @@ type runConfig struct {
 	prompt           bool
 	eventHook        func(kind string, payload map[string]any)
 	systemAppend     string
+	trustHooks       bool // workspace .gif/hooks.json may run
+	rules            project.Rules
 	history          []llm.Message
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
@@ -727,6 +763,13 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 		}
 	}
+	home, _ := os.UserHomeDir()
+	if ins := project.Instructions(cfg.root, home); ins != "" {
+		if sysApp != "" {
+			sysApp += "\n\n"
+		}
+		sysApp += ins
+	}
 	pol := cfg.policy
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
@@ -755,7 +798,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
-		Tool:             gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn),
+		Tool:             hooked(cfg, home, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
 		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
 		CheckAfterTurns:  true,
 		OnEvent: func(kind string, p map[string]any) {
@@ -862,7 +905,14 @@ func cmdRun(args []string) error {
 	resume := fs.String("resume", "", "resume a past run id (see gif sessions): loads its local transcript as history")
 	var imagePaths listFlag
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
+	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
+	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
+	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
+	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
 	_ = fs.Parse(args)
+	if *printTask != "" && *task == "" {
+		*task = *printTask
+	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if *mcpHTTP != "" {
@@ -1039,10 +1089,19 @@ func cmdRun(args []string) error {
 		images:           images,
 		prompt:           !*useTUI,
 		systemAppend:     systemAppend,
+		trustHooks:       trusted,
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 	}
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
+	cfg.rules = project.Rules{Allow: project.ParseList(*allowOnly), Deny: project.ParseList(*denyTools)}
+	streamJSON := *outFmt == "stream-json"
+	if streamJSON && !*useTUI {
+		enc := json.NewEncoder(os.Stdout)
+		cfg.eventHook = func(kind string, p map[string]any) {
+			_ = enc.Encode(map[string]any{"type": kind, "data": p})
+		}
+	}
 	var res agent.Result
 	if *useTUI {
 		// Persistent session: ONE program whose Task box never disappears.
@@ -1264,6 +1323,15 @@ func cmdRun(args []string) error {
 	}
 	_ = st.Event(runID, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
 	_ = heal.TrackOutcome(root, runID)
+	switch *outFmt {
+	case "json", "stream-json":
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "status": string(res.Status), "turns": res.Turns,
+			"run_id": runID, "final": res.Final, "note": res.Note, "transcript": filepath.Join(root, ".gif", "runs", runID)})
+		if res.Status != agent.StatusDone {
+			os.Exit(1)
+		}
+		return nil
+	}
 	fmt.Printf("status=%s turns=%d run_id=%s\n", res.Status, res.Turns, runID)
 	if res.Final != "" {
 		fmt.Printf("final: %s\n", res.Final)

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 )
 
 // State is the mutable session configuration slash commands operate on.
@@ -82,6 +83,10 @@ var All = []Command{
 	{"mcp", "list, add or remove external MCP servers (gif.yaml)", "/mcp [add NAME CMD|URL | remove NAME]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
+	{"compact", "compact conversation history before the next task", "/compact"},
+	{"init", "have the agent write an AGENTS.md for this project", "/init"},
+	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
+	{"cost", "explain where to see token/cost totals", "/cost"},
 	{"exit", "quit", "/exit"},
 }
 
@@ -121,7 +126,7 @@ func Parse(line string) (name, args string, ok bool) {
 
 func helpText() string {
 	var b strings.Builder
-	b.WriteString("Slash commands:\n")
+	b.WriteString("Slash commands (custom ones live in .gif/commands/*.md):\n")
 	for _, c := range All {
 		fmt.Fprintf(&b, "  /%-10s %-52s %s\n", c.Name, c.Desc, c.Usage)
 	}
@@ -342,7 +347,28 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		st.Task = args
 		return Result{Output: "running: " + args, Action: "run"}, nil
+	case "compact":
+		RequestCompact()
+		return Result{Output: "history will be compacted before the next task"}, nil
+	case "init":
+		st.Task = "Explore this repository and write an AGENTS.md at its root: build/test/lint commands, architecture overview, code conventions, and gotchas an agent must know. Keep it under 80 lines and only state facts you verified in the code."
+		return Result{Output: "running /init", Action: "run"}, nil
+	case "review":
+		st.Task = "Review the uncommitted changes (git diff, git status) for correctness bugs, missing tests and risky edits. Do not modify files; report findings ranked by severity with file:line." + func() string {
+			if args != "" {
+				return " Focus on: " + args
+			}
+			return ""
+		}()
+		return Result{Output: "running /review", Action: "run"}, nil
+	case "cost":
+		return Result{Output: "per-run token and cost totals: `gif stats` (weighted tokens τ and cache hits are in each run's events)"}, nil
 	default:
+		home, _ := os.UserHomeDir()
+		if c, ok := project.FindCommand(project.LoadCommands(st.Workspace, home), name); ok {
+			st.Task = c.Render(args)
+			return Result{Output: "running /" + name, Action: "run"}, nil
+		}
 		return Result{Output: fmt.Sprintf("unknown command /%s — try /help", name)}, nil
 	}
 }

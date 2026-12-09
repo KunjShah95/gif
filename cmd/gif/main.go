@@ -40,6 +40,7 @@ import (
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
 	"github.com/KunjShah95/gif/internal/plugins"
+	"github.com/KunjShah95/gif/internal/ptc"
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
@@ -795,6 +796,39 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 				a.Arguments = json.RawMessage(`{}`)
 			}
 			return gate(ctx, llm.ToolCall{Name: a.Name, Args: toolsearch.Coerce(a.Arguments, sch.Parameters)})
+		}
+	}
+	// Programmatic tool calling (report §3.3): run_code lets the model batch
+	// tool calls and filter outputs in a sandboxed JS program. Every inner
+	// call goes through opts.Tool, i.e. the same policy/approval/checkpoint
+	// gate as a direct call. Meta tools stay top-level.
+	if os.Getenv("GIF_PTC") != "off" {
+		skip := map[string]bool{"tool_search": true, "mcp_invoke": true, "run_code": true, "history_search": true,
+			"skill_list": true, "skill_view": true, "skill_manage": true, "memory": true, "session_search": true}
+		var callable []llm.ToolSchema
+		for _, sc := range opts.Tools {
+			if !skip[sc.Name] {
+				callable = append(callable, sc)
+			}
+		}
+		if len(callable) > 1 {
+			opts.Tools = append(append([]llm.ToolSchema{}, opts.Tools...), ptc.Schema(callable))
+			gate := opts.Tool
+			runner := ptc.Runner{Tools: callable, Call: func(ctx context.Context, name string, args json.RawMessage) (string, error) {
+				return gate(ctx, llm.ToolCall{Name: name, Args: args})
+			}}
+			opts.Tool = func(ctx context.Context, call llm.ToolCall) (string, error) {
+				if call.Name != "run_code" {
+					return gate(ctx, call)
+				}
+				var a struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(call.Args, &a); err != nil {
+					return "", fmt.Errorf("run_code needs {code}")
+				}
+				return runner.Run(ctx, a.Code)
+			}
 		}
 	}
 	res, err := agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)

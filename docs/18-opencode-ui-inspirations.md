@@ -120,3 +120,27 @@ the choice is saved in `tui.json` and restored at startup. Implementation:
 `theme` is a mutable palette and `SetTheme` rebuilds the cached styles.
 Studied (MIT) `anomalyco/opencode` `packages/tui` keybind and theme config;
 no code was copied, the Go implementation is independent.
+
+### Parallel sessions, worktrees, workspaces, editor, `/mcp`
+
+- **Concurrent live sessions:** `ctrl+x n` opens another live session (up to 8)
+  that runs in parallel with the others. Each has its own transcript, changes,
+  counters, plan, queue, conversation history and run; harness events carry a
+  session id and are routed to the right one (`SessionEventMsg`), so a
+  background session keeps streaming while you work in another. Tabs show
+  `◐` running, `●` idle, `✓` finished in the background; `alt+↑/↓` cycles all
+  tabs. Approval prompts from different sessions queue behind each other.
+- **Worktree sessions:** `ctrl+x v` opens a session in its own isolated git
+  worktree (needs a git repo with a commit), so parallel sessions cannot
+  overwrite each other. Closing it (`ctrl+x w`) saves its changes as
+  `.gif/exports/<session>-<time>.patch` and removes the worktree. `.gif/` is
+  never copied into or diffed from a worktree.
+- **Workspaces dialog:** `ctrl+x o` lists each session, its state, changed
+  files and the directory it works in (shared workspace or worktree).
+- **External editor:** `ctrl+x e` edits the prompt in `$VISUAL`/`$EDITOR`.
+- **MCP from the TUI:** `/mcp` opens the dialog, `/mcp add NAME CMD|URL` and
+  `/mcp remove NAME` edit `gif.yaml` (applies from the next run).
+- Provider prompt caching: Anthropic is reached through its OpenAI-compatible
+  endpoint, which ignores explicit cache markers; providers that cache by
+  prefix (OpenAI-compatible, Anthropic automatic) benefit from the stable
+  system prompt and the append-only history GIF keeps.

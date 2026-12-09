@@ -949,3 +949,101 @@ func TestApprovalsQueueAcrossSessions(t *testing.T) {
 		t.Fatal("second approval should be answered false and cleared")
 	}
 }
+
+func TestWorktreeSessionLifecycle(t *testing.T) {
+	var submits []string
+	m := newMultiModel(t, &submits)
+
+	// Without the hook, isolation is refused and no session is created.
+	m = chord(t, m, 'v')
+	if len(m.live) != 1 {
+		t.Fatal("leader+v without worktree support must not open a session")
+	}
+
+	var created, closed []string
+	m.EnableWorktrees(func(sess string) (string, error) {
+		created = append(created, sess)
+		return "/tmp/wt-" + sess, nil
+	}, func(sess string) (string, error) {
+		closed = append(closed, sess)
+		return "/ws/.gif/exports/" + sess + ".patch", nil
+	})
+	m = chord(t, m, 'v')
+	if len(m.live) != 2 || m.live[1].root != "/tmp/wt-s2" || len(created) != 1 {
+		t.Fatalf("leader+v should open s2 in a worktree: live=%d created=%v", len(m.live), created)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "⎇ s2") {
+		t.Fatal("tab rail should mark the isolated session with ⎇")
+	}
+
+	// Workspaces dialog shows each session's directory.
+	m = chord(t, m, 'o')
+	v := ansi.Strip(m.View())
+	if m.dlg == nil || !strings.Contains(v, "/tmp/wt-s2") || !strings.Contains(v, "isolated git worktree") || !strings.Contains(v, "shared workspace") {
+		t.Fatalf("workspaces dialog incomplete:\n%s", v)
+	}
+	out, _ := m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+
+	// Closing the isolated session removes its worktree and reports the patch.
+	m = chord(t, m, 'w')
+	if len(m.live) != 1 || len(closed) != 1 || closed[0] != "s2" {
+		t.Fatalf("close should clean up s2: live=%d closed=%v", len(m.live), closed)
+	}
+	if !strings.Contains(m.toast, "s2.patch") {
+		t.Fatalf("toast should name the saved patch, got %q", m.toast)
+	}
+}
+
+func TestEditorResultLoadsIntoPrompt(t *testing.T) {
+	m := newSessionModel(t)
+	out, _ := m.Update(editorDoneMsg{text: "line one\nline two"})
+	m = out.(Model)
+	if m.prompt.Value() != "line one\nline two" || m.focus != focusPrompt {
+		t.Fatalf("editor text not loaded: %q focus=%d", m.prompt.Value(), m.focus)
+	}
+	out, _ = m.Update(editorDoneMsg{err: os.ErrNotExist})
+	m = out.(Model)
+	if !strings.Contains(m.toast, "editor") {
+		t.Fatalf("editor failure should toast, got %q", m.toast)
+	}
+}
+
+func TestEditorNeedsEditorEnv(t *testing.T) {
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", "")
+	m := newSessionModel(t)
+	if cmd := m.editPromptCmd(); cmd == nil {
+		t.Fatal("without $EDITOR the command should toast")
+	}
+	if !strings.Contains(m.toast, "EDITOR") {
+		t.Fatalf("toast should explain, got %q", m.toast)
+	}
+}
+
+func TestMCPSlashAddRemove(t *testing.T) {
+	dir := t.TempDir()
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: dir}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+
+	m.sessionSlash("/mcp add docs http://127.0.0.1:9000")
+	data, err := os.ReadFile(filepath.Join(dir, "gif.yaml"))
+	if err != nil || !strings.Contains(string(data), "- docs: http://127.0.0.1:9000") {
+		t.Fatalf("/mcp add should write gif.yaml: %v %q", err, data)
+	}
+	if m.dlg == nil || !strings.Contains(ansi.Strip(m.View()), "docs") {
+		t.Fatal("/mcp add should show the updated MCP dialog")
+	}
+	m.dlg = nil
+	m.sessionSlash("/mcp remove docs")
+	data, _ = os.ReadFile(filepath.Join(dir, "gif.yaml"))
+	if strings.Contains(string(data), "docs") {
+		t.Fatalf("/mcp remove should delete the server: %q", data)
+	}
+	m.sessionSlash("/mcp add ../x http://x")
+	if !strings.Contains(m.toast, "invalid") {
+		t.Fatalf("a bad name should toast an error, got %q", m.toast)
+	}
+}

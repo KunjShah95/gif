@@ -157,3 +157,38 @@ func TestCreateNeedsCommit(t *testing.T) {
 		t.Fatal("expected an error for a repo with no commits")
 	}
 }
+
+func TestGifDirIsNeverCopiedOrDiffed(t *testing.T) {
+	repo := t.TempDir()
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("init", "-q")
+	run("config", "user.email", "t@t")
+	run("config", "user.name", "t")
+	run("add", "-A")
+	run("commit", "-q", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(repo, ".gif", "runs", "r1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gif", "runs", "r1", "events.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := Create(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Remove()
+	if _, err := os.Stat(filepath.Join(tr.Dir, ".gif")); err == nil {
+		t.Fatal(".gif must not be copied into the worktree")
+	}
+	if d, err := tr.Diff(); err != nil || strings.TrimSpace(d) != "" {
+		t.Fatalf("an untouched worktree must have an empty diff, got %q (%v)", d, err)
+	}
+}

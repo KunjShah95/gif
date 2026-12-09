@@ -13,6 +13,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
+	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/llm"
 )
 
@@ -217,7 +218,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x …", "leader chords (see below)"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u unqueue · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -468,6 +469,9 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	}
 	// Dialog-backed commands: /models fetches async then opens the picker;
 	// bare /provider opens the provider picker directly.
+	if f := strings.Fields(line); len(f) > 0 && f[0] == "/mcp" {
+		return m.mcpSlash(f[1:])
+	}
 	switch strings.TrimSpace(line) {
 	case "/models":
 		prov := m.cmdState.Provider
@@ -775,6 +779,12 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	case "d":
 		w, h := m.dims()
 		return m, m.openDiffViewer(w, h)
+	case "v":
+		return m, m.openLiveSession(true)
+	case "o":
+		m.openWorkspacesDialog()
+	case "e":
+		return m, m.editPromptCmd()
 	case "w":
 		if m.sessTab > 0 {
 			m.closeSessionTab()
@@ -793,4 +803,42 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 		return m.quit()
 	}
 	return m, nil
+}
+
+// mcpSlash implements /mcp, /mcp add NAME CMD|URL and /mcp remove NAME against
+// the workspace's gif.yaml (changes apply to the next run).
+func (m *Model) mcpSlash(args []string) tea.Cmd {
+	if m.cmdState == nil || m.cmdState.Workspace == "" {
+		return m.showToast("no workspace configured", true)
+	}
+	root := m.cmdState.Workspace
+	if len(args) == 0 {
+		m.openMCPDialog()
+		return nil
+	}
+	switch args[0] {
+	case "add":
+		if len(args) < 3 {
+			return m.showToast("usage: /mcp add NAME COMMAND-OR-URL", true)
+		}
+		if err := config.AddMCPServer(root, args[1], strings.Join(args[2:], " ")); err != nil {
+			return m.showToast("mcp: "+truncate(err.Error(), 90), true)
+		}
+		m.openMCPDialog()
+		return m.showToast("added MCP server "+args[1]+" (used by the next run)", false)
+	case "remove", "rm":
+		if len(args) != 2 {
+			return m.showToast("usage: /mcp remove NAME", true)
+		}
+		ok, err := config.RemoveMCPServer(root, args[1])
+		if err != nil {
+			return m.showToast("mcp: "+truncate(err.Error(), 90), true)
+		}
+		if !ok {
+			return m.showToast("no MCP server named "+args[1], true)
+		}
+		m.openMCPDialog()
+		return m.showToast("removed MCP server "+args[1], false)
+	}
+	return m.showToast("usage: /mcp [add NAME CMD|URL | remove NAME]", true)
 }

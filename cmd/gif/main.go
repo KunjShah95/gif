@@ -871,6 +871,7 @@ func cmdRun(args []string) error {
 		// keep their own), and which session owns which run.
 		histories := map[string][]llm.Message{"s1": append([]llm.Message{}, resumeHistory...)}
 		var runSess sync.Map // run id -> session id
+		wts := newWorktreeSessions(root)
 		send := func(sess string, msg tea.Msg) { prog.Send(tui.SessionEventMsg{Session: sess, Msg: msg}) }
 		submit := func(sess, task string, imgPaths []string, plan bool) {
 			runID2, serr := st.NewRun(task)
@@ -890,6 +891,10 @@ func cmdRun(args []string) error {
 			cfg2 := cfg
 			cfg2.runID = runID2
 			cfg2.images = imgs
+			if wroot := wts.rootFor(sess); wroot != cfg2.root {
+				cfg2.root = wroot // this session works in its own git worktree
+				cfg2.policy.Root = wroot
+			}
 			if commands.TakeCompact() {
 				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
 			}
@@ -1017,6 +1022,7 @@ func cmdRun(args []string) error {
 			func(task string, imgs []string, plan bool) { submit("s1", task, imgs, plan) },
 			func(id string) error { return resumeSess("s1", id) })
 		model.EnableSessions(submit, resumeSess)
+		model.EnableWorktrees(wts.create, wts.closeSession)
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {
 			fmt.Fprintln(os.Stderr, "tui:", perr)

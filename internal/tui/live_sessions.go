@@ -3,6 +3,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -60,6 +62,7 @@ type sessState struct {
 
 type liveSess struct {
 	id     string
+	root   string    // isolated git worktree dir; "" = the shared workspace
 	state  sessState // valid only while the session is in the background
 	unread bool      // finished in the background since you last looked
 }
@@ -135,7 +138,12 @@ func (m *Model) switchLive(i int) {
 }
 
 // newLiveSession opens another live session beside the current one.
-func (m *Model) newLiveSession() tea.Cmd {
+func (m *Model) newLiveSession() tea.Cmd { return m.openLiveSession(false) }
+
+// openLiveSession adds a live session; isolated=true gives it its own git
+// worktree (via the hook set with EnableWorktrees) so parallel sessions
+// cannot overwrite each other's files.
+func (m *Model) openLiveSession(isolated bool) tea.Cmd {
 	m.ensureLive()
 	if len(m.live) >= 8 {
 		return m.showToast("at most 8 live sessions", true)
@@ -144,11 +152,27 @@ func (m *Model) newLiveSession() tea.Cmd {
 	for m.liveIndex(fmt.Sprintf("s%d", n)) >= 0 {
 		n++
 	}
-	s := &liveSess{id: fmt.Sprintf("s%d", n), state: freshSessState(time.Now())}
+	id := fmt.Sprintf("s%d", n)
+	root := ""
+	if isolated {
+		if m.wtCreate == nil {
+			return m.showToast("worktree isolation needs a git repository with at least one commit", true)
+		}
+		dir, err := m.wtCreate(id)
+		if err != nil {
+			return m.showToast("worktree: "+truncate(err.Error(), 90), true)
+		}
+		root = dir
+	}
+	s := &liveSess{id: id, root: root, state: freshSessState(time.Now())}
 	m.live = append(m.live, s)
 	m.switchLive(len(m.live) - 1)
 	m.focus = focusPrompt
-	return tea.Batch(m.prompt.Focus(), m.showToast("new session "+s.id+" (runs in parallel with the others)", false))
+	msg := "new session " + s.id + " (runs in parallel with the others)"
+	if root != "" {
+		msg = "new session " + s.id + " in its own git worktree"
+	}
+	return tea.Batch(m.prompt.Focus(), m.showToast(msg, false))
 }
 
 // closeLiveSession closes the foreground live session. The last one cannot be
@@ -162,6 +186,18 @@ func (m *Model) closeLiveSession() tea.Cmd {
 		m.cancel()
 	}
 	i := m.cur
+	closedMsg := "closed session"
+	if gone := m.live[i]; gone.root != "" && m.wtClose != nil {
+		patch, err := m.wtClose(gone.id)
+		switch {
+		case err != nil:
+			closedMsg = "closed " + gone.id + "; worktree cleanup: " + truncate(err.Error(), 70)
+		case patch != "":
+			closedMsg = "closed " + gone.id + "; its changes were saved to " + patch
+		default:
+			closedMsg = "closed " + gone.id + " (no changes in its worktree)"
+		}
+	}
 	m.live = append(m.live[:i], m.live[i+1:]...)
 	next := i
 	if next >= len(m.live) {
@@ -171,7 +207,7 @@ func (m *Model) closeLiveSession() tea.Cmd {
 	m.applyState(m.live[next].state)
 	m.live[next].unread = false
 	m.layout()
-	return m.showToast("closed session", false)
+	return m.showToast(closedMsg, false)
 }
 
 // routeSessionMsg applies a harness message to the session that produced it.
@@ -232,6 +268,9 @@ func (m Model) liveTabsView() []string {
 			icon = "✓"
 		}
 		label := s.id
+		if s.root != "" {
+			label = "⎇ " + label
+		}
 		if t := strings.TrimSpace(task); t != "" {
 			label += " " + truncate(t, 16)
 		}
@@ -257,4 +296,88 @@ func (m *Model) resume(id string) error {
 		return fmt.Errorf("no run store in this screen")
 	}
 	return m.resumeFn(id)
+}
+
+// EnableWorktrees wires per-session git worktrees: create returns the
+// isolated directory for a session id; close removes it and returns the path
+// of a saved patch with the session's changes ("" when it changed nothing).
+func (m *Model) EnableWorktrees(create func(sess string) (string, error), closeFn func(sess string) (string, error)) {
+	m.wtCreate, m.wtClose = create, closeFn
+}
+
+// openWorkspacesDialog lists every live session with the directory it works
+// in, its state and how many files it has changed.
+func (m *Model) openWorkspacesDialog() {
+	m.ensureLive()
+	base := m.workspace
+	if m.cmdState != nil && m.cmdState.Workspace != "" {
+		base = m.cmdState.Workspace
+	}
+	var lines []string
+	for i, s := range m.live {
+		running, files, task := s.state.running, len(s.state.changedFiles), s.state.task
+		if i == m.cur {
+			running, files, task = m.running, len(m.changedFiles), m.task
+		}
+		state := "idle"
+		if running {
+			state = "running"
+		} else if s.unread {
+			state = "finished"
+		}
+		where := orDash(base) + "  (shared workspace)"
+		if s.root != "" {
+			where = s.root + "  (isolated git worktree)"
+		}
+		mark := " "
+		if i == m.cur {
+			mark = "▸"
+		}
+		lines = append(lines,
+			fg(theme.Accent).Render(mark+" "+s.id)+fg(theme.Muted).Render(fmt.Sprintf("  %s · %d changed file(s)", state, files)),
+			fg(theme.Text).Render("    "+where))
+		if strings.TrimSpace(task) != "" {
+			lines = append(lines, fg(theme.Faint).Render("    task: "+truncate(task, 70)))
+		}
+	}
+	if len(m.live) == 1 {
+		lines = append(lines, "", fg(theme.Faint).Render("ctrl+x n: another parallel session · ctrl+x v: one in its own git worktree"))
+	}
+	m.dlg = &textDialog{title: "Workspaces", lines: lines}
+}
+
+// --- External editor for the prompt ---
+
+type editorDoneMsg struct {
+	text string
+	err  error
+}
+
+// editPromptCmd opens $VISUAL/$EDITOR on the prompt text and loads the saved
+// result back into the prompt.
+func (m *Model) editPromptCmd() tea.Cmd {
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if editor == "" {
+		return m.showToast("set $EDITOR (or $VISUAL) to edit the prompt externally", true)
+	}
+	f, err := os.CreateTemp("", "gif-prompt-*.md")
+	if err != nil {
+		return m.showToast("editor: "+truncate(err.Error(), 80), true)
+	}
+	path := f.Name()
+	_, _ = f.WriteString(m.prompt.Value())
+	_ = f.Close()
+	parts := strings.Fields(editor)
+	c := exec.Command(parts[0], append(parts[1:], path)...)
+	return tea.ExecProcess(c, func(err error) tea.Msg {
+		defer os.Remove(path)
+		if err != nil {
+			return editorDoneMsg{err: err}
+		}
+		data, rerr := os.ReadFile(path)
+		return editorDoneMsg{text: strings.TrimRight(string(data), "\r\n"), err: rerr}
+	})
 }

@@ -68,6 +68,7 @@ var All = []Command{
 	{"clear", "clear the transcript/output area", "/clear"},
 	{"plan", "toggle plan-and-execute mode", "/plan [on|off]"},
 	{"sessions", "list past runs, or reopen a transcript", "/sessions [run-id]"},
+	{"mcp", "list, add or remove external MCP servers (gif.yaml)", "/mcp [add NAME CMD|URL | remove NAME]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
 	{"exit", "quit", "/exit"},

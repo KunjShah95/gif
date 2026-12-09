@@ -169,6 +169,8 @@ type Model struct {
 	cur            int              // index into live of the foreground session
 	submitSess     func(sess, task string, images []string, plan bool)
 	resumeSess     func(sess, id string) error
+	wtCreate       func(sess string) (string, error)
+	wtClose        func(sess string) (string, error)
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -377,6 +379,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case SessionEventMsg:
 		return m.routeSessionMsg(msg)
+	case editorDoneMsg:
+		if msg.err != nil {
+			return m, m.showToast("editor: "+truncate(msg.err.Error(), 80), true)
+		}
+		m.prompt.SetValue(msg.text)
+		m.syncPromptHeight()
+		m.focus = focusPrompt
+		return m, m.prompt.Focus()
 	case ApprovalMsg:
 		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply}
 		if m.approval == nil {
@@ -685,7 +695,7 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if k == "ctrl+x" && !m.searching && m.cmdState != nil {
 		m.leader = true
-		return m, m.showToast("leader: n new · l sessions · m models · t theme · s status · g timeline · d diff · x export · more: ? ", false)
+		return m, m.showToast("leader: n new · v worktree · o workspaces · e editor · l sessions · m models · t theme · s status · g timeline · d diff · x export · ? all", false)
 	}
 	if IsToggleKey(k) {
 		m.console.Toggle()

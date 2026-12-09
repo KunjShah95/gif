@@ -87,7 +87,8 @@ func copyDirtyState(repo, dir string) error {
 	}
 	for _, rel := range strings.Split(untracked, "\n") {
 		rel = strings.TrimSpace(rel)
-		if rel == "" {
+		// GIF's own run stores and exports are never task input or output.
+		if rel == "" || rel == ".gif" || strings.HasPrefix(rel, ".gif/") {
 			continue
 		}
 		src := filepath.Join(repo, filepath.FromSlash(rel))
@@ -118,7 +119,7 @@ func copyFile(src, dst string) error {
 // created by the task), capped. The worktree starts as a clean checkout, so
 // -f only picks up outputs the task itself produced.
 func (t *Tree) Diff() (string, error) {
-	if _, err := git(t.Dir, "add", "-A", "-f", "--", ".", ":(exclude).git"); err != nil {
+	if _, err := git(t.Dir, "add", "-A", "-f", "--", ".", ":(exclude).git", ":(exclude).gif"); err != nil {
 		return "", err
 	}
 	out, err := git(t.Dir, "diff", "--cached", "--binary", "--no-color")

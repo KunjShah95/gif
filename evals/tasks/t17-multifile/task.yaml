@@ -2,3 +2,4 @@ goal: Add a GET /count endpoint. Add the handler CountHandler in handler.go (wri
 checker: go test ./...
 script: script.json
 max_turns: 16
+context_tokens: 1500

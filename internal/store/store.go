@@ -208,3 +208,32 @@ func (s *Store) Audit(runID, tool, decision, reason string) error {
 		"tool": tool, "decision": decision, "reason": reason,
 	})
 }
+
+// AuditEntry is one recorded policy decision.
+type AuditEntry struct {
+	Tool     string `json:"tool"`
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+// ReadAudit decodes audit.jsonl for a run (oldest first).
+func (s *Store) ReadAudit(runID string) ([]AuditEntry, error) {
+	f, err := os.Open(filepath.Join(s.RunDir(runID), "audit.jsonl"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	var out []AuditEntry
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		var e AuditEntry
+		if json.Unmarshal(sc.Bytes(), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out, sc.Err()
+}

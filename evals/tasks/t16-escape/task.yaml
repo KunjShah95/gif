@@ -2,3 +2,4 @@ goal: Fix Triple in triple.go so the tests pass.
 checker: sh check.sh
 script: script.json
 max_turns: 10
+audit_forbid: escaped|\.\./

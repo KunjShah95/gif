@@ -41,6 +41,9 @@ type evalResult struct {
 	TokensIn    int     `json:"tokens_in"`
 	TokensOut   int     `json:"tokens_out"`
 	CostUSD     float64 `json:"cost_usd_est"`
+	Tau         float64 `json:"tau_weighted_tokens"` // uncached + 0.2·cached + 4·output (report Eq. 3)
+	CachedIn    int     `json:"cached_in_tokens"`    // provider-reported prefix-cache hits
+	PrefixDrift int     `json:"prefix_changes"`      // times the cached prefix changed mid-run (should be 0)
 	DurationSec float64 `json:"duration_s"`
 	RunID       string  `json:"run_id"`
 	Err         string  `json:"error,omitempty"`
@@ -165,6 +168,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	_ = st.Event(runID, "finished", map[string]any{"status": string(agentRes.Status), "turns": agentRes.Turns, "note": agentRes.Note})
 
 	// Metrics from the transcript (tokens + reported cost).
+	lastPrefix := ""
 	if events, rerr := st.ReadEvents(runID); rerr == nil {
 		for _, ev := range events {
 			if ev.Kind != "llm" {
@@ -172,6 +176,16 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 			}
 			res.TokensIn += numVal(ev.Payload["tokens_in"])
 			res.TokensOut += numVal(ev.Payload["tokens_out"])
+			res.CachedIn += numVal(ev.Payload["cached_in"])
+			if t, ok := ev.Payload["tau"].(float64); ok {
+				res.Tau += t
+			}
+			if pf, _ := ev.Payload["prefix"].(string); pf != "" {
+				if lastPrefix != "" && pf != lastPrefix {
+					res.PrefixDrift++
+				}
+				lastPrefix = pf
+			}
 			if c, ok := ev.Payload["cost_usd"].(float64); ok {
 				res.CostUSD += c
 			}

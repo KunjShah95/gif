@@ -1,8 +1,8 @@
 package learn
 
 import (
-	"fmt"
 	"strings"
+	"time"
 )
 
 // Context builds the learning block appended to a run's system prompt:
@@ -20,16 +20,8 @@ func Context(ws, task string) string {
 	if p := ReadPlaybook(ws); p != "" {
 		b.WriteString("Playbook (rules distilled from past runs):\n" + p + "\n\n")
 	}
-	if sk := Relevant(ws, task, 6); len(sk) > 0 {
-		b.WriteString("Skills that may apply (call skill_view <name> before starting):\n")
-		for _, s := range sk {
-			flag := ""
-			if s.NeedsWork() {
-				flag = " ⚠ has failed before — verify each step and patch it if wrong"
-			}
-			fmt.Fprintf(&b, "- %s: %s%s\n", s.Name, s.Description, flag)
-		}
-		b.WriteString("\n")
+	if cat := Catalog(ws, task, 0, time.Now()); cat != "" {
+		b.WriteString(cat + "\n\n")
 	}
 	b.WriteString("Self-improvement: after a non-trivial task with a repeatable procedure, save it with skill_manage(create). " +
 		"If a skill you used was wrong or incomplete, fix it with skill_manage(patch). " +

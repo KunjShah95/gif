@@ -93,3 +93,14 @@ func main() { fmt.Fprintln(os.Stderr, "boom"); os.Exit(1) }
 		t.Fatalf("expected stderr in the error, got %v", err)
 	}
 }
+
+func TestLoadIgnoresLearnedSkillDirs(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(Dir(root), "learned-one")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: learned-one\n---\nsteps\n"), 0o644)
+	res := Load(root)
+	if len(res.Skills) != 0 || len(res.Warnings) != 0 {
+		t.Fatalf("learned skills must not be treated as broken local tools: %+v", res)
+	}
+}

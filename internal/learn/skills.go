@@ -37,6 +37,7 @@ type Skill struct {
 	Successes   int
 	Failures    int
 	Updated     string
+	LastUsed    string // RFC3339 of the last run that loaded this skill
 }
 
 // Score is the skill's net track record.
@@ -81,7 +82,7 @@ func validateSkill(s Skill) error {
 func render(s Skill) string {
 	var b strings.Builder
 	b.WriteString("---\n")
-	fmt.Fprintf(&b, "name: %s\ndescription: %s\nversion: %d\nuses: %d\nsuccesses: %d\nfailures: %d\nupdated: %s\n", s.Name, s.Description, s.Version, s.Uses, s.Successes, s.Failures, s.Updated)
+	fmt.Fprintf(&b, "name: %s\ndescription: %s\nversion: %d\nuses: %d\nsuccesses: %d\nfailures: %d\nupdated: %s\nlast_used: %s\n", s.Name, s.Description, s.Version, s.Uses, s.Successes, s.Failures, s.Updated, s.LastUsed)
 	b.WriteString("---\n")
 	b.WriteString(strings.TrimSpace(s.Body))
 	b.WriteString("\n")
@@ -120,6 +121,8 @@ func parse(text string) (Skill, error) {
 			s.Failures = n
 		case "updated":
 			s.Updated = v
+		case "last_used":
+			s.LastUsed = v
 		}
 	}
 	s.Body = strings.TrimSpace(rest[i+5:])
@@ -276,6 +279,7 @@ func RecordUse(ws, name string, success bool) error {
 		return err
 	}
 	s.Uses++
+	s.LastUsed = time.Now().UTC().Format(time.RFC3339)
 	if success {
 		s.Successes++
 	} else {

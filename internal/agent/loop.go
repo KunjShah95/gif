@@ -64,6 +64,13 @@ type Options struct {
 	// 0 uses DefaultPruneProtect; negative disables pruning.
 	PruneProtectTokens int
 	NoPrune            bool // ablation switch: never prune
+	// CompactSoftRatio triggers compaction at this fraction of MaxContextTokens
+	// (0 or ≥1 = at the limit). The MiniMax Code report compacts at 0.6 of the
+	// window with retrieval and cuts cost 26% at unchanged quality.
+	CompactSoftRatio float64
+	// Archive, when set, receives every message compaction removes so the
+	// model can recover details with history_search.
+	Archive *Archive
 	// Ablation switches (eval harness): disable individual healing layers
 	// to measure their contribution. Zero values = healing on (default).
 	NoRetry     bool // no transient-error retries in completeWithRetry
@@ -131,7 +138,8 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		}
 		opts.emit("llm", map[string]any{"turn": turn, "text": resp.Text, "tool_calls": toolNames,
 			"tokens_in": resp.Usage.TokensIn, "tokens_out": resp.Usage.TokensOut,
-			"cost_usd": resp.Usage.CostUSD, "usage_known": resp.Usage.Known})
+			"cost_usd": resp.Usage.CostUSD, "usage_known": resp.Usage.Known,
+			"cached_in": resp.Usage.CachedIn, "tau": resp.Usage.Weighted(), "prefix": prefixHash(system, opts.Tools)})
 		cumCostUSD += resp.Usage.CostUSD
 		if budget.MaxCostUSD > 0 && !resp.Usage.Known && !costWarned {
 			costWarned = true
@@ -300,19 +308,34 @@ func maybeCompact(msgs []llm.Message, opts Options, turn int) []llm.Message {
 		return msgs
 	}
 	before := estimateTokens(msgs)
-	if before <= opts.MaxContextTokens {
+	limit := opts.MaxContextTokens
+	if r := opts.CompactSoftRatio; r > 0 && r < 1 {
+		limit = int(float64(limit) * r)
+	}
+	if before <= limit {
 		return msgs
 	}
 	head := append([]llm.Message{}, msgs[:2]...)
 	tail := append([]llm.Message{}, msgs[len(msgs)-4:]...)
+	removed := msgs[2 : len(msgs)-4]
 	var notes []string
-	for _, m := range msgs[2 : len(msgs)-4] {
+	for _, m := range removed {
 		if m.Role == "tool" {
 			notes = append(notes, firstLineOf(m.Content))
 		}
 	}
+	// The summary header is bounded (≤ min(0.2·limit, 25k) tokens in the
+	// report); detail beyond it is retrievable via history_search.
+	headerTokens := min(limit/5, 25000)
 	summary := fmt.Sprintf("[context compacted: %d earlier messages summarized. Tool results so far: %s]",
-		len(msgs)-6, truncateStr(strings.Join(notes, "; "), 1200))
+		len(msgs)-6, truncateStr(strings.Join(notes, "; "), max(400, min(1200, headerTokens*4))))
+	if l := ledger(removed); l != "" {
+		summary += "\n[constraints you were given earlier — still binding: " + l + "]"
+	}
+	if opts.Archive != nil {
+		opts.Archive.Add(removed)
+		summary += "\n[older detail is searchable: call history_search(query)]"
+	}
 	opts.emit("heal", map[string]any{"turn": turn, "action": "compaction", "before_est": before, "omitted": len(msgs) - 6})
 	out := append(head, llm.Message{Role: "user", Content: summary})
 	return append(out, tail...)
@@ -387,4 +410,18 @@ func truncateStr(s string, n int) string {
 func hashCall(c llm.ToolCall) string {
 	sum := sha256.Sum256(append([]byte(c.Name), c.Args...))
 	return hex.EncodeToString(sum[:8])
+}
+
+// prefixHash fingerprints the cache-relevant request prefix (system prompt +
+// tool declarations). It must stay constant within a run: any change
+// invalidates the provider's prefix cache from that point on (report §3.4).
+func prefixHash(system string, tools []llm.ToolSchema) string {
+	h := sha256.New()
+	h.Write([]byte(system))
+	for _, t := range tools {
+		h.Write([]byte(t.Name))
+		h.Write([]byte(t.Description))
+		h.Write(t.Parameters)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
 }

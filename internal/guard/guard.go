@@ -284,7 +284,7 @@ func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 		return Allow, "command not on destructive list"
 	case "run_tests", "git_diff", "git_status":
 		return Allow, "read-only tool"
-	case "skill_list", "skill_view", "skill_manage", "memory", "session_search":
+	case "skill_list", "skill_view", "skill_manage", "memory", "session_search", "tool_search", "history_search":
 		// Learning tools only touch <workspace>/.gif (and ~/.gif/user.md);
 		// content is scanned for secrets/injection before it is persisted.
 		return Allow, "workspace-local learning tool"

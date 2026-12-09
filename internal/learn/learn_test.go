@@ -94,8 +94,8 @@ func TestContextAndRelevance(t *testing.T) {
 	_ = CreateSkill(w, Skill{Name: "deploy-site", Description: "deploy the website", Body: "steps"})
 	_ = MemoryAdd(w, "project", "uses go 1.24")
 	c := Context(w, "fix the failing tests")
-	if !strings.Contains(c, "fix-go-tests") || strings.Contains(c, "deploy-site") {
-		t.Fatalf("only relevant skills should be indexed:\n%s", c)
+	if !strings.Contains(c, "fix-go-tests: fix failing go tests") || !strings.Contains(c, "- deploy-site") {
+		t.Fatalf("every skill is listed by name, with descriptions within budget:\n%s", c)
 	}
 	if !strings.Contains(c, "uses go 1.24") || !strings.Contains(c, "skill_manage") {
 		t.Fatalf("memory/instructions missing:\n%s", c)
@@ -456,5 +456,55 @@ func TestScheduleDueAndLock(t *testing.T) {
 		t.Fatal("lock must be reacquirable after unlock")
 	} else {
 		un2()
+	}
+}
+
+func TestCatalogBudgetNamesAlwaysDescriptionsRanked(t *testing.T) {
+	w := ws(t)
+	for i := 0; i < 300; i++ {
+		_ = CreateSkill(w, Skill{Name: fmt.Sprintf("skill-%03d", i), Description: strings.Repeat(fmt.Sprintf("word%d ", i), 20), Body: "b"})
+	}
+	_ = CreateSkill(w, Skill{Name: "release-notes", Description: "write release notes for the changelog", Body: "b"})
+	now := time.Now()
+	c := Catalog(w, "please write the release notes", 128000, now)
+	for i := 0; i < 300; i++ {
+		if !strings.Contains(c, fmt.Sprintf("- skill-%03d", i)) {
+			t.Fatalf("skill-%03d missing: every skill must appear by name", i)
+		}
+	}
+	if !strings.Contains(c, "release-notes: write release notes") {
+		t.Fatal("the task-relevant skill must win a description slot")
+	}
+	if len(c)/4 > CatalogBudgetMax+300*8 { // budget for descriptions + 300 name lines
+		t.Fatalf("catalog too large: %d tokens", len(c)/4)
+	}
+	withDesc := strings.Count(c, ": ")
+	if withDesc >= 300 {
+		t.Fatalf("descriptions must be budgeted, %d got one", withDesc)
+	}
+	if c != Catalog(w, "please write the release notes", 128000, now) {
+		t.Fatal("catalog must be byte-identical for identical input (cache-stable)")
+	}
+	// Smaller window → smaller budget.
+	if len(Catalog(w, "x", 20000, now)) >= len(c) {
+		t.Fatal("2% of a small window must shrink the catalog")
+	}
+}
+
+func TestUsageScoreHalfLife(t *testing.T) {
+	now := time.Now()
+	fresh := Skill{Uses: 1, LastUsed: now.Format(time.RFC3339)}
+	old := Skill{Uses: 1, LastUsed: now.AddDate(0, 0, -30).Format(time.RFC3339)}
+	if f, o := UsageScore(fresh, now), UsageScore(old, now); f < 0.99 || o < 0.45 || o > 0.55 {
+		t.Fatalf("fresh=%v old(30d)=%v (want ~1 and ~0.5)", f, o)
+	}
+	if UsageScore(Skill{}, now) != 0 {
+		t.Fatal("unused skill scores 0")
+	}
+	w := ws(t)
+	_ = CreateSkill(w, Skill{Name: "a-skill", Description: "d", Body: "b"})
+	_ = RecordUse(w, "a-skill", true)
+	if s, _ := LoadSkill(w, "a-skill"); s.LastUsed == "" {
+		t.Fatal("RecordUse must stamp last_used")
 	}
 }

@@ -163,10 +163,7 @@ func (c *HTTPClient) Complete(ctx context.Context, req Request) (Response, error
 				ToolCalls []oaToolCall `json:"tool_calls"`
 			} `json:"message"`
 		} `json:"choices"`
-		Usage struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-		} `json:"usage"`
+		Usage oaUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Response{}, fmt.Errorf("llm decode: %w", err)
@@ -180,6 +177,7 @@ func (c *HTTPClient) Complete(ctx context.Context, req Request) (Response, error
 		Usage: Usage{
 			TokensIn:  parsed.Usage.PromptTokens,
 			TokensOut: parsed.Usage.CompletionTokens,
+			CachedIn:  parsed.Usage.cached(),
 		},
 	}
 	out.Usage.Known = out.Usage.TokensIn > 0 || out.Usage.TokensOut > 0
@@ -261,16 +259,13 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
-			Usage *struct {
-				PromptTokens     int `json:"prompt_tokens"`
-				CompletionTokens int `json:"completion_tokens"`
-			} `json:"usage"`
+			Usage *oaUsage `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue // ignore keep-alives and provider-specific frames
 		}
 		if chunk.Usage != nil {
-			usage = Usage{TokensIn: chunk.Usage.PromptTokens, TokensOut: chunk.Usage.CompletionTokens}
+			usage = Usage{TokensIn: chunk.Usage.PromptTokens, TokensOut: chunk.Usage.CompletionTokens, CachedIn: chunk.Usage.cached()}
 			usageKnown = true
 		}
 		if len(chunk.Choices) == 0 {
@@ -334,4 +329,27 @@ func cacheKey(provider, system string) string {
 	}
 	sum := sha256.Sum256([]byte(system))
 	return "gif-" + hex.EncodeToString(sum[:8])
+}
+
+// oaUsage covers the cache-hit fields OpenAI-compatible providers report:
+// OpenAI prompt_tokens_details.cached_tokens, DeepSeek prompt_cache_hit_tokens,
+// and Anthropic-style cache_read_input_tokens (some gateways).
+type oaUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	PromptCacheHit      int `json:"prompt_cache_hit_tokens"`
+	CacheReadInput      int `json:"cache_read_input_tokens"`
+	PromptTokensDetails struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+func (u oaUsage) cached() int {
+	switch {
+	case u.PromptTokensDetails.CachedTokens > 0:
+		return u.PromptTokensDetails.CachedTokens
+	case u.PromptCacheHit > 0:
+		return u.PromptCacheHit
+	}
+	return u.CacheReadInput
 }

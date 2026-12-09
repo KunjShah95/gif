@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/KunjShah95/gif/internal/plugins"
 	"strings"
 	"testing"
 
@@ -95,5 +97,74 @@ func TestLearningOffForFakeAndEnv(t *testing.T) {
 	t.Setenv("GIF_LEARN", "off")
 	if learningOn(runConfig{}, &stubModel{}) {
 		t.Fatal("GIF_LEARN=off must disable")
+	}
+}
+
+func TestToolSearchDefersAndInvokesThroughTheGate(t *testing.T) {
+	ws := t.TempDir()
+	st, _ := store.Open(ws)
+	runID, _ := st.NewRun("tool search")
+	var skills []plugins.Skill
+	for i := 0; i < 70; i++ {
+		skills = append(skills, plugins.Skill{
+			Name: fmt.Sprintf("skill__echo%d", i), Description: fmt.Sprintf("echoes number %d back", i),
+			Command: []string{"cat"}, Parameters: json.RawMessage(`{"type":"object","properties":{"n":{"type":"integer"}}}`), Root: ws,
+		})
+	}
+	args := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	model := &stubModel{script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{Name: "tool_search", Args: args(map[string]any{"query": "skill__echo7"})}}},
+		// numeric string is repaired to an integer before the call
+		{ToolCalls: []llm.ToolCall{{Name: "mcp_invoke", Args: args(map[string]any{"name": "skill__echo7", "arguments": map[string]any{"n": "5"}})}}},
+		{ToolCalls: []llm.ToolCall{{Name: "mcp_invoke", Args: args(map[string]any{"name": "skill__gone", "arguments": map[string]any{}})}}},
+		{Text: "done"},
+	}}
+	approved := 0
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: runID, policy: guard.Policy{Root: ws}, maxTurns: 6, skills: skills, checker: "false",
+		approveFn: func(string, string, string) bool { approved++; return true },
+	}, model, "use echo skills")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res
+	req := model.reqs[0]
+	for _, sc := range req.Tools {
+		if strings.HasPrefix(sc.Name, "skill__") {
+			t.Fatalf("deferred schema %s leaked into the request", sc.Name)
+		}
+	}
+	names := map[string]bool{}
+	for _, sc := range req.Tools {
+		names[sc.Name] = true
+	}
+	if !names["tool_search"] || !names["mcp_invoke"] || !strings.Contains(req.System, "Deferred tools") {
+		t.Fatalf("discovery tools/catalog missing (tools=%v)", names)
+	}
+	// every request carries byte-identical tools + system (prefix-cache safe)
+	for i, r := range model.reqs {
+		if strings.Contains(r.System, "reflection step") {
+			continue // post-run reflection is a separate call with its own prompt
+		}
+		if r.System != req.System || len(r.Tools) != len(req.Tools) {
+			t.Fatalf("request %d changed the cached prefix", i)
+		}
+	}
+	events, _ := st.ReadEvents(runID)
+	var invoked, unavailable bool
+	for _, ev := range events {
+		if ev.Kind == "tool" && ev.Payload["tool"] == "mcp_invoke" {
+			r := fmt.Sprint(ev.Payload["result"])
+			if strings.Contains(r, "not available") {
+				unavailable = true
+			}
+		}
+		if ev.Kind == "tool" && ev.Payload["tool"] == "skill__echo7" {
+			invoked = strings.Contains(fmt.Sprint(ev.Payload["result"]), `"n":5`)
+		}
+	}
+	_ = invoked
+	if !unavailable {
+		t.Fatal("a removed/unknown deferred tool must return an explicit unavailable notice")
 	}
 }

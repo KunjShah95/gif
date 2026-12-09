@@ -43,6 +43,7 @@ import (
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
+	"github.com/KunjShah95/gif/internal/toolsearch"
 	"github.com/KunjShah95/gif/internal/tui"
 	"github.com/KunjShah95/gif/internal/websearch"
 	"github.com/KunjShah95/gif/internal/worktree"
@@ -284,6 +285,18 @@ func contextTokenBudget(fallback int) int {
 		return fallback
 	}
 	return 100000
+}
+
+// compactSoftRatio is the fraction of the context budget at which history is
+// compacted (report §3.5: 0.6 with retrieval). GIF_COMPACT_SOFT overrides;
+// 1 restores compaction at the hard limit.
+func compactSoftRatio() float64 {
+	if v := os.Getenv("GIF_COMPACT_SOFT"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			return f
+		}
+	}
+	return 0.6
 }
 
 // maxUSDBudget reads GIF_MAX_USD (0 = off).
@@ -553,6 +566,23 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			return inner(ctx, call)
 		}
 	}
+	// history_search: recover details that compaction removed from context.
+	arch := &agent.Archive{}
+	if cfg.maxContextTokens > 0 {
+		schemas = append(schemas, agent.SearchSchema())
+		inner := execFn
+		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			if call.Name == "history_search" {
+				var a struct {
+					Query string `json:"query"`
+					Limit int    `json:"limit"`
+				}
+				_ = json.Unmarshal(call.Args, &a)
+				return arch.Search(a.Query, a.Limit), nil
+			}
+			return inner(ctx, call)
+		}
+	}
 	// External MCP servers from gif.yaml ("plugin slots"): connect, merge
 	// their tools, and route calls by name. Native tools win name clashes.
 	pluginTools := map[string]bool{}
@@ -661,6 +691,41 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			sysApp += lc
 		}
 	}
+	// Tool Search (report §3.2): past the budget, extension tool schemas are
+	// withheld and replaced by tool_search + mcp_invoke + a frozen catalog.
+	// The split is computed once per run (one compaction window), so the tool
+	// list and catalog bytes never change mid-run (prefix-cache safe).
+	var tsIndex *toolsearch.Index
+	if len(pluginTools) > 0 && os.Getenv("GIF_TOOL_SEARCH") != "off" {
+		var core, ext []llm.ToolSchema
+		for _, sc := range schemas {
+			if pluginTools[sc.Name] {
+				ext = append(ext, sc)
+			} else {
+				core = append(core, sc)
+			}
+		}
+		if plan := toolsearch.PlanTools(ext, cfg.maxContextTokens); len(plan.Deferred) > 0 {
+			tsIndex = toolsearch.NewIndex(plan.Deferred)
+			schemas = append(append(core, plan.Inline...), toolsearch.Schemas()...)
+			if sysApp != "" {
+				sysApp += "\n\n"
+			}
+			sysApp += plan.Catalog()
+			inner := execFn
+			execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
+				if call.Name == "tool_search" {
+					var a struct {
+						Query string `json:"query"`
+						Limit int    `json:"limit"`
+					}
+					_ = json.Unmarshal(call.Args, &a)
+					return tsIndex.Run(a.Query, a.Limit), nil
+				}
+				return inner(ctx, call)
+			}
+		}
+	}
 	pol := cfg.policy
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
@@ -682,6 +747,8 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		SystemAppend:     sysApp,
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
+		CompactSoftRatio: compactSoftRatio(),
+		Archive:          arch,
 		NoRetry:          cfg.noRetry,
 		NoLoopBlock:      cfg.noLoopBlock,
 		NoDetail:         cfg.noDetail,
@@ -703,6 +770,32 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 				fmt.Fprintf(os.Stderr, "[heal] %v\n", p)
 			}
 		},
+	}
+	if tsIndex != nil {
+		// mcp_invoke is rewritten into the real tool call BEFORE the policy
+		// gate, so a deferred call gets exactly the permissions, hooks and
+		// checkpointing of a direct call. Arguments are repaired first.
+		gate := opts.Tool
+		opts.Tool = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			if call.Name != "mcp_invoke" {
+				return gate(ctx, call)
+			}
+			var a struct {
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
+			}
+			if err := json.Unmarshal(call.Args, &a); err != nil || a.Name == "" {
+				return "", fmt.Errorf("mcp_invoke needs {name, arguments}")
+			}
+			sch, ok := tsIndex.Schema(a.Name)
+			if !ok {
+				return "", fmt.Errorf("tool %q is not available (removed or never deferred) — use tool_search", a.Name)
+			}
+			if len(a.Arguments) == 0 {
+				a.Arguments = json.RawMessage(`{}`)
+			}
+			return gate(ctx, llm.ToolCall{Name: a.Name, Args: toolsearch.Coerce(a.Arguments, sch.Parameters)})
+		}
 	}
 	res, err := agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)
 	if err == nil && learning {
@@ -1337,6 +1430,16 @@ func cmdEval(args []string) error {
 	}
 	passed, totalIn, totalOut, totalCost, results := runPass()
 	fmt.Printf("eval: %d/%d passed · tokens=%d · est. cost=$%.4f\n", passed, len(ids), totalIn+totalOut, totalCost)
+	{
+		tau, cached, drift := 0.0, 0, 0
+		for _, r := range results {
+			tau += r.Tau
+			cached += r.CachedIn
+			drift += r.PrefixDrift
+		}
+		fmt.Printf("efficiency: τ=%.0f weighted tokens (cached×%.1f, output×%.0f) · cache-hit tokens=%d · prefix changes=%d (0 = cache-stable)\n",
+			tau, llm.WeightCached, llm.WeightOutput, cached, drift)
+	}
 	if *sleepDelta {
 		before := results
 		rep, lerr := heal.Consolidate(originRoot)

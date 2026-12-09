@@ -42,7 +42,10 @@ type ToolCall struct {
 type Usage struct {
 	TokensIn  int
 	TokensOut int
-	CostUSD   float64
+	// CachedIn is the part of TokensIn served from the provider's prefix
+	// cache (0 when unreported). Cached reads are billed at a fraction.
+	CachedIn int
+	CostUSD  float64
 	// Known is false when the provider did not report usage and the token
 	// counts (and therefore cost) are local estimates.
 	Known bool
@@ -74,4 +77,19 @@ type Client interface {
 // fragment; the returned Response is the complete turn.
 type StreamingClient interface {
 	CompleteStream(ctx context.Context, req Request, onDelta func(string)) (Response, error)
+}
+
+// Weights price token classes as in the MiniMax Code report (Eq. 3): cached
+// input αc, uncached input 1, output αo. The defaults (0.2, 4) are the
+// report's; they approximate typical provider price ratios.
+const (
+	WeightCached = 0.2
+	WeightOutput = 4.0
+)
+
+// Weighted is the usage's weighted-token cost τ: the single number to
+// minimise at non-inferior quality (cache reads cheap, output expensive).
+func (u Usage) Weighted() float64 {
+	cached := min(u.CachedIn, u.TokensIn)
+	return float64(u.TokensIn-cached) + WeightCached*float64(cached) + WeightOutput*float64(u.TokensOut)
 }

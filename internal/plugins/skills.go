@@ -79,6 +79,11 @@ func Load(root string) LoadResult {
 		path := filepath.Join(Dir(root), e.Name(), "skill.json")
 		data, err := os.ReadFile(path)
 		if err != nil {
+			// A learned skill (SKILL.md, written by the agent — see internal/learn)
+			// shares this directory but is not an executable local tool.
+			if _, serr := os.Stat(filepath.Join(Dir(root), e.Name(), "SKILL.md")); serr == nil {
+				continue
+			}
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %v", e.Name(), err))
 			continue
 		}

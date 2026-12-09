@@ -31,6 +31,9 @@ func (d Decision) String() string {
 }
 
 type Policy struct {
+	// Rules, when set, is consulted after the built-in check with the base
+	// decision ("allow"|"ask"|"deny"); see project.PermSet.Decide.
+	Rules              func(tool string, args json.RawMessage, base string) (string, string)
 	Root               string // absolute workspace root
 	ApproveDestructive bool   // CLI --approve: Ask becomes Allow (still audited)
 	// ExtraTools are names of external MCP/plugin tools allowed by the policy
@@ -254,6 +257,37 @@ func LooksMutating(name string) bool {
 
 // Check gates one tool call. Returns decision + human-readable reason (audited).
 func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
+	dec, reason := p.check(tool, args)
+	if p.Rules == nil {
+		return dec, reason
+	}
+	// User rules (settings.json) refine the built-in decision: they can deny,
+	// force approval, or pre-approve an Ask — never lift a hard Deny.
+	out, why := p.Rules(tool, args, dec.String())
+	switch out {
+	case "deny":
+		return Deny, joinReason(reason, why)
+	case "ask":
+		return Ask, joinReason(reason, why)
+	case "allow":
+		if dec == Ask {
+			return Allow, joinReason(reason, why)
+		}
+	}
+	return dec, reason
+}
+
+func joinReason(a, b string) string {
+	if b == "" {
+		return a
+	}
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
+func (p Policy) check(tool string, args json.RawMessage) (Decision, string) {
 	switch tool {
 	case "read_file", "write_file", "edit_file", "list_dir", "search", "code_context":
 		path := argString(args, "path", "file", "dir")

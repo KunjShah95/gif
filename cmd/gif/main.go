@@ -546,9 +546,10 @@ type runConfig struct {
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
-	workerClient     llm.Client // two-model routing: cheaper model for task sessions
-	depth            int        // >0 = inside a task session (cannot delegate)
-	coordAsync       bool       // expose task_create/list/report/cancel/retry/review
+	perms            *project.PermSet // persisted allow/ask/deny rules
+	workerClient     llm.Client       // two-model routing: cheaper model for task sessions
+	depth            int              // >0 = inside a task session (cannot delegate)
+	coordAsync       bool             // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
@@ -807,6 +808,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	pol := cfg.policy
+	if cfg.perms != nil {
+		pol.Rules = cfg.perms.Decide
+	}
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
 			pol.ExtraTools = map[string]bool{}
@@ -1140,6 +1144,11 @@ func cmdRun(args []string) error {
 			fmt.Fprintln(os.Stderr, "worker-model:", werr)
 		}
 	}
+	cfg.perms = project.LoadPermissions(root, homeDir(), trusted)
+	tui.PermissionsHandler = permissionsHandler(cfg.perms, root)
+	for _, w := range cfg.perms.Warn {
+		fmt.Fprintln(os.Stderr, "[permissions]", w)
+	}
 	cfg.rules = project.Rules{Allow: project.ParseList(*allowOnly), Deny: project.ParseList(*denyTools)}
 	streamJSON := *outFmt == "stream-json"
 	if streamJSON && !*useTUI {
@@ -1204,7 +1213,16 @@ func cmdRun(args []string) error {
 			}
 			cfg2.approveFn = func(tool, reason, args string) bool {
 				reply := make(chan bool, 1)
-				send(sess, tui.ApprovalMsg{Tool: tool, Reason: reason, Args: args, Reply: reply})
+				msg := tui.ApprovalMsg{Tool: tool, Reason: reason, Args: args, Reply: reply}
+				if cfg2.perms != nil && json.Valid([]byte(args)) {
+					if rule := project.SuggestRule(tool, json.RawMessage(args)); rule != "" {
+						msg.Rule = rule
+						msg.Always = func(r string) error {
+							return cfg2.perms.Persist("allow", r, "user", root, homeDir())
+						}
+					}
+				}
+				send(sess, msg)
 				select {
 				case ok := <-reply:
 					return ok
@@ -2217,4 +2235,39 @@ func cmdPackaging(args []string) error {
 func homeDir() string {
 	h, _ := os.UserHomeDir()
 	return h
+}
+
+// permissionsHandler implements /permissions over a live rule set.
+func permissionsHandler(ps *project.PermSet, root string) func(string) (string, error) {
+	return func(args string) (string, error) {
+		f := strings.Fields(args)
+		if len(f) == 0 {
+			return "tool rules (deny > ask > allow):\n" + ps.Describe(), nil
+		}
+		scope := "user"
+		if f[len(f)-1] == "workspace" {
+			scope, f = "workspace", f[:len(f)-1]
+		}
+		if len(f) < 2 {
+			return "", fmt.Errorf("usage: /permissions [allow|ask|deny|remove RULE] [workspace]")
+		}
+		rule := strings.Join(f[1:], " ")
+		switch f[0] {
+		case "allow", "ask", "deny":
+			if err := ps.Persist(f[0], rule, scope, root, homeDir()); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("%s rule saved (%s): %s", f[0], scope, rule), nil
+		case "remove", "rm":
+			ok, err := ps.Remove(rule, root, homeDir())
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", fmt.Errorf("no such rule %q", rule)
+			}
+			return "removed " + rule, nil
+		}
+		return "", fmt.Errorf("unknown action %q", f[0])
+	}
 }

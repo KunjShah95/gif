@@ -553,8 +553,9 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		Resume: func(id string) error {
 			return m.resume(id)
 		},
-		Restore: m.restoreCheckpoint,
-		Cost:    func() string { return m.usage.Report() },
+		Restore:     m.restoreCheckpoint,
+		Cost:        func() string { return m.usage.Report() },
+		Permissions: m.permissionsCmd,
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
 	if err != nil {
@@ -934,4 +935,17 @@ func (m *Model) restoreCheckpoint(runID string, seq int, apply bool) (string, er
 		return msg + " (transcript not loaded: " + err.Error() + ")", nil
 	}
 	return msg + "; its transcript is now context for the next task", nil
+}
+
+// PermissionsHandler is installed by the harness: it lists or edits the
+// persisted allow/ask/deny rules ("" lists; "allow RULE", "ask RULE",
+// "deny RULE", "remove RULE" edit; add "workspace" as a last word to write
+// the workspace file instead of the user file).
+var PermissionsHandler func(args string) (string, error)
+
+func (m *Model) permissionsCmd(args string) (string, error) {
+	if PermissionsHandler == nil {
+		return "", fmt.Errorf("no permission store in this build")
+	}
+	return PermissionsHandler(args)
 }

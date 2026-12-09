@@ -78,12 +78,18 @@ type ApprovalMsg struct {
 	Reason string
 	Args   string
 	Reply  chan<- bool
+	// Rule is a reusable allow rule for this call ("" = none); Always
+	// persists it when the user presses "a".
+	Rule   string
+	Always func(rule string) error
 }
 
 // approvalState is the pending dialog rendered above the transcript.
 type approvalState struct {
 	tool, reason, args string
 	reply              chan<- bool
+	rule               string
+	always             func(rule string) error
 }
 
 // colorizeDiff renders diff-ish text: full Diff renderer when it contains a
@@ -395,7 +401,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focus = focusPrompt
 		return m, m.prompt.Focus()
 	case ApprovalMsg:
-		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply}
+		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always}
 		if m.approval == nil {
 			m.approval = a
 		} else {
@@ -625,6 +631,15 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch k {
 		case "y", "Y", "enter":
 			m.resolveApproval(true)
+		case "a", "A":
+			if m.approval.rule != "" && m.approval.always != nil {
+				rule := m.approval.rule
+				if err := m.approval.always(rule); err != nil {
+					return m, m.showToast("could not save rule: "+truncate(err.Error(), 80), true)
+				}
+				m.resolveApproval(true)
+				return m, m.showToast("always allowed: "+rule, false)
+			}
 		case "n", "N", "esc":
 			m.resolveApproval(false)
 		case "ctrl+c":
@@ -1048,6 +1063,9 @@ func (m Model) overlayApproval(view string, w int) string {
 		fg(theme.Muted).Render("args   ") + fg(theme.Faint).Render(truncate(m.approval.args, inner-7)),
 		"",
 		fg(theme.Success).Bold(true).Render("y approve") + fg(theme.Faint).Render("   ·   ") + fg(theme.Error).Bold(true).Render("n / esc deny"),
+	}
+	if m.approval.rule != "" && m.approval.always != nil {
+		body = append(body, fg(theme.Accent).Render("a always allow ")+fg(theme.Faint).Render(truncate(m.approval.rule, inner-16)))
 	}
 	box := Box(strings.Join(body, "\n"), bw, len(body)+2, BoxOpts{
 		Title: "Approve tool call?", BorderStyle: "rounded", BorderColor: theme.Warn, PadX: 1,

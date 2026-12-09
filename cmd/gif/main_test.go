@@ -9,6 +9,7 @@ import (
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
 )
 
@@ -118,5 +119,29 @@ func TestDoctorProfileReportTrustModel(t *testing.T) {
 	applied, ignored = profileReport(p, true)
 	if len(ignored) != 0 || len(applied) != 6 {
 		t.Fatalf("trusted: %v %v", applied, ignored)
+	}
+}
+
+func TestGateHonoursPersistedRules(t *testing.T) {
+	root := t.TempDir()
+	st, _ := store.Open(root)
+	runID, _ := st.NewRun("perm")
+	ps := &project.PermSet{}
+	_ = ps.Add("allow", "run_command(curl https://api.example.com*)")
+	_ = ps.Add("deny", "run_command(make deploy*)")
+	pol := guard.Policy{Root: root, Rules: ps.Decide}
+	asked := 0
+	exec := func(context.Context, llm.ToolCall) (string, error) { return "ran", nil }
+	fn := gated(runID, st, pol, root, false, func(string, string, string) bool { asked++; return false }, exec)
+	call := func(c string) string {
+		b, _ := json.Marshal(map[string]string{"command": c})
+		out, _ := fn(context.Background(), llm.ToolCall{Name: "run_command", Args: b})
+		return out
+	}
+	if call("make deploy prod") == "ran" {
+		t.Fatal("deny rule must block")
+	}
+	if got := call("curl https://api.example.com/v1"); got != "ran" || asked != 0 {
+		t.Fatalf("an allow rule must pre-approve an Ask without prompting: %q asked=%d", got, asked)
 	}
 }

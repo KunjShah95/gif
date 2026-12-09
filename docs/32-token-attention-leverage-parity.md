@@ -71,9 +71,10 @@ Skills are materialised into `.gif/skills` (so catalog budgeting and usage accou
 | `/compact /init /review /cost` | built in (`/cost` points at `gif stats`) |
 | Subagents | `task` tool (above) |
 | Headless | `gif run -p "…" -output-format text\|json\|stream-json` |
+| Persisted permissions | `~/.gif/settings.json` and `.gif/settings.json`: `{"permissions":{"allow":[],"ask":[],"deny":[]}}`, rules are `tool` or `tool(glob)`. deny > ask > allow; allow only pre-approves what the policy would *ask* about and never lifts a hard denial (secrets, workspace escape). Workspace `allow` rules need `-trust-config`; workspace `ask`/`deny` always apply. `/permissions [allow\|ask\|deny\|remove RULE] [workspace]`; the approval dialog's `a` key saves a user-level rule (e.g. `run_command(go test*)`; compound shell commands are never generalised). `gif doctor` lists active and ignored rules |
 | Allowed / disallowed tools | `-allow-tools a,b` / `-deny-tools "run_command(rm *),write_file"` (name, optional argument glob) |
 | Checkpoints / rewind | `/undo`, `/redo`, `/restore <run-id> [seq]` |
 | `/cost` + status line | session header shows `τ · cache % · $`; `/cost` prints real totals; `gif stats` uses the same fold |
 | MCP | `gif mcp`, `gif.yaml`, package servers |
 
-Not at parity yet: IDE extensions, a plugin marketplace service (only static catalogs), per-tool permission *grants* persisted in settings (deny/allow lists are per-invocation flags), and real-model validation of any of the above.
+Not at parity yet: IDE extensions, a plugin marketplace service (only static catalogs), and real-model validation of any of the above.

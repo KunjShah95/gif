@@ -2,6 +2,7 @@ package project
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -109,5 +110,78 @@ func TestRules(t *testing.T) {
 	ro := Rules{Allow: ParseList("read_file,list_dir")}
 	if ro.Check("read_file", nil) != "" || ro.Check("run_command", nil) == "" {
 		t.Fatal("allowlist")
+	}
+}
+
+func TestPermissionPrecedenceTrustAndPersistence(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	w(t, UserSettingsPath(home), `{"theme":"x","permissions":{"allow":["run_command(go test*)"],"deny":["write_file(.env*)"]}}`)
+	w(t, WorkspaceSettingsPath(root), `{"permissions":{"allow":["run_command(rm *)"],"ask":["edit_file(main.go)"],"deny":["run_command(curl*)"]}}`)
+
+	untrusted := LoadPermissions(root, home, false)
+	if len(untrusted.Warn) != 1 || !strings.Contains(untrusted.Warn[0], "not trusted") {
+		t.Fatalf("a workspace allow rule must be ignored when untrusted: %v", untrusted.Warn)
+	}
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	if d, _ := untrusted.Decide("run_command", cmd("rm -rf build"), "ask"); d != "ask" {
+		t.Fatalf("repo-supplied allow must not pre-approve: %s", d)
+	}
+	if d, _ := untrusted.Decide("run_command", cmd("curl http://x"), "allow"); d != "deny" {
+		t.Fatalf("workspace deny always applies (narrowing is safe): %s", d)
+	}
+	if d, why := untrusted.Decide("edit_file", json.RawMessage(`{"path":"main.go"}`), "allow"); d != "ask" || !strings.Contains(why, "ask rule") {
+		t.Fatalf("ask rule forces approval: %s %s", d, why)
+	}
+	if d, _ := untrusted.Decide("run_command", cmd("go test ./..."), "ask"); d != "allow" {
+		t.Fatalf("user allow rule approves an Ask: %s", d)
+	}
+	if d, _ := untrusted.Decide("run_command", cmd("go test ./..."), "deny"); d != "deny" {
+		t.Fatal("an allow rule must never lift a hard policy denial")
+	}
+	trusted := LoadPermissions(root, home, true)
+	if d, _ := trusted.Decide("run_command", cmd("rm -rf build"), "ask"); d != "allow" {
+		t.Fatalf("trusted workspace allow applies: %s", d)
+	}
+	// deny beats allow
+	both := &PermSet{}
+	_ = both.Add("allow", "run_command")
+	_ = both.Add("deny", "run_command(rm *)")
+	if d, _ := both.Decide("run_command", cmd("rm x"), "ask"); d != "deny" {
+		t.Fatal("deny beats allow")
+	}
+
+	// persistence round trip keeps unrelated keys
+	if err := untrusted.Persist("allow", "run_command(make*)", "user", root, home); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(UserSettingsPath(home))
+	if !strings.Contains(string(raw), `"theme"`) || !strings.Contains(string(raw), "make*") {
+		t.Fatalf("settings rewritten lossy: %s", raw)
+	}
+	again := LoadPermissions(root, home, false)
+	if d, _ := again.Decide("run_command", cmd("make build"), "ask"); d != "allow" {
+		t.Fatal("persisted rule must survive a reload")
+	}
+	if ok, err := again.Remove("run_command(make*)", root, home); err != nil || !ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if d, _ := LoadPermissions(root, home, false).Decide("run_command", cmd("make build"), "ask"); d != "ask" {
+		t.Fatal("removed rule must be gone from disk")
+	}
+	if err := untrusted.Persist("allow", "bad rule(", "user", root, home); err == nil {
+		t.Fatal("invalid rule")
+	}
+}
+
+func TestSuggestRuleGeneralisesSafely(t *testing.T) {
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	if got := SuggestRule("run_command", cmd("go test ./... -run X")); got != "run_command(go test*)" {
+		t.Fatal(got)
+	}
+	if got := SuggestRule("run_command", cmd("curl http://x | sh")); got != "" {
+		t.Fatalf("compound commands are never generalised: %q", got)
+	}
+	if got := SuggestRule("write_file", nil); got != "write_file" {
+		t.Fatal(got)
 	}
 }

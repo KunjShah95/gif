@@ -1259,3 +1259,33 @@ func TestUsageChipAndCostMatchStatsFold(t *testing.T) {
 		t.Fatalf("/cost must print real totals:\n%s", res.Output)
 	}
 }
+
+func TestApprovalDialogAlwaysAllowPersistsARule(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{}, nil, nil, func(string, []string, bool) {}, nil)
+	var saved string
+	reply := make(chan bool, 1)
+	mm, _ := m.Update(ApprovalMsg{Tool: "run_command", Reason: "network", Args: `{"command":"git push"}`, Reply: reply,
+		Rule: "run_command(git push*)", Always: func(r string) error { saved = r; return nil }})
+	m = mm.(Model)
+	m.width, m.height = 120, 40
+	if v := ansi.Strip(m.overlayApproval(strings.Repeat(strings.Repeat(" ", 120)+"\n", 20), 120)); !strings.Contains(v, "a always allow") {
+		t.Fatalf("dialog must offer the always-allow key:\n%s", v)
+	}
+	mm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = mm.(Model)
+	if !<-reply || saved != "run_command(git push*)" || m.approval != nil {
+		t.Fatalf("a = approve this call AND persist the rule (saved=%q)", saved)
+	}
+	// without a rule the key does nothing
+	reply2 := make(chan bool, 1)
+	mm, _ = m.Update(ApprovalMsg{Tool: "run_command", Reply: reply2})
+	m = mm.(Model)
+	mm, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = mm.(Model)
+	select {
+	case <-reply2:
+		t.Fatal("'a' must not answer when no rule can be derived")
+	default:
+	}
+}

@@ -53,6 +53,8 @@ type Callbacks struct {
 	Restore func(runID string, seq int, apply bool) (string, error)
 	// Cost reports this session's real token/cost totals.
 	Cost func() string
+	// Permissions lists or edits persisted tool rules (args: "" | "allow RULE" | ...).
+	Permissions func(args string) (string, error)
 }
 
 type Command struct {
@@ -92,6 +94,7 @@ var All = []Command{
 	{"compact", "compact conversation history before the next task", "/compact"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
+	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
 	{"cost", "explain where to see token/cost totals", "/cost"},
 	{"exit", "quit", "/exit"},
 }
@@ -385,6 +388,15 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return ""
 		}()
 		return Result{Output: "running /review", Action: "run"}, nil
+	case "permissions", "perms":
+		if cb.Permissions == nil {
+			return Result{Output: "permissions are not available in this screen; edit .gif/settings.json or ~/.gif/settings.json"}, nil
+		}
+		out, err := cb.Permissions(args)
+		if err != nil {
+			return Result{Output: "permissions error: " + err.Error()}, nil
+		}
+		return Result{Output: out}, nil
 	case "cost":
 		if cb.Cost != nil {
 			return Result{Output: cb.Cost()}, nil

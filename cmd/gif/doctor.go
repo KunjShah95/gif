@@ -14,6 +14,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 )
 
 type doctorCheck struct {
@@ -217,6 +218,17 @@ func cmdDoctor(args []string) error {
 		}
 		if len(ignored) > 0 {
 			warn("gif.yaml untrusted", "ignored: "+strings.Join(ignored, ", "), "these fields run commands or redirect traffic, so they need trust: pass -trust-config (or set GIF_TRUST_WORKSPACE_CONFIG=1) after reviewing the file")
+		}
+	}
+
+	// Persisted tool permission rules (settings.json): show what is active.
+	{
+		ps := project.LoadPermissions(*ws, homeDir(), *trustF || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != "")
+		if snap := ps.Snapshot(); len(snap.Allow)+len(snap.Ask)+len(snap.Deny) > 0 {
+			pass("permissions", fmt.Sprintf("%d deny · %d ask · %d allow rule(s) active (see /permissions)", len(snap.Deny), len(snap.Ask), len(snap.Allow)))
+		}
+		for _, w := range ps.Warn {
+			warn("permissions", w, "review the file, then pass -trust-config to apply workspace allow rules")
 		}
 	}
 

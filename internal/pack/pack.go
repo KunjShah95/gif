@@ -65,7 +65,7 @@ type Installed struct {
 func Root(base string) string { return filepath.Join(base, ".gif", "packages") }
 
 func within(base, rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) {
+	if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) || filepath.VolumeName(rel) != "" {
 		return "", fmt.Errorf("path %q must be relative", rel)
 	}
 	p := filepath.Join(base, filepath.FromSlash(rel))

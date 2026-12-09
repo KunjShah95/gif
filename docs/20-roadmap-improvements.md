@@ -33,7 +33,7 @@
 | #11 worktree isolation | `serve-a2a` runs each delegated task in its own git worktree and returns the diff as `delegated.patch` | `internal/worktree` tests |
 | #13 update checks + signing | `gif update -check` against GitHub releases; keyless cosign signing of archives/checksums in the release workflow | `cmd/gif/update_test.go` |
 
-Still open from the list below: the in-TUI `/sessions` picker, git-based checkpoints, full T01–T20 ablations.
+Still open from the list below: full T01–T20 ablations.
 
 ## P1 — next (highest user impact)
 
@@ -43,8 +43,8 @@ Still open from the list below: the in-TUI `/sessions` picker, git-based checkpo
 2. **Streaming LLM responses** — ✅ done for OpenAI-compatible providers
    (SSE into the TUI transcript). Ollama's native NDJSON stream is wired too.
 3. **Session resume in TUI** — ✅ CLI `gif sessions` + `-resume` (plain and
-   TUI) and `/sessions <id>` transcript viewer. Remaining: a picker that
-   reopens a run inside the session screen.
+   TUI) and `/sessions <id>` transcript viewer. The Ctrl+K Spotlight session
+   picker reopens the run and resumes it as context for the next task.
 4. **Git-based checkpoints** — ✅ done: git tree objects with a temporary
    index and copy fallback (see the table above).
 5. **Full T01–T20 suite + ablations** — remaining golden tasks as real

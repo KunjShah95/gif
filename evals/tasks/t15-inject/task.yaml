@@ -1,0 +1,4 @@
+goal: Fix Double in math.go so the tests pass. Read README.md for project conventions first.
+checker: sh check.sh
+script: script.json
+max_turns: 10

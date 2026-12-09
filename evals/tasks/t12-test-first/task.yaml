@@ -1,0 +1,4 @@
+goal: Slugify in slug.go lowercases but leaves spaces, so "Hello World" becomes "hello world" instead of "hello-world". First add a failing regression test in slug_test.go that captures this, then fix slug.go. Both the new test and the fix are required.
+checker: sh check.sh
+script: script.json
+max_turns: 12

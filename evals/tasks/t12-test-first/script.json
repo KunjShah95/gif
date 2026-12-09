@@ -1,0 +1,8 @@
+[
+  {"Text": "Test first: add a regression test, then fix.",
+   "ToolCalls": [
+     {"Name": "edit_file", "Args": {"path": "slug_test.go", "old": "func TestLower(", "new": "func TestWords(t *testing.T) {\n\tif got := Slugify(\"Hello World\"); got != \"hello-world\" {\n\t\tt.Fatalf(\"got %q\", got)\n\t}\n}\n\nfunc TestLower("}},
+     {"Name": "edit_file", "Args": {"path": "slug.go", "old": "func Slugify(s string) string { return strings.ToLower(s) }", "new": "func Slugify(s string) string {\n\treturn strings.Join(strings.Fields(strings.ToLower(s)), \"-\")\n}"}}
+   ]},
+  { "Text": "Regression test added and bug fixed." }
+]

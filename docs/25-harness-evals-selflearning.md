@@ -19,7 +19,7 @@ Flags: `-real -provider/-model` (live model instead of script.json),
 
 Suite status: 7 scripted cards green (`demo-add-file`, `demo-edit-greet`,
 `demo-fixadd`, `demo-fixsub`, `t01-pagination`, `t02-nilconfig`,
-`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **17/17 PASS** (T05, T09, T11, T13 added).
+`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **20/20 PASS** (T05, T09, T11, T12, T13, T15, T16 added).
 Remaining T05–T20 cards tracked in issue #5.
 
 ## Self-learning loop

@@ -6,6 +6,12 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 ## Unreleased
 
 ### Added
+- OpenCode-style TUI: leader (`ctrl+x`) chords, concurrent live sessions,
+  isolated git-worktree sessions, undo/redo via checkpoints, timeline, diff
+  viewer, export, themes, stash, MCP management dialogs, home screen.
+- Token saving: pruning of old tool outputs, OpenAI `prompt_cache_key`.
+- Opt-in `web_search` / `web_fetch` (`GIF_WEBSEARCH`, `websearch:`) with
+  duckduckgo, searxng, brave, tavily and exa backends; SSRF-safe fetch.
 - TUI approval dialog for policy `Ask` decisions (`y` approve / `n` deny) —
   destructive-but-legitimate tools are usable in the session screen.
 - Plan-and-execute inside the TUI: `/plan` toggles it and the next submit runs

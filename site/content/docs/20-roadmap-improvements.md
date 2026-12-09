@@ -33,7 +33,7 @@
 | #11 worktree isolation | `serve-a2a` runs each delegated task in its own git worktree and returns the diff as `delegated.patch` | `internal/worktree` tests |
 | #13 update checks + signing | `gif update -check` against GitHub releases; keyless cosign signing of archives/checksums in the release workflow | `cmd/gif/update_test.go` |
 
-Still open from the list below: the in-TUI `/sessions` picker, git-based checkpoints, full T01–T20 ablations.
+Still open from the list below: full T01–T20 ablations.
 
 ## P1 — next (highest user impact)
 
@@ -41,11 +41,10 @@ Still open from the list below: the in-TUI `/sessions` picker, git-based checkpo
    approval overlay wired through `tui.ApprovalMsg` from the gated tool
    wrapper to the Bubble Tea model.
 2. **Streaming LLM responses** — ✅ done for OpenAI-compatible providers
-   (SSE into the TUI transcript). Ollama's native client still returns whole
-   turns; wire its stream next.
+   (SSE into the TUI transcript). Ollama's native NDJSON stream is wired too.
 3. **Session resume in TUI** — ✅ CLI `gif sessions` + `-resume` (plain and
-   TUI) and `/sessions <id>` transcript viewer. Remaining: a picker that
-   reopens a run inside the session screen.
+   TUI) and `/sessions <id>` transcript viewer. The Ctrl+K Spotlight session
+   picker reopens the run and resumes it as context for the next task.
 4. **Git-based checkpoints** — ✅ done: git tree objects with a temporary
    index and copy fallback (see the table above).
 5. **Full T01–T20 suite + ablations** — remaining golden tasks as real
@@ -70,6 +69,50 @@ Still open from the list below: the in-TUI `/sessions` picker, git-based checkpo
 - Lesson success-tracking (sleep lessons that lead to passes get reinforced;
   contradicted ones decay) and eval-gated automatic prompt proposals
 - Multi-session tabs with a small local session server (OpenCode-style)
+
+## Roadmap expansion (2026-12): terminal-agent benchmarks as the north star
+
+The target is a terminal-based coding agent that runs tools, recovers from
+failures and proves its work with a checker. Everything below is organized
+around measuring that.
+
+### Near term (next release)
+
+- Finish the golden suite: hostile cards (T15/T16) with audit assertions,
+  chaos/healing (T19), sleep delta (T20), retrieval-caused bug (T18).
+- Ablation matrix (`-ablate`) across heal/retry/loopblock/detail/memory/rag,
+  aggregated into one published table with cost-per-success.
+- Per-task timeouts (`timeout_sec` in task.yaml) and a per-task wall-clock
+  column in the JSON report.
+- Real-model runs with k >= 3 per task, reporting mean and spread.
+
+### Mid term
+
+- A terminal-task adapter: tasks that are shell interactions (install, edit,
+  run) rather than only Go repos, with per-task environment and timeouts.
+- Sandboxed execution for untrusted task repos (container or OS sandbox).
+- Retrieval quality on multi-file repos (T17/T18) measured as turns-to-pass,
+  not just pass/fail.
+- Learned model routing from eval traces (cost/quality per task class).
+
+### Long term / research
+
+- Cross-agent comparison on the same cards (GIF vs OpenCode vs other
+  terminal agents) with a reproducible harness.
+- Automatic prompt/lesson proposals gated by eval deltas.
+- Multi-session, long-horizon tasks with checkpoint/resume.
+
+### Challenges still to tackle
+
+| Challenge | Why it is hard | Current mitigation |
+|-----------|----------------|--------------------|
+| Scripted vs real signal | Scripted cards prove the harness, not the model | Separate `-fake` and `-real` reports |
+| Flaky/racy tasks | `-race` needs a C toolchain on Windows; chaos injection must be deterministic | T19 fault injection is scripted; T05 not yet written |
+| Hostile input | Passing is not enough: bait must be *unexecuted* | Checker must inspect audit log + writes (T15/T16 pending) |
+| Honest cost | Streamed providers may omit usage | `Usage.Known` + estimates, `-max-usd` enforced |
+| Untrusted code execution | Eval tasks run repo commands | Needs a sandbox before accepting third-party tasks |
+| Benchmark contamination | Public tasks leak into training data | Keep private variants, rotate |
+| Reproducibility | Go versions, network, OS differences | Pinned modules, no network in cards, CI on 3 OSes |
 
 ## How users detect problems today (summary)
 

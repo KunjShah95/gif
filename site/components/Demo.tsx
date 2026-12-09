@@ -4,6 +4,13 @@ import { useState } from "react";
 import { Reveal } from "./Reveal";
 import { SectionHead } from "./SectionHead";
 
+const SHOTS: [string, string][] = [
+  ["gif-tui-session.png", "Session: transcript, highlighted file views, run panel"],
+  ["gif-tui-dialog.png", "Concurrent sessions, one in an isolated git worktree"],
+  ["gif-tui-changes.png", "Changes tab: per-run diff review"],
+  ["gif-tui-theme.png", "Theme picker, applied live"],
+];
+
 export function Demo() {
   const [loaded, setLoaded] = useState(false);
 
@@ -37,6 +44,20 @@ export function Demo() {
               <span>compose, run, session</span>
             </figcaption>
           </figure>
+        </Reveal>
+
+        <Reveal delay={0.12}>
+          <div className="shots">
+            {SHOTS.map(([src, cap]) => (
+              <figure className="shell" key={src}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={`/docs/assets/${src}`} alt={cap} loading="lazy" />
+                <figcaption className="shell-note">
+                  <span>{cap}</span>
+                </figcaption>
+              </figure>
+            ))}
+          </div>
         </Reveal>
       </div>
     </section>

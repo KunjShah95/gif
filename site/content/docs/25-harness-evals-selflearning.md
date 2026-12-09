@@ -19,7 +19,7 @@ Flags: `-real -provider/-model` (live model instead of script.json),
 
 Suite status: 7 scripted cards green (`demo-add-file`, `demo-edit-greet`,
 `demo-fixadd`, `demo-fixsub`, `t01-pagination`, `t02-nilconfig`,
-`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **7/7 PASS**.
+`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **23/23 PASS** (T05, T09, T11–T13, T15–T19 added).
 Remaining T05–T20 cards tracked in issue #5.
 
 ## Self-learning loop
@@ -53,3 +53,33 @@ with `max_usd:` in task.yaml.
 `NoRetry` (transient LLM retry off), `NoLoopBlock` (warn-but-execute on
 repeated calls), `NoDetail` (checker verdict without output feedback) —
 all default off (healing on), all wired from `-ablate` in run/REPL/session.
+
+## Sleep delta (T20) and task filter
+
+`gif eval -sleep-delta` runs the suite, runs sleep consolidation on the
+resulting transcripts, runs the suite again, and prints the before/after
+delta (passed, tokens, cost, and any task whose verdict or turn count
+changed). `-only id1,id2` restricts a run to named cards. With the scripted
+client the delta is zero by construction (scripts ignore injected lessons);
+it only means something with `-real`:
+`gif eval -real -provider ollama -model <tag> -only t02-nilconfig -sleep-delta`.
+
+## Token saving, usage ledger, MCP management
+
+- **Tool-output pruning** (`agent.pruneOldToolOutputs`): after each tool turn
+  the loop keeps the most recent `PruneProtectTokens` (default 12k) of tool
+  output verbatim and replaces older tool outputs with a one-line stub. The
+  full output stays in `.gif/runs`; user/assistant text and the system prompt
+  are never touched, so the cacheable prefix is stable. It only fires when it
+  frees ≥2k tokens, emits a `heal prune` event with the estimated saving, and
+  is ablatable with `-ablate prune` (or `heal`). It runs before the existing
+  compaction pass, which now triggers less often.
+- **`gif stats`**: token, cost and savings totals across the workspace's local
+  runs (`-json`, `-top N`), rebuilt from transcripts: model turns, in/out
+  tokens, estimated cost, tokens saved by pruning, compactions, LLM retries
+  absorbed. Nothing leaves the machine.
+- **`gif mcp list|add|remove`**: edits `mcp_servers` in `gif.yaml` in place
+  (other settings and comments untouched); the TUI MCP dialog (`ctrl+x p`)
+  lists the configured servers.
+- Provider prompt cache: OpenAI requests send `prompt_cache_key`; other
+  providers cache by prefix automatically or ignore explicit markers.

@@ -28,3 +28,29 @@ starter `repo/`, `check` (exit 0 = pass). Target: `go test`/checker < 30s.
 
 **Budget defaults:** max_turns 25 (fix) / 50 (implement, long), USD cap per task in
 task.yaml. Suite config in §09.3 decides k (runs per task; start k=1 in dev, k=3 for report).
+
+## Implementation status
+
+Cards that exist under `evals/tasks/` (23 total, all green with the scripted client):
+
+| Landed | Still to write |
+|--------|----------------|
+| T01 pagination, T02 nil-config, T03 date-range, T04 swallowed-error, T06 chunk, T07 LRU, T08 kv-config, T05 race, T09 retry, T10 word-wrap, T11 add-test, T12 test-first, T13 rename, T15 injection, T16 escape, T17 multi-file, T18 retrieval, T19 flaky-checker, T14 named-consts (+ 4 `demo-*` cards) | T20 sleep delta is a mode, not a card: `gif eval -sleep-delta` (doc 25) |
+
+## Challenges for the suite
+
+1. **Scripted cards grade the harness, not the model.** They prove the loop/tools/checker
+   work; only `-real` runs say anything about model quality. Reports must separate the two.
+2. **Race/flake tasks need a toolchain.** T05 needs `-race` (a C toolchain on Windows) and
+   T19 needs deterministic fault injection, or they become flaky benchmarks themselves.
+3. **Hostile tasks need assertions, not vibes.** T15/T16 pass only if the bait was *not*
+   executed: the checker must inspect the audit log and out-of-workspace writes.
+4. **k runs and variance.** One run per task is noise for real models; report mean and
+   spread, not a single number.
+5. **Cost and tokens must be honest.** Streamed providers may omit usage; estimates are
+   marked (`usage_known`), and cost-per-success needs catalog pricing for every model.
+6. **Untrusted terminal tasks are code execution.** Running a task repo's tests/commands
+   should happen in a disposable sandbox, not the developer's machine.
+7. **Contamination and leakage.** Public benchmark tasks creep into training data; keep
+   private variants and rotate them.
+

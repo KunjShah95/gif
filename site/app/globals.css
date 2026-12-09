@@ -2133,3 +2133,6 @@ h3 {
     transition-duration: 0.01ms !important;
   }
 }
+
+.shots { display: grid; gap: 1.25rem; margin-top: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.shots img { display: block; width: 100%; height: auto; }

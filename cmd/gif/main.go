@@ -247,6 +247,18 @@ func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
 	}
 }
 
+// hasChecker reports whether a real verifier exists. Without one the
+// verifier trivially passes, so checking after every tool turn would end the
+// run after the first tool call; only the model's own completion claim may
+// stop such runs.
+func hasChecker(root, checker string) bool {
+	if checker != "" {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(root, "go.mod"))
+	return err == nil
+}
+
 func verifier(root, checker string, st *store.Store, runID string) agent.Verify {
 	if checker == "" {
 		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
@@ -524,6 +536,9 @@ type runConfig struct {
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
+	workerClient     llm.Client // two-model routing: cheaper model for task sessions
+	depth            int        // >0 = inside a task session (cannot delegate)
+	coordAsync       bool       // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
@@ -770,6 +785,17 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		sysApp += ins
 	}
+	if cfg.depth == 0 && os.Getenv("GIF_TASK") != "off" {
+		if csch, cexec, extra, cerr := attachCoord(ctx, cfg, client, cfg.coordAsync, execFn); cerr != nil {
+			fmt.Fprintln(os.Stderr, "[coord]", cerr)
+		} else {
+			schemas = append(schemas, csch...)
+			execFn = cexec
+			if extra != "" {
+				sysApp += "\n\n" + extra
+			}
+		}
+	}
 	pol := cfg.policy
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
@@ -800,7 +826,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		OnDelta:          cfg.onDelta,
 		Tool:             hooked(cfg, home, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
 		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
-		CheckAfterTurns:  true,
+		CheckAfterTurns:  hasChecker(cfg.root, cfg.checker),
 		OnEvent: func(kind string, p map[string]any) {
 			_ = cfg.st.Event(cfg.runID, kind, p)
 			if cfg.eventHook != nil {
@@ -907,6 +933,8 @@ func cmdRun(args []string) error {
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
 	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
+	coordF := fs.Bool("coord", false, "coordinator mode: background task sessions (task_create/list/report/cancel/retry/review), FIFO queue, restart recovery")
+	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
 	_ = fs.Parse(args)
@@ -1094,6 +1122,14 @@ func cmdRun(args []string) error {
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 	}
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
+	cfg.coordAsync = *coordF || os.Getenv("GIF_COORD") == "on"
+	if *workerModel != "" {
+		if wc, werr := buildClient(effProvider, *workerModel, *fake, *script, effBase); werr == nil {
+			cfg.workerClient = wc
+		} else {
+			fmt.Fprintln(os.Stderr, "worker-model:", werr)
+		}
+	}
 	cfg.rules = project.Rules{Allow: project.ParseList(*allowOnly), Deny: project.ParseList(*denyTools)}
 	streamJSON := *outFmt == "stream-json"
 	if streamJSON && !*useTUI {

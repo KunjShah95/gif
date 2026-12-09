@@ -1,0 +1,164 @@
+package coord
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestFIFOConcurrencyCapAndReports(t *testing.T) {
+	var running, peak int32
+	release := make(chan struct{})
+	m, _ := New(context.Background(), "", 2, func(ctx context.Context, tk Task) (string, error) {
+		n := atomic.AddInt32(&running, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		atomic.AddInt32(&running, -1)
+		return "report " + tk.ID, nil
+	})
+	for i := 0; i < 5; i++ {
+		if _, err := m.Create("", fmt.Sprintf("do thing %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(60 * time.Millisecond)
+	if atomic.LoadInt32(&peak) != 2 {
+		t.Fatalf("concurrency cap: peak=%d", atomic.LoadInt32(&peak))
+	}
+	close(release)
+	m.Drain()
+	time.Sleep(20 * time.Millisecond)
+	m.Drain()
+	for _, tk := range m.List() {
+		if tk.Status != Done || tk.Report != "report "+tk.ID {
+			t.Fatalf("%+v", tk)
+		}
+	}
+	if got := m.Pending(); len(got) != 5 {
+		t.Fatalf("pending=%d", len(got))
+	}
+	if got := m.Pending(); len(got) != 0 {
+		t.Fatal("reports must be delivered exactly once")
+	}
+}
+
+func TestQueueLimitCancelAndRetry(t *testing.T) {
+	block := make(chan struct{})
+	m, _ := New(context.Background(), "", 1, func(ctx context.Context, tk Task) (string, error) {
+		select {
+		case <-block:
+			return "ok", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	})
+	m.Create("first", "run")
+	for i := 0; i < MaxQueued; i++ {
+		if _, err := m.Create("q", "queued"); err != nil {
+			t.Fatalf("i=%d %v", i, err)
+		}
+	}
+	if _, err := m.Create("x", "overflow"); err == nil || !strings.Contains(err.Error(), "queue is full") {
+		t.Fatalf("queue must cap at %d: %v", MaxQueued, err)
+	}
+	if _, err := m.Create("x", " "); err == nil {
+		t.Fatal("empty brief must be refused")
+	}
+	if err := m.Cancel("t1"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if tk, _ := m.Get("t1"); tk.Status != Cancelled {
+		t.Fatalf("%+v", tk)
+	}
+	if tk, _ := m.Get("t2"); tk.Status != Running {
+		t.Fatalf("next queued task must start after a cancel: %+v", tk)
+	}
+	if m.Retry("t2") == nil {
+		t.Fatal("running task cannot be retried")
+	}
+	if err := m.Retry("t1"); err != nil {
+		t.Fatal(err)
+	}
+	close(block)
+	m.Drain()
+}
+
+func TestRestartRecoveryAndWatermark(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coord.json")
+	block := make(chan struct{})
+	m, _ := New(context.Background(), path, 1, func(ctx context.Context, tk Task) (string, error) {
+		if tk.ID == "t1" {
+			return "finished before crash", nil
+		}
+		<-block
+		return "", nil
+	})
+	m.Create("a", "one")
+	m.Create("b", "two")
+	time.Sleep(60 * time.Millisecond)
+	if got := m.Pending(); len(got) != 1 || got[0].ID != "t1" {
+		t.Fatalf("%+v", got)
+	}
+	// "crash": new manager over the same file
+	m2, err := New(context.Background(), path, 1, func(ctx context.Context, tk Task) (string, error) { return "redo", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, _ := m2.Get("t2")
+	if t2.Status != Interrupted {
+		t.Fatalf("running task must be marked interrupted, got %s", t2.Status)
+	}
+	got := m2.Pending()
+	if len(got) != 1 || got[0].ID != "t2" {
+		t.Fatalf("t1 was already delivered and must not be redelivered: %+v", got)
+	}
+	if err := m2.Retry("t2"); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := m2.Wait(context.Background(), "t2")
+	if w.Status != Done || w.Report != "redo" {
+		t.Fatalf("%+v", w)
+	}
+	if tk, _ := m2.Create("c", "three"); tk.ID != "t3" {
+		t.Fatalf("ids must continue after restart: %s", tk.ID)
+	}
+	close(block)
+	m.Drain()
+	m2.Drain()
+}
+
+func TestReportBoundsAndLedger(t *testing.T) {
+	long := strings.Repeat("x", 10000) + "CONCLUSION"
+	r := FormatReport(Task{ID: "t1", Title: "T", Status: Done, Report: long})
+	if len(r) > 3200 || !strings.Contains(r, "CONCLUSION") || !strings.Contains(r, "omitted") {
+		t.Fatalf("head+tail bound: %d", len(r))
+	}
+	if !strings.Contains(FormatReport(Task{ID: "t2", Status: Failed, Error: "boom"}), "error: boom") {
+		t.Fatal("error shown")
+	}
+	m, _ := New(context.Background(), "", 1, func(ctx context.Context, tk Task) (string, error) { return "", fmt.Errorf("bad") })
+	for i := 0; i < 40; i++ {
+		m.mu.Lock()
+		m.tasks = append(m.tasks, &Task{ID: fmt.Sprintf("t%d", i), Title: strings.Repeat("w", 60), Status: Done, Created: time.Now()})
+		m.mu.Unlock()
+	}
+	if l := m.Ledger(); len(l) > 2200 || !strings.Contains(l, "omitted") {
+		t.Fatalf("ledger must stay small: %d", len(l))
+	}
+	if !strings.Contains(MergeReports([]Task{{ID: "a"}, {ID: "b"}}), `id="b"`) {
+		t.Fatal("merge")
+	}
+}

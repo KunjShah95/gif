@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -36,6 +38,10 @@ type Card struct {
 type TaskRequest struct {
 	TaskID string `json:"task_id"`
 	Task   string `json:"task"`
+	// PushNotificationURL, when set, receives exactly one POST with the
+	// terminal result. https only (or http to a loopback host); targets that
+	// resolve to private/link-local addresses are rejected (SSRF).
+	PushNotificationURL string `json:"pushNotificationUrl,omitempty"`
 }
 
 type Result struct {
@@ -70,7 +76,13 @@ func FetchCard(ctx context.Context, baseURL string) (Card, error) {
 
 // Delegate sends a task to the agent at baseURL and returns its result.
 func Delegate(ctx context.Context, baseURL, taskID, task string) (Result, error) {
-	payload, _ := json.Marshal(TaskRequest{TaskID: taskID, Task: task})
+	return DelegateWithWebhook(ctx, baseURL, taskID, task, "")
+}
+
+// DelegateWithWebhook is Delegate plus a push-notification URL the server
+// POSTs the terminal event to.
+func DelegateWithWebhook(ctx context.Context, baseURL, taskID, task, webhook string) (Result, error) {
+	payload, _ := json.Marshal(TaskRequest{TaskID: taskID, Task: task, PushNotificationURL: webhook})
 	url := strings.TrimRight(baseURL, "/") + "/tasks"
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(payload))
 	if err != nil {
@@ -130,6 +142,12 @@ func NewAuthHandler(card Card, fn HandlerFunc, token string) http.Handler {
 
 // NewHandler serves the Agent Card and /tasks delegation endpoint.
 func NewHandler(card Card, fn HandlerFunc) http.Handler {
+	caps := map[string]bool{}
+	for k, v := range card.Capabilities {
+		caps[k] = v
+	}
+	caps["pushNotifications"] = true
+	card.Capabilities = caps
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/agent-card.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -148,13 +166,22 @@ func NewHandler(card Card, fn HandlerFunc) http.Handler {
 			http.Error(w, "bad task request", http.StatusBadRequest)
 			return
 		}
+		if treq.PushNotificationURL != "" {
+			if err := ValidateWebhook(treq.PushNotificationURL); err != nil {
+				http.Error(w, "pushNotificationUrl rejected: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		res, err := fn(r.Context(), treq.TaskID, treq.Task)
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
+			res = Result{TaskID: treq.TaskID, Status: "failed", Summary: err.Error()}
+			pushTerminal(treq.PushNotificationURL, res)
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
 			return
 		}
+		pushTerminal(treq.PushNotificationURL, res)
 		_ = json.NewEncoder(w).Encode(res)
 	})
 	// /tasks/stream is the same delegation over Server-Sent Events: an
@@ -173,6 +200,12 @@ func NewHandler(card Card, fn HandlerFunc) http.Handler {
 		if err := json.NewDecoder(r.Body).Decode(&treq); err != nil || strings.TrimSpace(treq.Task) == "" {
 			http.Error(w, "bad task request", http.StatusBadRequest)
 			return
+		}
+		if treq.PushNotificationURL != "" {
+			if err := ValidateWebhook(treq.PushNotificationURL); err != nil {
+				http.Error(w, "pushNotificationUrl rejected: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -196,6 +229,7 @@ func NewHandler(card Card, fn HandlerFunc) http.Handler {
 		for {
 			select {
 			case res := <-done:
+				pushTerminal(treq.PushNotificationURL, res)
 				writeEvent("result", res)
 				return
 			case <-ticker.C:
@@ -300,4 +334,65 @@ func trunc(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+// ValidateWebhook accepts https URLs whose host does not resolve to a
+// private, link-local, unspecified or multicast address, and http URLs only
+// when the host is loopback. Anything else is refused (SSRF guard).
+func ValidateWebhook(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("not a valid URL")
+	}
+	host := u.Hostname()
+	ips, lerr := net.LookupIP(host)
+	if lerr != nil || len(ips) == 0 {
+		return fmt.Errorf("cannot resolve %s", host)
+	}
+	loopback := true
+	for _, ip := range ips {
+		if !ip.IsLoopback() {
+			loopback = false
+		}
+	}
+	switch u.Scheme {
+	case "http":
+		if !loopback {
+			return fmt.Errorf("http is only allowed for loopback targets; use https")
+		}
+		return nil
+	case "https":
+		for _, ip := range ips {
+			if ip.IsLoopback() {
+				continue // loopback is the local developer path
+			}
+			if ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+				return fmt.Errorf("%s resolves to a non-public address", host)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("scheme %q not allowed (https, or http to loopback)", u.Scheme)
+}
+
+// pushTerminal POSTs the single terminal event. Redirects are not followed
+// (a validated host must not bounce the request somewhere internal).
+func pushTerminal(webhook string, res Result) {
+	if webhook == "" {
+		return
+	}
+	event := "task.completed"
+	if res.Status != "completed" {
+		event = "task." + res.Status
+	}
+	body, _ := json.Marshal(map[string]any{"event": event, "terminal": true, "result": res})
+	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequest("POST", webhook, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := client.Do(req); err == nil {
+		resp.Body.Close()
+	}
 }

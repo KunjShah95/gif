@@ -2020,6 +2020,7 @@ func cmdDelegate(args []string) error {
 	fs := flag.NewFlagSet("delegate", flag.ExitOnError)
 	url := fs.String("url", "", "agent base URL (from its Agent Card)")
 	task := fs.String("task", "", "task to delegate")
+	webhook := fs.String("webhook", "", "A2A pushNotificationUrl: the agent POSTs one terminal event here (https or loopback only)")
 	taskID := fs.String("task-id", "", "task id (default: timestamp)")
 	stream := fs.Bool("stream", false, "consume the SSE progress stream (/tasks/stream) instead of one blocking call")
 	_ = fs.Parse(args)
@@ -2043,7 +2044,7 @@ func cmdDelegate(args []string) error {
 			return nil
 		})
 	} else {
-		res, err = a2a.Delegate(ctx, *url, id, *task)
+		res, err = a2a.DelegateWithWebhook(ctx, *url, id, *task, *webhook)
 	}
 	if err != nil {
 		return err

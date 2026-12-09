@@ -126,6 +126,11 @@ Reply with ONLY a JSON object:
 			acc++
 		}
 	}
+	if rep, cerr := learn.Curate(origin, false); cerr == nil {
+		for _, l := range rep.Retired {
+			fmt.Println("curator retired", l)
+		}
+	}
 	fmt.Printf("improve: %d/%d rounds accepted · journal: %s\n", acc, len(session), filepath.Join(origin, ".gif", "improve", "journal.jsonl"))
 	return err
 }
@@ -196,8 +201,8 @@ func cmdSkills(args []string) error {
 		}
 		return nil
 	}
-	if len(args) < 2 {
-		return fmt.Errorf("usage: gif skills [list | view NAME | rm NAME | rollback NAME]")
+	if len(args) < 2 && args[0] != "curate" {
+		return fmt.Errorf("usage: gif skills [list | view NAME | rm NAME | rollback NAME | curate [-dry]]")
 	}
 	switch args[0] {
 	case "view":
@@ -206,6 +211,15 @@ func cmdSkills(args []string) error {
 			return err
 		}
 		fmt.Printf("# %s (v%d)\n%s\n\n%s\n", s.Name, s.Version, s.Description, s.Body)
+	case "curate":
+		rep, err := learn.Curate(root, len(args) > 1 && args[1] == "-dry")
+		for _, l := range rep.Retired {
+			fmt.Println("retired", l)
+		}
+		if len(rep.Retired) == 0 {
+			fmt.Println("skills are lean: nothing to retire")
+		}
+		return err
 	case "rm", "delete":
 		return learn.DeleteSkill(root, args[1])
 	case "rollback":

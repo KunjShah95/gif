@@ -301,3 +301,33 @@ func TestScoreBetter(t *testing.T) {
 		t.Fatal("fewer passes loses")
 	}
 }
+
+func TestCurateRetiresFailingAndDuplicates(t *testing.T) {
+	w := ws(t)
+	_ = CreateSkill(w, Skill{Name: "fix-go-tests", Description: "fix failing go tests quickly", Body: "a"})
+	_ = CreateSkill(w, Skill{Name: "fix-go-test", Description: "fix failing go tests quickly", Body: "b"})
+	_ = CreateSkill(w, Skill{Name: "flaky-one", Description: "something unrelated entirely", Body: "c"})
+	_ = CreateSkill(w, Skill{Name: "keeper", Description: "write release notes for changelog", Body: "d"})
+	_ = RecordUse(w, "fix-go-tests", true) // makes it the stronger duplicate
+	for i := 0; i < 3; i++ {
+		_ = RecordUse(w, "flaky-one", false)
+	}
+	dry, err := Curate(w, true)
+	if err != nil || len(dry.Retired) != 2 || len(ListSkills(w)) != 4 {
+		t.Fatalf("dry run must report but not move: %v %v", dry, err)
+	}
+	rep, err := Curate(w, false)
+	if err != nil || len(rep.Retired) != 2 {
+		t.Fatalf("%v %v", rep, err)
+	}
+	left := map[string]bool{}
+	for _, s := range ListSkills(w) {
+		left[s.Name] = true
+	}
+	if !left["fix-go-tests"] || !left["keeper"] || left["fix-go-test"] || left["flaky-one"] {
+		t.Fatalf("wrong survivors: %v", left)
+	}
+	if _, err := os.Stat(filepath.Join(w, ".gif", "skills-archive", "flaky-one", "SKILL.md")); err != nil {
+		t.Fatal("retired skills must be archived, not deleted")
+	}
+}

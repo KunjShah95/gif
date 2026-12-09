@@ -11,6 +11,7 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
   post-run reflection, skill outcome tracking, and `gif improve` — a gated
   recursive loop that keeps edits only when the eval score improves and
   rewrites its own instructions when proposals keep failing.
+- Skill curator, `/skills` and `/memory` views, `learned:` transcript lines, no-vision warning.
 - Image paste (docs/31): `ctrl+v` / `/paste` read bitmaps from the clipboard,
   plus `file://` and data-URI drops, `/images`, `/unimage`; images are
   type-sniffed, downscaled and size-capped before sending.

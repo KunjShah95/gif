@@ -64,6 +64,19 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 		if h := errorHint(errStr); h != "" {
 			ev.Text += "\n" + fg(theme.Warn).Render(h)
 		}
+	case "learn":
+		if e, ok := p["error"].(string); ok && e != "" {
+			ev.Text = fg(theme.Faint).Render("🧠 reflection skipped: " + truncate(e, 120))
+			break
+		}
+		var lines []string
+		for _, a := range anyStrings(p["applied"]) {
+			lines = append(lines, fg(theme.Success).Render("🧠 learned: ")+fg(theme.Text).Render(a))
+		}
+		for _, r := range anyStrings(p["refused"]) {
+			lines = append(lines, fg(theme.Warn).Render("🧠 refused: ")+fg(theme.Muted).Render(truncate(r, 120)))
+		}
+		ev.Text = strings.Join(lines, "\n")
 	case "heal":
 		action, _ := p["action"].(string)
 		tool, _ := p["tool"].(string)
@@ -290,4 +303,18 @@ func truncate(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+func anyStrings(v any) []string {
+	switch t := v.(type) {
+	case []string:
+		return t
+	case []any:
+		var out []string
+		for _, x := range t {
+			out = append(out, fmt.Sprint(x))
+		}
+		return out
+	}
+	return nil
 }

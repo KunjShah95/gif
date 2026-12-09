@@ -63,6 +63,8 @@ var All = []Command{
 	{"models", "list models available from the current provider", "/models"},
 	{"attach", "attach an image file (vision)", "/attach <path.png>"},
 	{"image", "alias of attach", "/image <path>"},
+	{"skills", "show skills the agent learned", "/skills"},
+	{"memory", "show persistent memory", "/memory"},
 	{"paste", "attach the image on the clipboard (or ctrl+v)", "/paste"},
 	{"images", "list attached images", "/images"},
 	{"unimage", "remove an attached image", "/unimage <n|all>"},

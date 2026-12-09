@@ -120,7 +120,7 @@ func usage() {
 
 Usage:
   gif improve -real [-rounds N] [-evolve]   gated recursive self-improvement (see: gif improve -h)
-  gif skills [list|view|rm|rollback NAME]   skills the agent learned
+  gif skills [list|view|rm|rollback NAME|curate]   skills the agent learned
   gif run -task "..." [-workspace DIR] [-fake | -script script.json]
                      [-provider NAME -model NAME] [-tui] [-image pic.png ...]
                      [-speak] [-voice] [-checker "go test ./..."] [-mcp] [-approve] [-max-turns N]
@@ -401,6 +401,17 @@ func loadImages(paths []string) ([]llm.Image, error) {
 		out = append(out, llm.Image{MediaType: mt, DataB64: base64.StdEncoding.EncodeToString(norm)})
 	}
 	return out, nil
+}
+
+// warnNoVision tells the user when images are attached but the selected
+// model is known not to accept them (they would be silently ignored).
+func warnNoVision(provider, model string, n int) {
+	if n == 0 || model == "" {
+		return
+	}
+	if info, ok := llm.CatalogLookup(providerName(provider), modelName(model)); ok && !info.Vision {
+		fmt.Fprintf(os.Stderr, "warning: %d image(s) attached but %s has no vision support — pick a vision model (gif models)\n", n, model)
+	}
 }
 
 // speakText synthesises speech for text and plays it (best effort).
@@ -881,6 +892,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	warnNoVision(effProvider, effModel, len(images))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 	systemAppend := heal.ContextText(root, *task)
@@ -1633,6 +1645,11 @@ func cmdSleep(args []string) error {
 	}
 	for _, ln := range rep.Lines {
 		fmt.Println(ln)
+	}
+	if crep, cerr := learn.Curate(root, false); cerr == nil {
+		for _, l := range crep.Retired {
+			fmt.Println("skill curator retired", l)
+		}
 	}
 	// Refresh the code index as part of the sleep cycle (doc 06 §3 step 4).
 	if idx, err := rag.Build(root); err == nil {

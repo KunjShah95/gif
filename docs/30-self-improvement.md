@@ -58,3 +58,15 @@ get better at improving.
 - Skill names are `[a-z0-9-]` only (no path traversal); size caps everywhere.
 - Learning tools can only touch `.gif` (and `user.md`), never source files.
 - Gating means a bad idea costs one eval pass, not a regression.
+
+## Visibility and upkeep
+
+- The TUI transcript shows `🧠 learned: …` (or `refused: …`) after a run;
+  `/skills` and `/memory` open read-only views of skills (with ✓/✗ record and
+  the playbook) and memory.
+- **Curator:** `gif skills curate [-dry]` (also run by `gif sleep` and
+  `gif improve`) retires skills that keep failing (≥3 uses, more failures than
+  successes) and the weaker of near-duplicate pairs. Retired skills move to
+  `.gif/skills-archive/`, never deleted.
+- Attaching images to a model that the catalogue lists as non-vision prints a
+  warning instead of silently dropping them.

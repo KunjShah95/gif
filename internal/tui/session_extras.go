@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/learn"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,4 +423,51 @@ func (m Model) homeView(w, h int) string {
 	hint := fg(theme.Faint).Render("try: ") + fg(theme.Muted).Render(homePlaceholders[m.placeholderIdx%len(homePlaceholders)])
 	block := lipgloss.JoinVertical(lipgloss.Center, logo, "", sub, "", hint, tip)
 	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, block)
+}
+
+// openLearningDialog shows what the agent has learned: skills with their
+// track record, then persistent memory (/skills, /memory).
+func (m *Model) openLearningDialog(title string, memory bool) {
+	ws := ""
+	if m.cmdState != nil {
+		ws = m.cmdState.Workspace
+	}
+	var lines []string
+	if ws == "" {
+		lines = []string{fg(theme.Muted).Render("no workspace configured")}
+		m.dlg = &textDialog{title: title, lines: lines}
+		return
+	}
+	if !memory {
+		sk := learn.ListSkills(ws)
+		if len(sk) == 0 {
+			lines = append(lines, fg(theme.Muted).Render("no skills yet — the agent saves them after non-trivial tasks"))
+		}
+		for _, s := range sk {
+			head := fmt.Sprintf("%s  v%d  ✓%d ✗%d", s.Name, s.Version, s.Successes, s.Failures)
+			if s.NeedsWork() {
+				head += "  ⚠ needs work"
+			}
+			lines = append(lines, fg(theme.Accent).Render(head), fg(theme.Muted).Render("  "+truncate(s.Description, 90)))
+		}
+		if p := learn.ReadPlaybook(ws); p != "" {
+			lines = append(lines, "", fg(theme.Accent).Render("playbook"))
+			for _, ln := range strings.Split(p, "\n") {
+				lines = append(lines, fg(theme.Text).Render("  "+truncate(ln, 100)))
+			}
+		}
+	} else {
+		for _, sc := range []string{"user", "project"} {
+			lines = append(lines, fg(theme.Accent).Render(sc+" memory"))
+			e := learn.ReadMemory(ws, sc)
+			if len(e) == 0 {
+				lines = append(lines, fg(theme.Muted).Render("  (empty)"))
+			}
+			for _, x := range e {
+				lines = append(lines, fg(theme.Text).Render("  • "+truncate(x, 100)))
+			}
+			lines = append(lines, "")
+		}
+	}
+	m.dlg = &textDialog{title: title, lines: lines}
 }

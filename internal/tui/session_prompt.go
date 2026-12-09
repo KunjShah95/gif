@@ -476,6 +476,12 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		return m.renameLiveSession(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/rename")))
 	}
 	switch strings.TrimSpace(line) {
+	case "/skills":
+		m.openLearningDialog("Skills the agent learned", false)
+		return nil
+	case "/memory":
+		m.openLearningDialog("Persistent memory", true)
+		return nil
 	case "/fork":
 		return m.forkLiveSession()
 	case "/stash":

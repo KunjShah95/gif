@@ -1027,6 +1027,12 @@ func cmdRun(args []string) error {
 		model.EnableSessions(submit, resumeSess)
 		model.EnableWorktrees(wts.create, wts.closeSession)
 		model.EnableControl(ctl.undo, ctl.redoLast, ctl.interrupt)
+		model.EnableFork(func(from, to string) error {
+			mu.Lock()
+			histories[to] = append([]llm.Message{}, histories[from]...)
+			mu.Unlock()
+			return nil
+		})
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {
 			fmt.Fprintln(os.Stderr, "tui:", perr)

@@ -17,7 +17,10 @@ type Prefs struct {
 	Model    string   `json:"model,omitempty"`
 	History  []string `json:"history,omitempty"`
 	Theme    string   `json:"theme,omitempty"`
+	Stash    []string `json:"stash,omitempty"` // parked prompt drafts, newest last
 }
+
+const maxStash = 20
 
 const maxHistory = 50
 

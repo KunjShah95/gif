@@ -111,6 +111,15 @@ func (s *ScrollBox) UpdateLast(text string) {
 	s.rebuild()
 }
 
+// Clone returns an independent copy: appending to one never touches the other
+// (a plain struct copy would share the backing arrays).
+func (s ScrollBox) Clone() ScrollBox {
+	c := s
+	c.items = append([]sbItem(nil), s.items...)
+	c.rows = append([]string(nil), s.rows...)
+	return c
+}
+
 func (s *ScrollBox) Clear() {
 	s.items, s.rows, s.offset = nil, nil, 0
 	s.pinned = s.Sticky

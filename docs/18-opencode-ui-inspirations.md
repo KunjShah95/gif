@@ -156,3 +156,15 @@ no code was copied, the Go implementation is independent.
 - `esc` twice while a task is running interrupts that session's run (the
   first press arms it, the second within 2 s cancels it); the run ends with a
   partial handoff.
+
+### Fork, rename, stash, prompt-cache hint
+
+- `ctrl+x y` / `/fork` copies the foreground session (transcript, changes,
+  plan, conversation history) into a new idle live session; the two evolve
+  independently (`ScrollBox.Clone` deep-copies, so appends never alias).
+- `ctrl+x ,` / `/rename NAME` labels a session tab.
+- `ctrl+x z` / `/stash` parks the prompt draft (saved in `tui.json`, newest
+  20 kept); on an empty prompt it opens the stash to restore one.
+- OpenAI requests carry `prompt_cache_key` (hash of the system prompt) so the
+  stable prefix routes to the same cache; other providers never receive it.
+- Full key reference: `docs/28-keybindings.md`.

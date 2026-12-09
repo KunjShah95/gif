@@ -218,7 +218,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · k clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -475,7 +475,14 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/mcp" {
 		return m.mcpSlash(f[1:])
 	}
+	if f := strings.Fields(line); len(f) > 0 && f[0] == "/rename" {
+		return m.renameLiveSession(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/rename")))
+	}
 	switch strings.TrimSpace(line) {
+	case "/fork":
+		return m.forkLiveSession()
+	case "/stash":
+		return m.stashCmd()
 	case "/undo":
 		return m.undoCmd()
 	case "/redo":
@@ -800,6 +807,15 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.closeLiveSession()
+	case "y":
+		return m, m.forkLiveSession()
+	case ",":
+		m.prompt.SetValue("/rename ")
+		m.syncPromptHeight()
+		m.focus = focusPrompt
+		return m, m.prompt.Focus()
+	case "z":
+		return m, m.stashCmd()
 	case "u":
 		return m, m.undoCmd()
 	case "r":

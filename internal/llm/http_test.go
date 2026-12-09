@@ -133,3 +133,36 @@ func TestCompleteStreamHTTPError(t *testing.T) {
 		t.Fatalf("expected a 401 error, got %v", err)
 	}
 }
+
+func TestPromptCacheKeyOnlyForOpenAI(t *testing.T) {
+	req := Request{System: "stable system prompt", Messages: []Message{{Role: "user", Content: "hi"}}}
+	has := func(provider string) (string, bool) {
+		c := &HTTPClient{Provider: provider, Model: "m"}
+		raw, err := c.payload(req, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		k, ok := body["prompt_cache_key"].(string)
+		return k, ok
+	}
+	k1, ok := has("openai")
+	if !ok || !strings.HasPrefix(k1, "gif-") {
+		t.Fatalf("openai requests should carry a cache key, got %q %v", k1, ok)
+	}
+	if k2, _ := has("openai"); k1 != k2 {
+		t.Fatal("the same system prompt must give the same key")
+	}
+	for _, p := range []string{"ollama", "groq", "anthropic", ""} {
+		if _, ok := has(p); ok {
+			t.Fatalf("provider %q must not receive prompt_cache_key", p)
+		}
+	}
+	req.System = "different"
+	if k3, _ := has("openai"); k3 == k1 {
+		t.Fatal("a different system prompt must change the key")
+	}
+}

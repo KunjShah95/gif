@@ -171,6 +171,7 @@ type Model struct {
 	resumeSess     func(sess, id string) error
 	wtCreate       func(sess string) (string, error)
 	wtClose        func(sess string) (string, error)
+	forkFn         func(from, to string) error
 	undoFn, redoFn func(sess string) (string, error)
 	interruptFn    func(sess string) bool
 	escAt          time.Time

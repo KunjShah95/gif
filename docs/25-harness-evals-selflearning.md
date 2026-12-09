@@ -81,6 +81,5 @@ it only means something with `-real`:
 - **`gif mcp list|add|remove`**: edits `mcp_servers` in `gif.yaml` in place
   (other settings and comments untouched); the TUI MCP dialog (`ctrl+x p`)
   lists the configured servers.
-- Not done: provider-side prompt-cache markers (no Anthropic-native client in
-  this repo yet), concurrent live sessions, and editor/worktree/workspace
-  dialogs.
+- Provider prompt cache: OpenAI requests send `prompt_cache_key`; other
+  providers cache by prefix automatically or ignore explicit markers.

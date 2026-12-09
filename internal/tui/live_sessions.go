@@ -62,6 +62,7 @@ type sessState struct {
 
 type liveSess struct {
 	id     string
+	name   string    // user-chosen label (/rename); empty = show the id
 	root   string    // isolated git worktree dir; "" = the shared workspace
 	state  sessState // valid only while the session is in the background
 	unread bool      // finished in the background since you last looked
@@ -268,6 +269,9 @@ func (m Model) liveTabsView() []string {
 			icon = "✓"
 		}
 		label := s.id
+		if s.name != "" {
+			label = s.name
+		}
 		if s.root != "" {
 			label = "⎇ " + label
 		}
@@ -428,4 +432,62 @@ func (m *Model) interruptRun() tea.Cmd {
 		return m.showToast("interrupting…", false)
 	}
 	return m.showToast("nothing to interrupt", true)
+}
+
+// renameLiveSession sets the foreground session's tab label.
+func (m *Model) renameLiveSession(name string) tea.Cmd {
+	m.ensureLive()
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > 24 {
+		name = string([]rune(name)[:24])
+	}
+	m.live[m.cur].name = name
+	if name == "" {
+		return m.showToast("session name cleared", false)
+	}
+	return m.showToast("session renamed: "+name, false)
+}
+
+// EnableFork wires the harness side of /fork: copy session from's
+// conversation history to session to.
+func (m *Model) EnableFork(fn func(from, to string) error) { m.forkFn = fn }
+
+// forkLiveSession opens a new live session that starts as a copy of the
+// foreground one: same transcript, changes, plan and conversation history,
+// but idle and with its own future. Use it to try a different approach
+// without losing the current thread.
+func (m *Model) forkLiveSession() tea.Cmd {
+	m.ensureLive()
+	if m.running {
+		return m.showToast("wait for the running task to finish before forking", true)
+	}
+	if len(m.live) >= 8 {
+		return m.showToast("at most 8 live sessions", true)
+	}
+	from := m.curSessID()
+	n := len(m.live) + 1
+	for m.liveIndex(fmt.Sprintf("s%d", n)) >= 0 {
+		n++
+	}
+	id := fmt.Sprintf("s%d", n)
+	if m.forkFn != nil {
+		if err := m.forkFn(from, id); err != nil {
+			return m.showToast("fork: "+truncate(err.Error(), 90), true)
+		}
+	}
+	st := m.captureState()
+	st.transcript, st.changes = st.transcript.Clone(), st.changes.Clone()
+	st.running, st.cancel, st.pendingQ, st.stream = false, nil, nil, ""
+	st.planSteps = append([]string(nil), st.planSteps...)
+	st.changedFiles = append([]string(nil), st.changedFiles...)
+	name := m.live[m.cur].name
+	if name == "" {
+		name = from
+	}
+	s := &liveSess{id: id, name: name + " ⑂", state: st}
+	m.live = append(m.live, s)
+	m.switchLive(len(m.live) - 1)
+	m.transcript.Append(fg(theme.Accent).Render("⑂ forked from " + from + ": continue here without touching the original"))
+	m.focus = focusPrompt
+	return tea.Batch(m.prompt.Focus(), m.showToast("forked "+from+" → "+id, false))
 }

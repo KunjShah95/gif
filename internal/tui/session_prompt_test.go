@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"github.com/KunjShah95/gif/internal/store"
 	"os"
 	"path/filepath"
@@ -1090,5 +1091,95 @@ func TestDoubleEscInterruptsRunningTask(t *testing.T) {
 	m = out.(Model)
 	if len(interrupted) != 1 || interrupted[0] != "s1" {
 		t.Fatalf("second esc should interrupt s1, got %v", interrupted)
+	}
+}
+
+func TestScrollBoxCloneIsIndependent(t *testing.T) {
+	a := NewScrollBox(true)
+	for i := 0; i < 3; i++ {
+		a.Append("shared")
+	}
+	b := a.Clone()
+	a.Append("only a")
+	b.Append("only b")
+	if strings.Contains(b.PlainText(), "only a") || strings.Contains(a.PlainText(), "only b") {
+		t.Fatalf("clones must not share storage:\na=%q\nb=%q", a.PlainText(), b.PlainText())
+	}
+	if !strings.Contains(a.PlainText(), "shared") || !strings.Contains(b.PlainText(), "shared") {
+		t.Fatal("clone must keep the original content")
+	}
+}
+
+func TestRenameAndForkSession(t *testing.T) {
+	var forked [][2]string
+	var submits []string
+	m := newMultiModel(t, &submits)
+	m.EnableFork(func(from, to string) error { forked = append(forked, [2]string{from, to}); return nil })
+
+	m.transcript.Append("› original work")
+	m.renameLiveSession("  refactor auth  ")
+	if m.live[0].name != "refactor auth" || !strings.Contains(ansi.Strip(m.View()), "refactor auth") {
+		t.Fatalf("rename should label the tab: %q", m.live[0].name)
+	}
+	m.sessionSlash("/rename payments")
+	if m.live[0].name != "payments" {
+		t.Fatalf("/rename should rename, got %q", m.live[0].name)
+	}
+
+	m = chord(t, m, 'y')
+	if len(m.live) != 2 || m.curSessID() != "s2" || len(forked) != 1 || forked[0] != [2]string{"s1", "s2"} {
+		t.Fatalf("leader+y should fork s1 into s2: live=%d cur=%s forked=%v", len(m.live), m.curSessID(), forked)
+	}
+	if !strings.Contains(m.transcript.PlainText(), "original work") || !strings.Contains(m.transcript.PlainText(), "forked from s1") {
+		t.Fatalf("fork should start with the original transcript: %q", m.transcript.PlainText())
+	}
+	if !strings.Contains(m.live[1].name, "⑂") || m.running {
+		t.Fatalf("fork should be named and idle: %q running=%v", m.live[1].name, m.running)
+	}
+	// Work in the fork must not leak back into the original.
+	m.transcript.Append("› fork-only work")
+	m.cycleSessionTab(-1)
+	if m.curSessID() != "s1" || strings.Contains(m.transcript.PlainText(), "fork-only") {
+		t.Fatalf("the original must be unaffected by work in the fork: %q", m.transcript.PlainText())
+	}
+
+	// A running session cannot be forked.
+	m.running = true
+	if m.forkLiveSession(); len(m.live) != 2 {
+		t.Fatal("forking a running session must be refused")
+	}
+}
+
+func TestPromptStashRoundTrip(t *testing.T) {
+	prev := prefsPath
+	prefsFile := filepath.Join(t.TempDir(), "tui.json")
+	prefsPath = func() string { return prefsFile }
+	defer func() { prefsPath = prev }()
+
+	m := newSessionModel(t)
+	if cmd := m.stashCmd(); cmd == nil || !strings.Contains(m.toast, "nothing stashed") {
+		t.Fatalf("empty stash should explain, got %q", m.toast)
+	}
+	m.prompt.SetValue("half-written idea")
+	m = chord(t, m, 'z')
+	if m.prompt.Value() != "" || len(LoadPrefs().Stash) != 1 {
+		t.Fatalf("leader+z should park the draft: prompt=%q stash=%v", m.prompt.Value(), LoadPrefs().Stash)
+	}
+	m = chord(t, m, 'z') // empty prompt -> open the stash
+	if !m.pickMode || m.pickKind != "stash" {
+		t.Fatal("leader+z on an empty prompt should open the stash picker")
+	}
+	out, _ := m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if m.prompt.Value() != "half-written idea" || len(LoadPrefs().Stash) != 0 {
+		t.Fatalf("picking should restore and remove the draft: %q %v", m.prompt.Value(), LoadPrefs().Stash)
+	}
+	// The stash is capped.
+	for i := 0; i < maxStash+5; i++ {
+		m.prompt.SetValue(fmt.Sprintf("draft %d", i))
+		m.stashCmd()
+	}
+	if n := len(LoadPrefs().Stash); n != maxStash {
+		t.Fatalf("stash should cap at %d, got %d", maxStash, n)
 	}
 }

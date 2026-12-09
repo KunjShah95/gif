@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -83,6 +85,9 @@ func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 	}
 	if len(tools) > 0 {
 		body["tools"] = tools
+	}
+	if key := cacheKey(c.Provider, req.System); key != "" {
+		body["prompt_cache_key"] = key
 	}
 	if stream {
 		body["stream"] = true
@@ -316,4 +321,17 @@ func capStr(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+// cacheKey is the prompt-cache routing hint for providers that document one.
+// Requests that share a system prompt get the same key, so the provider can
+// serve the stable prefix (system + tool schemas + early history) from cache.
+// Only providers known to accept the field get it: strict OpenAI-compatible
+// servers reject unknown parameters.
+func cacheKey(provider, system string) string {
+	if provider != "openai" || system == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(system))
+	return "gif-" + hex.EncodeToString(sum[:8])
 }

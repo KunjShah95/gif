@@ -158,6 +158,20 @@ func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
 	case "session":
 		m.reopenSession(value)
 		return nil, true
+	case "stash":
+		var idx int
+		fmt.Sscan(value, &idx)
+		prefs := LoadPrefs()
+		if idx < 0 || idx >= len(prefs.Stash) {
+			return nil, true
+		}
+		draft := prefs.Stash[idx]
+		prefs.Stash = append(prefs.Stash[:idx], prefs.Stash[idx+1:]...)
+		savePrefs(prefs)
+		m.prompt.SetValue(draft)
+		m.syncPromptHeight()
+		m.focus = focusPrompt
+		return m.prompt.Focus(), true
 	case "timeline":
 		var row int
 		fmt.Sscan(value, &row)
@@ -167,6 +181,34 @@ func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+// --- Prompt stash ---
+
+// stashCmd parks the current prompt draft; with an empty prompt it opens the
+// stash so a parked draft can be brought back (OpenCode dialog-stash).
+func (m *Model) stashCmd() tea.Cmd {
+	draft := strings.TrimSpace(m.prompt.Value())
+	prefs := LoadPrefs()
+	if draft != "" {
+		prefs.Stash = append(prefs.Stash, draft)
+		if len(prefs.Stash) > maxStash {
+			prefs.Stash = prefs.Stash[len(prefs.Stash)-maxStash:]
+		}
+		savePrefs(prefs)
+		m.prompt.SetValue("")
+		m.syncPromptHeight()
+		return m.showToast(fmt.Sprintf("stashed (%d parked) — ctrl+x z on an empty prompt restores", len(prefs.Stash)), false)
+	}
+	if len(prefs.Stash) == 0 {
+		return m.showToast("nothing stashed: type a draft, then ctrl+x z", true)
+	}
+	var opts []Option
+	for i := len(prefs.Stash) - 1; i >= 0; i-- { // newest first
+		opts = append(opts, Option{Name: truncate(strings.ReplaceAll(prefs.Stash[i], "\n", " ⏎ "), 70), Value: fmt.Sprint(i)})
+	}
+	m.enterRunPicker("Stash", opts, "stash")
+	return nil
 }
 
 // --- Export ---

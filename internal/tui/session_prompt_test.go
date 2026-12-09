@@ -792,7 +792,7 @@ func TestSessionTabsOpenCycleClose(t *testing.T) {
 	if len(m.sessTabs) != 2 || m.sessTab != 1 {
 		t.Fatalf("reopen should reuse tab: tabs=%d active=%d", len(m.sessTabs), m.sessTab)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "run-a") || !strings.Contains(ansi.Strip(m.View()), "live") {
+	if !strings.Contains(ansi.Strip(m.View()), "run-a") || !strings.Contains(ansi.Strip(m.View()), "s1") {
 		t.Fatal("tab rail should list live and opened sessions")
 	}
 	m.cycleSessionTab(1)
@@ -833,5 +833,119 @@ func TestMCPDialogListsConfiguredServers(t *testing.T) {
 	v := ansi.Strip(m.View())
 	if !strings.Contains(v, "docs") || !strings.Contains(v, "http://127.0.0.1:9000") {
 		t.Fatalf("MCP dialog should list gif.yaml servers:\n%s", v)
+	}
+}
+
+func newMultiModel(t *testing.T, submits *[]string) Model {
+	t.Helper()
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen", Workspace: t.TempDir()}, nil, nil,
+		func(string, []string, bool) {}, nil)
+	m.EnableSessions(func(sess, task string, _ []string, _ bool) {
+		*submits = append(*submits, sess+":"+task)
+	}, func(string, string) error { return nil })
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	return out.(Model)
+}
+
+func TestLiveSessionsIsolateEvents(t *testing.T) {
+	var submits []string
+	m := newMultiModel(t, &submits)
+	m.transcript.Append("s1 only line")
+	m.running = true
+	m.task = "first task"
+
+	out, _ := m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	m = out.(Model)
+	if len(m.live) != 2 || m.curSessID() != "s2" {
+		t.Fatalf("leader+n should open and focus s2: live=%d cur=%s", len(m.live), m.curSessID())
+	}
+	if strings.Contains(m.transcript.PlainText(), "s1 only line") || m.running {
+		t.Fatal("new session must start with its own empty, idle state")
+	}
+	if !m.live[0].state.running || m.live[0].state.task != "first task" {
+		t.Fatal("s1 must keep running in the background with its own state")
+	}
+
+	// An event for background session s1 lands in s1's transcript, not s2's.
+	out, _ = m.Update(SessionEventMsg{Session: "s1", Msg: EventMsg{Kind: "llm", Text: "hello from s1", Turn: 1}})
+	m = out.(Model)
+	if strings.Contains(m.transcript.PlainText(), "hello from s1") {
+		t.Fatal("background event leaked into the foreground session")
+	}
+	if !strings.Contains(m.live[0].state.transcript.PlainText(), "hello from s1") {
+		t.Fatalf("background event missing from s1: %q", m.live[0].state.transcript.PlainText())
+	}
+	if m.curSessID() != "s2" {
+		t.Fatal("foreground session must be unchanged by routing")
+	}
+
+	// Done in the background marks it unread and stops only s1.
+	out, _ = m.Update(SessionEventMsg{Session: "s1", Msg: DoneMsg{Status: "done", Turns: 1, Final: "ok"}})
+	m = out.(Model)
+	if m.live[0].state.running || !m.live[0].unread {
+		t.Fatalf("s1 should be finished+unread: running=%v unread=%v", m.live[0].state.running, m.live[0].unread)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "s1") {
+		t.Fatal("tab rail should show both live sessions")
+	}
+
+	// Switching back restores s1 and clears unread.
+	m.cycleSessionTab(-1)
+	if m.curSessID() != "s1" || m.live[0].unread || !strings.Contains(m.transcript.PlainText(), "hello from s1") {
+		t.Fatal("switching must restore the session's own transcript")
+	}
+}
+
+func TestSubmitRoutesToForegroundSession(t *testing.T) {
+	var submits []string
+	m := newMultiModel(t, &submits)
+	out, _ := m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	m = out.(Model)
+	cmd := m.startSubmit("do the thing in s2")
+	if cmd == nil {
+		t.Fatal("submit should return a command")
+	}
+	cmd()
+	if len(submits) != 1 || submits[0] != "s2:do the thing in s2" {
+		t.Fatalf("submit must carry the session id: %v", submits)
+	}
+}
+
+func TestCloseLiveSession(t *testing.T) {
+	var submits []string
+	m := newMultiModel(t, &submits)
+	if cmd := m.closeLiveSession(); cmd == nil || len(m.live) != 1 {
+		t.Fatal("the only live session cannot be closed")
+	}
+	m.newLiveSession()
+	m.closeLiveSession()
+	if len(m.live) != 1 || m.curSessID() != "s1" {
+		t.Fatalf("close should return to s1: live=%d cur=%s", len(m.live), m.curSessID())
+	}
+}
+
+func TestApprovalsQueueAcrossSessions(t *testing.T) {
+	var submits []string
+	m := newMultiModel(t, &submits)
+	r1, r2 := make(chan bool, 1), make(chan bool, 1)
+	out, _ := m.Update(ApprovalMsg{Tool: "a", Reply: r1})
+	m = out.(Model)
+	out, _ = m.Update(ApprovalMsg{Tool: "b", Reply: r2})
+	m = out.(Model)
+	if m.approval == nil || m.approval.tool != "a" || len(m.approvalQ) != 1 {
+		t.Fatalf("second approval must queue behind the first: %+v q=%d", m.approval, len(m.approvalQ))
+	}
+	m.resolveApproval(true)
+	if !<-r1 || m.approval == nil || m.approval.tool != "b" {
+		t.Fatal("answering the first must surface the second")
+	}
+	m.resolveApproval(false)
+	if <-r2 || m.approval != nil {
+		t.Fatal("second approval should be answered false and cleared")
 	}
 }

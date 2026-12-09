@@ -867,16 +867,22 @@ func cmdRun(args []string) error {
 		var mu sync.Mutex
 		var lastRes agent.Result
 		ranAny := false
-		history := append([]llm.Message{}, resumeHistory...)
-		submit := func(task string, imgPaths []string, plan bool) {
+		// Per-session conversation history (concurrent live sessions each
+		// keep their own), and which session owns which run.
+		histories := map[string][]llm.Message{"s1": append([]llm.Message{}, resumeHistory...)}
+		var runSess sync.Map // run id -> session id
+		send := func(sess string, msg tea.Msg) { prog.Send(tui.SessionEventMsg{Session: sess, Msg: msg}) }
+		submit := func(sess, task string, imgPaths []string, plan bool) {
 			runID2, serr := st.NewRun(task)
 			if serr != nil {
-				go prog.Send(tui.DoneMsg{Status: "error", Note: serr.Error()})
+				go send(sess, tui.DoneMsg{Status: "error", Note: serr.Error()})
 				return
 			}
+			runSess.Store(runID2, sess)
+			defer runSess.Delete(runID2)
 			imgs, lerr := loadImages(imgPaths)
 			if lerr != nil {
-				go prog.Send(tui.DoneMsg{Status: "error", Note: lerr.Error()})
+				go send(sess, tui.DoneMsg{Status: "error", Note: lerr.Error()})
 				return
 			}
 			rctx, cancel2 := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -892,11 +898,11 @@ func cmdRun(args []string) error {
 				cfg2.systemAppend = prof.SystemAppend + "\n\n" + cfg2.systemAppend
 			}
 			cfg2.onDelta = func(turn int, text string) {
-				prog.Send(tui.FormatEvent("llm_delta", map[string]any{"turn": turn, "text": text}))
+				send(sess, tui.FormatEvent("llm_delta", map[string]any{"turn": turn, "text": text}))
 			}
 			cfg2.approveFn = func(tool, reason, args string) bool {
 				reply := make(chan bool, 1)
-				prog.Send(tui.ApprovalMsg{Tool: tool, Reason: reason, Args: args, Reply: reply})
+				send(sess, tui.ApprovalMsg{Tool: tool, Reason: reason, Args: args, Reply: reply})
 				select {
 				case ok := <-reply:
 					return ok
@@ -905,11 +911,11 @@ func cmdRun(args []string) error {
 				}
 			}
 			mu.Lock()
-			hist := append([]llm.Message{}, history...)
+			hist := append([]llm.Message{}, histories[sess]...)
 			mu.Unlock()
 			cfg2.history = hist
 			cfg2.eventHook = func(kind string, p map[string]any) {
-				prog.Send(tui.FormatEvent(kind, p))
+				send(sess, tui.FormatEvent(kind, p))
 			}
 			var r agent.Result
 			var e error
@@ -930,7 +936,7 @@ func cmdRun(args []string) error {
 					return sub, serr
 				}, func(kind string, p map[string]any) {
 					_ = st.Event(runID2, kind, p)
-					prog.Send(tui.FormatEvent(kind, p))
+					send(sess, tui.FormatEvent(kind, p))
 				})
 				note := fmt.Sprintf("plan: %d/%d steps done", planOut.CompletedAt, len(planOut.Steps))
 				if planOut.Status != agent.StatusDone {
@@ -953,27 +959,30 @@ func cmdRun(args []string) error {
 				fin = fin[:500]
 			}
 			mu.Lock()
-			history = append(history,
+			h := append(histories[sess],
 				llm.Message{Role: "user", Content: task},
 				llm.Message{Role: "assistant", Content: fin})
-			if len(history) > 40 {
-				history = history[len(history)-40:]
+			if len(h) > 40 {
+				h = h[len(h)-40:]
 			}
+			histories[sess] = h
 			mu.Unlock()
 			done := tui.DoneMsg{Status: "error", Note: fmt.Sprint(e)}
 			if e == nil {
 				done = tui.DoneMsg{Status: string(r.Status), Turns: r.Turns, Final: r.Final, Note: r.Note}
 			}
-			go prog.Send(done) // async: program may already have quit
+			go send(sess, done) // async: program may already have quit
 		}
 		// Policy/checker/checkpoint events are recorded straight to the
 		// store (not via the loop hook); mirror side events into the TUI.
-		st.Tap = func(kind string, p map[string]any) {
+		st.TapRun = func(runID, kind string, p map[string]any) {
 			if tui.IsSideEvent(kind, p) && prog != nil {
-				prog.Send(tui.FormatEvent(kind, p))
+				sess, _ := runSess.Load(runID)
+				id, _ := sess.(string)
+				send(id, tui.FormatEvent(kind, p))
 			}
 		}
-		defer func() { st.Tap = nil }()
+		defer func() { st.TapRun = nil }()
 		cs := &commands.State{Provider: provInfo, Model: modelInfo, MCP: *useMCP, Speak: *speak,
 			Plan: *planFlag, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
 		if effProvider == "" {
@@ -988,22 +997,26 @@ func cmdRun(args []string) error {
 		ttsC, _ := audio.FromEnv(os.Getenv("GIF_TTS_PROVIDER"))
 		sttC, _ := audio.FromEnv(os.Getenv("GIF_STT_PROVIDER"))
 		model := tui.NewRunWithInfo(cancel, provInfo, modelInfo, *task)
-		resumeFn := func(id string) error {
+		resumeSess := func(sess, id string) error {
 			h, prevTask, rerr := loadResume(root, id)
 			if rerr != nil {
 				return rerr
 			}
 			mu.Lock()
-			history = append(history, h...)
-			if len(history) > 40 {
-				history = history[len(history)-40:]
+			cur := append(histories[sess], h...)
+			if len(cur) > 40 {
+				cur = cur[len(cur)-40:]
 			}
+			histories[sess] = cur
 			mu.Unlock()
-			fmt.Fprintf(os.Stderr, "resumed %s (%d messages, task: %s)\n", id, len(h), truncate(prevTask, 80))
+			fmt.Fprintf(os.Stderr, "resumed %s into %s (%d messages, task: %s)\n", id, sess, len(h), truncate(prevTask, 80))
 			return nil
 		}
 		model = model.WithWorkspace(root)
-		model.EnableSessionPrompt(cs, ttsC, sttC, submit, resumeFn)
+		model.EnableSessionPrompt(cs, ttsC, sttC,
+			func(task string, imgs []string, plan bool) { submit("s1", task, imgs, plan) },
+			func(id string) error { return resumeSess("s1", id) })
+		model.EnableSessions(submit, resumeSess)
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {
 			fmt.Fprintln(os.Stderr, "tui:", perr)

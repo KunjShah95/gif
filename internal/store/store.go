@@ -25,6 +25,9 @@ type Store struct {
 	// Tap, if set, observes every recorded event (e.g. to mirror policy,
 	// checker and checkpoint events into the TUI). Called after the write.
 	Tap func(kind string, payload map[string]any)
+	// TapRun is like Tap but also receives the run id, so a UI running several
+	// sessions at once can route each event to the session that owns the run.
+	TapRun func(runID, kind string, payload map[string]any)
 }
 
 func Open(ws string) (*Store, error) {
@@ -191,6 +194,9 @@ func (s *Store) Event(runID, kind string, payload map[string]any) error {
 	err := s.appendLocked(runID, "events.jsonl", ev)
 	if s.Tap != nil {
 		s.Tap(kind, payload)
+	}
+	if s.TapRun != nil {
+		s.TapRun(runID, kind, payload)
 	}
 	return err
 }

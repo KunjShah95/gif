@@ -239,7 +239,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 
 func (m *Model) railH() int {
 	if m.submitFn != nil {
-		if len(m.sessTabs) > 0 {
+		if len(m.sessTabs) > 0 || len(m.live) > 1 {
 			return 2
 		}
 		return 1
@@ -278,6 +278,7 @@ func (m *Model) EnableSessionPrompt(st *commands.State, tts, stt audio.Client, s
 	m.tts, m.stt = tts, stt
 	m.submitFn = submit
 	m.resumeFn = resume
+	m.ensureLive()
 	m.attachments = append([]string{}, st.Images...)
 	m.focus = focusPrompt
 	m.prompt.Focus() // synchronous: textarea ignores keys until focused
@@ -448,7 +449,7 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 		}
 		m.stagedFiles = nil
 	}
-	fn := m.submitFn
+	fn := m.submitter()
 	imgs := append([]string{}, m.attachments...)
 	plan := m.cmdState != nil && m.cmdState.Plan
 	m.layout()
@@ -509,10 +510,7 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 			m.changes.Clear()
 		},
 		Resume: func(id string) error {
-			if m.resumeFn == nil {
-				return fmt.Errorf("no run store in this screen")
-			}
-			return m.resumeFn(id)
+			return m.resume(id)
 		},
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
@@ -721,6 +719,9 @@ func (m *Model) promptBoxView(w int) string {
 func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "n":
+		if m.submitSess != nil {
+			return m, m.newLiveSession()
+		}
 		m.transcript.Clear()
 		m.changes.Clear()
 		m.sessTab = 0
@@ -775,8 +776,11 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 		w, h := m.dims()
 		return m, m.openDiffViewer(w, h)
 	case "w":
-		m.closeSessionTab()
-		return m, nil
+		if m.sessTab > 0 {
+			m.closeSessionTab()
+			return m, nil
+		}
+		return m, m.closeLiveSession()
 	case "u":
 		if len(m.pendingQ) == 0 {
 			return m, m.showToast("queue is empty", true)

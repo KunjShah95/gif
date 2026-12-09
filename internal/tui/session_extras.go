@@ -301,13 +301,25 @@ func (m *Model) openSessionTab(id string, lines []string) {
 	m.layout()
 }
 
+// cycleSessionTab moves through every tab: live sessions first, then the
+// read-only past-session tabs.
 func (m *Model) cycleSessionTab(delta int) {
-	n := len(m.sessTabs) + 1
+	m.ensureLive()
+	n := len(m.live) + len(m.sessTabs)
 	if n <= 1 {
 		return
 	}
-	m.sessTab = (m.sessTab + delta + n) % n
+	pos := m.cur
+	if m.sessTab > 0 {
+		pos = len(m.live) + m.sessTab - 1
+	}
+	pos = (pos + delta + n) % n
 	m.tabs.Index = tabTranscript
+	if pos < len(m.live) {
+		m.switchLive(pos)
+		return
+	}
+	m.sessTab = pos - len(m.live) + 1
 }
 
 func (m *Model) closeSessionTab() {
@@ -323,19 +335,18 @@ func (m *Model) closeSessionTab() {
 }
 
 func (m Model) sessionTabsView(w int) string {
-	parts := []string{}
 	style := func(active bool, s string) string {
 		if active {
 			return lipgloss.NewStyle().Background(theme.SelBg).Foreground(theme.SelFg).Bold(true).Render(" " + s + " ")
 		}
 		return fg(theme.Muted).Render(" " + s + " ")
 	}
-	parts = append(parts, style(m.sessTab == 0, "● live"))
+	parts := m.liveTabsView()
 	for i, t := range m.sessTabs {
-		parts = append(parts, style(m.sessTab == i+1, truncate(t.id, 22)))
+		parts = append(parts, style(m.sessTab == i+1, "▤ "+truncate(t.id, 22)))
 	}
 	line := strings.Join(parts, fg(theme.Faint).Render("│"))
-	hint := fg(theme.Faint).Render("alt+↓/↑ switch · ctrl+x w close ")
+	hint := fg(theme.Faint).Render("alt+↓/↑ switch · ctrl+x n new · ctrl+x w close ")
 	return barFill(w, line, hint, lipgloss.NewStyle())
 }
 

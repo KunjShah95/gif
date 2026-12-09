@@ -164,6 +164,11 @@ type Model struct {
 	mentionIdx     int
 	stream         string // accumulated text of the in-flight streamed reply
 	approval       *approvalState
+	approvalQ      []*approvalState // further approvals waiting behind the visible one
+	live           []*liveSess      // concurrent live sessions (live_sessions.go)
+	cur            int              // index into live of the foreground session
+	submitSess     func(sess, task string, images []string, plan bool)
+	resumeSess     func(sess, id string) error
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -249,7 +254,7 @@ func (m Model) Init() tea.Cmd {
 		cmds = append(cmds, m.prompt.Focus())
 	}
 	if m.autoTask != "" && m.submitFn != nil {
-		task, fn := m.autoTask, m.submitFn
+		task, fn := m.autoTask, m.submitter()
 		imgs := append([]string{}, m.attachments...)
 		plan := m.cmdState != nil && m.cmdState.Plan
 		cmds = append(cmds, func() tea.Msg {
@@ -370,8 +375,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case EventMsg:
 		m.onEvent(msg)
 		return m, nil
+	case SessionEventMsg:
+		return m.routeSessionMsg(msg)
 	case ApprovalMsg:
-		m.approval = &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply}
+		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply}
+		if m.approval == nil {
+			m.approval = a
+		} else {
+			m.approvalQ = append(m.approvalQ, a)
+		}
 		return m, nil
 	case DoneMsg:
 		return m, m.onDone(msg)
@@ -758,6 +770,9 @@ func (m *Model) resolveApproval(ok bool) {
 	default:
 	}
 	m.approval = nil
+	if len(m.approvalQ) > 0 {
+		m.approval, m.approvalQ = m.approvalQ[0], m.approvalQ[1:]
+	}
 }
 
 func (m Model) quit() (tea.Model, tea.Cmd) {
@@ -935,7 +950,7 @@ func (m Model) View() string {
 	if m.railH() > 0 {
 		rows = append(rows, m.sessionRailView(mainW))
 	}
-	if len(m.sessTabs) > 0 {
+	if len(m.sessTabs) > 0 || len(m.live) > 1 {
 		rows = append(rows, m.sessionTabsView(mainW))
 	}
 	if m.isHome() {

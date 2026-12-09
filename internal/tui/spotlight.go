@@ -279,8 +279,8 @@ func (m *Model) reopenSession(id string) {
 	m.openSessionTab(id, lines)
 	// Picking a session also makes it live: its transcript becomes the
 	// conversation history for the next task typed in the docked prompt.
-	if m.resumeFn != nil {
-		if err := m.resumeFn(id); err != nil {
+	if m.resumeFn != nil || m.resumeSess != nil {
+		if err := m.resume(id); err != nil {
 			m.transcript.Append(fg(theme.Error).Render("resume: " + truncate(err.Error(), 160)))
 		} else {
 			m.layout()

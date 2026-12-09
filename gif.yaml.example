@@ -21,6 +21,11 @@ approve: false
 # Extra system guidance appended to every run in this repo.
 system_append: Keep changes small and run the tests before finishing.
 
+# Opt-in web access (off by default): duckduckgo | searxng | brave | tavily | exa.
+# Env GIF_WEBSEARCH overrides. Keys: GIF_SEARXNG_URL, BRAVE_API_KEY, TAVILY_API_KEY, EXA_API_KEY.
+# Results are treated as untrusted; web_fetch blocks private/loopback addresses.
+# websearch: duckduckgo
+
 # External MCP tool servers ("plugin slots"). Each item is either a command
 # (stdio MCP server) or an http(s) URL (streamable-HTTP MCP server). Their
 # tools are merged into the agent; name clashes get a <server>__ prefix and

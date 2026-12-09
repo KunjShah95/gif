@@ -43,6 +43,7 @@ import (
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
 	"github.com/KunjShah95/gif/internal/tui"
+	"github.com/KunjShah95/gif/internal/websearch"
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
@@ -461,6 +462,7 @@ type runConfig struct {
 	onDelta          func(turn int, text string) // stream fragments to the TUI
 	approveFn        func(tool, reason, args string) bool
 	// Ablations + cost budget (eval harness, docs/25)
+	websearch                                                websearch.Config // opt-in web_search/web_fetch
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
 	maxUSD                                                   float64
 }
@@ -503,6 +505,19 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 			schemas = listed
 			execFn = mc.ToolFunc()
+		}
+	}
+	// Opt-in web tools run in-process even when the native tools go through
+	// an MCP subprocess, so enabling them never depends on the MCP server.
+	if cfg.websearch.Enabled() {
+		reg = reg.WithWeb(cfg.websearch)
+		schemas = append(schemas, tools.WebSchemas()...)
+		inner := execFn
+		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			if call.Name == "web_search" || call.Name == "web_fetch" {
+				return reg.Call(ctx, call)
+			}
+			return inner(ctx, call)
 		}
 	}
 	// External MCP servers from gif.yaml ("plugin slots"): connect, merge
@@ -840,6 +855,7 @@ func cmdRun(args []string) error {
 	cfg := runConfig{
 		root: root, st: st, runID: runID,
 		policy:           guard.Policy{Root: root, ApproveDestructive: effApprove},
+		websearch:        websearch.FromEnv(prof.Websearch),
 		checker:          effChecker,
 		useMCP:           *useMCP,
 		mcpHTTP:          *mcpHTTP,

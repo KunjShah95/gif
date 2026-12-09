@@ -29,6 +29,9 @@ type Config struct {
 	ContextTokens int
 	Approve       bool
 	SystemAppend  string
+	// Websearch selects the opt-in web_search/web_fetch backend
+	// (duckduckgo|searxng|brave|tavily|exa); empty/off = local-only.
+	Websearch string
 	// MCPServers are external MCP tool servers ("plugin slots") started with
 	// the agent. Declared as a YAML block list under mcp_servers.
 	MCPServers []MCPServer
@@ -106,6 +109,8 @@ func Parse(text string) (Config, error) {
 			cfg.Checker = val
 		case "system_append", "system":
 			cfg.SystemAppend = val
+		case "websearch", "web_search":
+			cfg.Websearch = strings.ToLower(val)
 		case "max_turns", "maxturns":
 			var n int
 			n, err = strconv.Atoi(val)

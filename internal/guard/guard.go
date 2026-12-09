@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -68,6 +69,10 @@ func IsSecret(base string) bool {
 	}
 	return false
 }
+
+// secretValueRE matches common API-key/token shapes (sk-…, ghp_…, AKIA…,
+// Bearer …, long hex/base64 blobs after key=/token=).
+var secretValueRE = regexp.MustCompile(`(?i)(sk-[a-z0-9_-]{16,}|gh[pousr]_[a-z0-9]{20,}|akia[0-9a-z]{16}|bearer\s+[a-z0-9._-]{16,}|(api[_-]?key|token|secret|passwd|password)=[^&\s]{8,})`)
 
 // secretToken returns the first shell word in command that names a
 // secret-looking file. This is best-effort: shell expansion and quoting can
@@ -279,6 +284,22 @@ func (p Policy) Check(tool string, args json.RawMessage) (Decision, string) {
 		return Allow, "command not on destructive list"
 	case "run_tests", "git_diff", "git_status":
 		return Allow, "read-only tool"
+	case "web_search", "web_fetch":
+		// Opt-in network tools (registry refuses to run unless configured).
+		// Their arguments leave the machine, so a secret-looking filename or
+		// token in a query/URL is refused: a prompt-injected page must not be
+		// able to exfiltrate local secrets through a request.
+		arg := strings.ToLower(argString(args, "query", "q", "url"))
+		if arg == "" {
+			return Deny, "missing query/url argument"
+		}
+		if tok, found := secretToken(arg); found {
+			return Deny, "web request references secret-looking file " + tok + " — secrets never leave the machine"
+		}
+		if secretValueRE.MatchString(argString(args, "query", "q", "url")) {
+			return Deny, "web request contains something that looks like an API key or token"
+		}
+		return Allow, "opt-in read-only web tool"
 	default:
 		if p.ExtraTools[tool] {
 			// Registration alone is not authorization: a plugin that can

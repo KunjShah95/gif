@@ -36,6 +36,11 @@ What leaves this device:
     LLM provider endpoint you selected (and to a TTS/STT provider when
     you enable voice). GIF has no telemetry, analytics, crash upload or
     cloud sync of its own.
+  - Web access is OFF by default. Only if you opt in (GIF_WEBSEARCH=
+    duckduckgo|searxng|brave|tavily|exa, or websearch: in gif.yaml) can the
+    agent send search queries (and fetch public pages) to that service.
+    Queries or URLs that contain secret-looking files or API-key shapes are
+    refused, and private/loopback addresses are never fetched.
   - API keys are read from environment variables; they are never written
     to .gif or to gif.yaml.
 

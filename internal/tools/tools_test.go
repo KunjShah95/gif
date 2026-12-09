@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/websearch"
 )
 
 func call(t *testing.T, r Registry, name, args string) string {
@@ -151,5 +152,35 @@ func TestReadMissingFile(t *testing.T) {
 	r := Registry{Root: t.TempDir()}
 	if _, err := r.Call(context.Background(), llm.ToolCall{Name: "read_file", Args: json.RawMessage(`{"path":"nope.txt"}`)}); err == nil {
 		t.Fatal("reading a missing file should error")
+	}
+}
+
+func TestWebToolsAreOptIn(t *testing.T) {
+	r := NewRegistry(t.TempDir())
+	for _, name := range []string{"web_search", "web_fetch"} {
+		if _, err := r.Call(context.Background(), llm.ToolCall{Name: name, Args: json.RawMessage(`{"query":"x","url":"https://example.com"}`)}); err == nil || !strings.Contains(err.Error(), "opt-in") {
+			t.Fatalf("%s must refuse when web access is not configured, got %v", name, err)
+		}
+	}
+	off := r.WithWeb(websearch.Config{Backend: "off"})
+	if _, err := off.Call(context.Background(), llm.ToolCall{Name: "web_search", Args: json.RawMessage(`{"query":"x"}`)}); err == nil {
+		t.Fatal("backend=off must refuse")
+	}
+	// A configured-but-incomplete backend explains what is missing.
+	t.Setenv("BRAVE_API_KEY", "")
+	missing := r.WithWeb(websearch.Config{Backend: "brave"})
+	if _, err := missing.Call(context.Background(), llm.ToolCall{Name: "web_search", Args: json.RawMessage(`{"query":"x"}`)}); err == nil || !strings.Contains(err.Error(), "BRAVE_API_KEY") {
+		t.Fatalf("want a missing-key hint, got %v", err)
+	}
+	for _, s := range Schemas() {
+		if strings.HasPrefix(s.Name, "web_") {
+			t.Fatal("web tools must not be in the default catalogue")
+		}
+	}
+	if got := WebSchemas(); len(got) != 2 || got[0].Name != "web_search" || got[1].Name != "web_fetch" {
+		t.Fatalf("WebSchemas = %+v", got)
+	}
+	if Mutating("web_search") || Mutating("web_fetch") {
+		t.Fatal("web tools are read-only")
 	}
 }

@@ -121,3 +121,13 @@ func TestSplitCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWebsearch(t *testing.T) {
+	cfg, err := Parse("websearch: DuckDuckGo\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Websearch != "duckduckgo" {
+		t.Fatalf("websearch = %q", cfg.Websearch)
+	}
+}

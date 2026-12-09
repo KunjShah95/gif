@@ -262,6 +262,15 @@ func (m *Model) reopenSession(id string) {
 			break
 		}
 	}
+	// Picking a session also makes it live: its transcript becomes the
+	// conversation history for the next task typed in the docked prompt.
+	if m.resumeFn != nil {
+		if err := m.resumeFn(id); err != nil {
+			m.transcript.Append(fg(theme.Error).Render("resume: " + truncate(err.Error(), 160)))
+		} else {
+			m.transcript.Append(fg(theme.Accent).Render("▸ resumed " + id + ": the next task continues from it"))
+		}
+	}
 	m.transcript.ScrollTo(1 << 30)
 }
 

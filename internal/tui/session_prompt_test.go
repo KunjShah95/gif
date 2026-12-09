@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/KunjShah95/gif/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
@@ -523,5 +524,28 @@ func TestCtrlXClearsQueue(t *testing.T) {
 	m = out.(Model)
 	if len(m.pendingQ) != 0 {
 		t.Fatalf("queue = %v", m.pendingQ)
+	}
+}
+
+func TestReopenSessionAlsoResumes(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.NewRun("task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Event(id, "final", map[string]any{"text": "done"}); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	cs := &commands.State{Workspace: dir}
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(cs, nil, nil, func(string, []string, bool) {}, func(id string) error { got = id; return nil })
+	m.reopenSession(id)
+	if got != id {
+		t.Fatalf("resume callback got %q, want %q", got, id)
 	}
 }

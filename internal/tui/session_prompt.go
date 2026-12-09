@@ -14,7 +14,9 @@ import (
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
 	"github.com/KunjShah95/gif/internal/config"
+	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/store"
 )
 
 // Persistent session prompt (GIF-style): the Task box stays docked at
@@ -548,6 +550,7 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		Resume: func(id string) error {
 			return m.resume(id)
 		},
+		Restore: m.restoreCheckpoint,
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
 	if err != nil {
@@ -893,4 +896,38 @@ func (m *Model) mcpSlash(args []string) tea.Cmd {
 		return m.showToast("removed MCP server "+args[1], false)
 	}
 	return m.showToast("usage: /mcp [add NAME CMD|URL | remove NAME]", true)
+}
+
+// restoreCheckpoint implements /restore: describe, then (on confirmation)
+// roll the workspace back to a run checkpoint and load that run's transcript
+// as context for the next submit.
+func (m *Model) restoreCheckpoint(runID string, seq int, apply bool) (string, error) {
+	ws := m.workspace
+	if m.cmdState != nil && m.cmdState.Workspace != "" {
+		ws = m.cmdState.Workspace
+	}
+	if ws == "" {
+		return "", fmt.Errorf("no workspace in this screen")
+	}
+	if !store.ValidRunID(runID) {
+		return "", fmt.Errorf("invalid run id %q (see /sessions)", runID)
+	}
+	seqs := heal.Checkpoints(ws, runID)
+	if len(seqs) == 0 {
+		return "", fmt.Errorf("run %s has no checkpoints", runID)
+	}
+	if seq == 0 {
+		seq = seqs[0] // first checkpoint = state before the run's first change
+	}
+	if !apply {
+		return fmt.Sprintf("restore would overwrite workspace files with run %s checkpoint %03d (available: %v); files created since will be removed.\nConfirm with: /restore %s %d yes", runID, seq, seqs, runID, seq), nil
+	}
+	if err := heal.RestoreRun(ws, runID, seq); err != nil {
+		return "", err
+	}
+	msg := fmt.Sprintf("restored workspace to run %s checkpoint %03d", runID, seq)
+	if err := m.resume(runID); err != nil {
+		return msg + " (transcript not loaded: " + err.Error() + ")", nil
+	}
+	return msg + "; its transcript is now context for the next task", nil
 }

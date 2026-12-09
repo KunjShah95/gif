@@ -48,6 +48,9 @@ type Callbacks struct {
 	Tools     func() string
 	Clear     func()
 	Resume    func(id string) error // load a past run's transcript as context
+	// Restore rolls the workspace back to a run checkpoint; apply=false only
+	// describes what would change (confirmation step).
+	Restore func(runID string, seq int, apply bool) (string, error)
 }
 
 type Command struct {
@@ -81,6 +84,7 @@ var All = []Command{
 	{"undo", "revert the file changes of the last task", "/undo"},
 	{"redo", "re-apply the changes you just undid", "/redo"},
 	{"mcp", "list, add or remove external MCP servers (gif.yaml)", "/mcp [add NAME CMD|URL | remove NAME]"},
+	{"restore", "roll the workspace back to a run checkpoint and resume its transcript", "/restore <run-id> [seq] [yes]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
 	{"compact", "compact conversation history before the next task", "/compact"},
@@ -347,6 +351,24 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		st.Task = args
 		return Result{Output: "running: " + args, Action: "run"}, nil
+	case "restore":
+		f := strings.Fields(args)
+		if len(f) == 0 || cb.Restore == nil {
+			return Result{Output: "usage: /restore <run-id> [seq] [yes] — list ids with /sessions; without 'yes' it only shows what would be overwritten"}, nil
+		}
+		id, seq, yes := f[0], 0, false
+		for _, a := range f[1:] {
+			if a == "yes" || a == "-y" {
+				yes = true
+			} else if n, err := strconv.Atoi(a); err == nil {
+				seq = n
+			}
+		}
+		out, err := cb.Restore(id, seq, yes)
+		if err != nil {
+			return Result{Output: "restore error: " + err.Error()}, nil
+		}
+		return Result{Output: out}, nil
 	case "compact":
 		RequestCompact()
 		return Result{Output: "history will be compacted before the next task"}, nil

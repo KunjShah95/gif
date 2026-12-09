@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/store"
 	"os"
 	"path/filepath"
@@ -1181,5 +1182,53 @@ func TestPromptStashRoundTrip(t *testing.T) {
 	}
 	if n := len(LoadPrefs().Stash); n != maxStash {
 		t.Fatalf("stash should cap at %d, got %d", maxStash, n)
+	}
+}
+
+func TestRestoreRoundTripsAModifiedFile(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	id, _ := st.NewRun("edit")
+	file := filepath.Join(dir, "a.txt")
+	if err := os.WriteFile(file, []byte("v0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := heal.Snapshot(dir, st.CheckpointDir(id, 1)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(file, []byte("v1 broken"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "new.txt"), []byte("created later"), 0o644)
+
+	var resumed string
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: dir}, nil, nil, func(string, []string, bool) {}, func(i string) error { resumed = i; return nil })
+
+	msg, err := m.restoreCheckpoint(id, 0, false)
+	if err != nil || !strings.Contains(msg, "Confirm with: /restore "+id) {
+		t.Fatalf("must ask for confirmation first: %q %v", msg, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "v1 broken" {
+		t.Fatal("the unconfirmed call must not touch the workspace")
+	}
+	msg, err = m.restoreCheckpoint(id, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "v0" {
+		t.Fatalf("file not restored: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); err == nil {
+		t.Fatal("file created after the checkpoint must be removed")
+	}
+	if resumed != id || !strings.Contains(msg, "transcript is now context") {
+		t.Fatalf("restored run's transcript must become context: resumed=%q msg=%q", resumed, msg)
+	}
+	if _, err := m.restoreCheckpoint("../evil", 1, true); err == nil {
+		t.Fatal("run id must be validated")
+	}
+	// through the slash command
+	res, _ := commands.Execute(context.Background(), &commands.State{}, commands.Callbacks{Restore: m.restoreCheckpoint}, "/restore "+id)
+	if !strings.Contains(res.Output, "Confirm with") {
+		t.Fatal(res.Output)
 	}
 }

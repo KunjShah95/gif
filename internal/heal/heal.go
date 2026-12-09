@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -315,4 +316,30 @@ func copyFile(src, dst string) error {
 	defer out.Close()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// Checkpoints lists the checkpoint sequence numbers recorded for a run.
+func Checkpoints(ws, runID string) []int {
+	ents, _ := os.ReadDir(filepath.Join(ws, ".gif", "runs", runID, "checkpoints"))
+	var out []int
+	for _, e := range ents {
+		var n int
+		if e.IsDir() {
+			if _, err := fmt.Sscanf(e.Name(), "%d", &n); err == nil {
+				out = append(out, n)
+			}
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// RestoreRun rolls ws back to checkpoint seq of the run (shared by
+// `gif restore` and the TUI's /restore).
+func RestoreRun(ws, runID string, seq int) error {
+	src := filepath.Join(ws, ".gif", "runs", runID, "checkpoints", fmt.Sprintf("%03d", seq))
+	if _, err := os.Stat(src); err != nil {
+		return fmt.Errorf("checkpoint not found: run %s seq %d", runID, seq)
+	}
+	return Restore(ws, src)
 }

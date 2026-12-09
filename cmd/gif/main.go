@@ -1462,11 +1462,7 @@ func cmdRestore(args []string) error {
 	if err != nil {
 		return err
 	}
-	src := filepath.Join(root, ".gif", "runs", *runID, "checkpoints", fmt.Sprintf("%03d", *seq))
-	if _, err := os.Stat(src); err != nil {
-		return fmt.Errorf("checkpoint not found: %s", src)
-	}
-	if err := heal.Restore(root, src); err != nil {
+	if err := heal.RestoreRun(root, *runID, *seq); err != nil {
 		return err
 	}
 	fmt.Printf("restored workspace %s to run %s checkpoint %03d\n", root, *runID, *seq)

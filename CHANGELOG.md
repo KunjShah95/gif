@@ -11,6 +11,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 - **Task progress + steering:** live turn/last-tool/checker state in the ledger and TUI, `task_message` to steer one running task.
 - **run_code:** typed signatures from JSON Schema (enums, nested objects, unions), a TUI inner-call trace block, and `dry_run` previews.
 - **Tool Search hybrid retrieval:** stemming + trigram ranker fused with BM25 (RRF), optional embedding ranker via `GIF_EMBED_MODEL`, and a 220-tool recall eval.
+- **Eval matrix:** `tool_search`/`ptc`/`compaction`/`coord` toggles, `-budget-usd`, `-margin`/`-gate` non-inferiority gate, Wilson intervals, `-bloat`; scripted token counts now include tool schemas. Real-model rows still need a provider key.
+- **Editor integration:** `gif acp` (Agent Client Protocol subset over stdio), `examples/acp/client.py`, docs/33.
 
 ## 0.11.0 - 2026-12-09
 

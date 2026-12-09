@@ -31,6 +31,7 @@ type evalOptions struct {
 	model      string
 	ablate     map[string]bool
 	maxUSD     float64
+	bloat      int  // synthetic extension tools injected so Tool Search has something to defer
 	sandbox    bool // run every checker sandboxed (net off, fs read-only outside the task dir)
 	originRoot string
 	st         *store.Store
@@ -176,6 +177,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		maxTurns:         maxTurns,
 		systemAppend:     sysAppend,
 		learnRoot:        origin,
+		bloatTools:       opts.bloat,
 		noReflect:        true, // the improver, not per-task reflection, edits state during evals
 	}
 	applyAblate(&cfg, opts.ablate, taskMaxUSD)

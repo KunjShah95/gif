@@ -86,7 +86,7 @@ it only means something with `-real`:
 
 ## Ablation matrix (`gif eval -matrix`)
 
-One command runs the whole suite once per configuration — baseline, then each layer switched off on its own (`heal`, `retry`, `loopblock`, `detail`, `memory`, `rag`) — writes one JSON report per configuration and prints the merged table:
+One command runs the whole suite once per configuration — baseline, then each layer switched off on its own (`heal`, `retry`, `loopblock`, `detail`, `memory`, `rag`, and the mechanisms `tool_search`, `ptc`, `compaction`, `coord`) — writes one JSON report per configuration and prints the merged table:
 
 ```bash
 gif eval -matrix reports/                 # scripted (CI-safe, no API calls)
@@ -96,14 +96,34 @@ gif evaltable -o table.md reports/*.json  # re-render from saved -out reports
 
 Columns: pass, pass rate, turns/task, tokens, τ (weighted tokens, cached×0.2 / output×4), USD, *recovered* (runs that hit a failed check or tool error and still ended green), $/success, and Δ pass vs the baseline **of the same mode**. Scripted and real-model rows are labelled separately and never mixed.
 
-### Result (scripted suite, 24 cards incl. T20, this repository)
+### Mechanism toggles, budget cap and non-inferiority gate
 
-| mode | configuration | pass | turns/task | tokens | recovered | Δ pass |
-|---|---|---|---|---|---|---|
-| scripted | baseline | 24/24 | 1.1 | 1377 | 3 | — |
-| scripted | −heal / −retry / −loopblock / −detail / −memory / −rag | 24/24 each | 1.1 | 1377 | 3 | 0 (null) |
+The matrix also ablates the report mechanisms — `tool_search`, `ptc`, `compaction`, `coord` — alongside the healing layers:
 
-**Interpretation (an honest null result).** The scripted suite replays fixed model replies, so removing a harness layer cannot change what the "model" does: every ablation is identical to baseline. That is expected and is why these rows are labelled `scripted` — they prove the harness runs every card green with each layer off, and that the cards are deterministic; they say **nothing** about how much each layer helps a real model. The effect sizes need `-real` runs; none are claimed here until they are measured and committed.
+```bash
+gif eval -matrix reports/ -bloat 70                        # scripted; 70 synthetic extension tools so Tool Search has work
+gif eval -real -provider P -model M -matrix reports-real/ \
+    -matrix-configs 'baseline;tool_search;ptc;compaction;coord' \
+    -budget-usd 20 -margin 0.05 -gate -bloat 70
+```
+
+- `-budget-usd N` stops starting work once cumulative estimated cost reaches N; unfinished rows are written as partial and say so.
+- `-margin` / `-gate`: for each of the four mechanisms, the baseline (mechanism ON) pass rate must be ≥ the OFF row's pass rate minus the margin (absolute points). `-gate` exits non-zero on a failure. It is a point-estimate gate: with fewer than 20 tasks it can fail a regression but cannot *establish* non-inferiority, and the output says so.
+- Columns now include a Wilson 95% interval on the pass rate and cache-hit input tokens. A caveat line is printed when there are < 20 tasks per configuration.
+- Without `-bloat` there are no extension tools, so the `tool_search` ablation is an exact null by construction. Scripted token counts include declared tool schemas (the part of the prompt a provider bills).
+
+### Result (scripted suite, 24 cards incl. T20, `-bloat 70`; reports in `docs/reports/scripted-matrix/`)
+
+| configuration | pass | prompt tokens (sum) | vs baseline |
+|---|---|---|---|
+| baseline | 24/24 | 43 628 | — |
+| −heal / −retry / −loopblock / −detail / −memory / −rag | 24/24 each | 43 628 | identical (null) |
+| −tool_search | 24/24 | 248 396 | **+469%**: the 70 extension schemas are declared every turn |
+| −ptc | 24/24 | 29 183 | −33%: `run_code`'s description is a standing cost |
+| −compaction | 24/24 | 43 551 | −0.2% (`history_search` schema) |
+| −coord | 24/24 | 37 985 | −13%: the `task` tool schema is a standing cost |
+
+**Interpretation (honest).** The scripted suite replays fixed model replies, so no ablation can change what the "model" does: pass rate is 24/24 everywhere and the gate passes trivially. The only thing these rows measure is **prompt size**, which is deterministic: Tool Search cuts declared-tool tokens ~5.7× when many extension tools exist, while `run_code`/`task` *add* a fixed per-turn cost that only pays off when a real model uses them to save turns or tool output. Whether any mechanism helps or hurts **task success** with a real model is not measured: `gif eval -real` needs a provider key, and none was available when this was written. No real-model rows are claimed; run the command above to produce them.
 
 ### Hostile-input cards (T15–T17)
 

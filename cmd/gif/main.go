@@ -101,6 +101,8 @@ func main() {
 		err = cmdA2ACard(os.Args[2:])
 	case "serve-a2a":
 		err = cmdServeA2A(os.Args[2:])
+	case "acp":
+		err = cmdACP(os.Args[2:])
 	case "delegate":
 		err = cmdDelegate(os.Args[2:])
 	case "tts":
@@ -368,7 +370,8 @@ func maxUSDBudget() float64 {
 
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
 func parseAblate(s string) map[string]bool {
-	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true, "learn": true}
+	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true, "learn": true,
+		"tool_search": true, "ptc": true, "compaction": true, "coord": true}
 	out := map[string]bool{}
 	for _, part := range strings.Split(s, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -376,7 +379,7 @@ func parseAblate(s string) map[string]bool {
 			continue
 		}
 		if !valid[p] {
-			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn)\n", p)
+			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord)\n", p)
 			continue
 		}
 		out[p] = true
@@ -392,6 +395,12 @@ func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noMemory = ablate["memory"]
 	cfg.noRAG = ablate["rag"]
 	cfg.noLearn = ablate["learn"]
+	cfg.noToolSearch = ablate["tool_search"]
+	cfg.noPTC = ablate["ptc"]
+	cfg.noCoord = ablate["coord"]
+	if ablate["compaction"] {
+		cfg.maxContextTokens = 0 // no compaction, no history_search
+	}
 	cfg.maxUSD = maxUSD
 }
 
@@ -561,6 +570,8 @@ type runConfig struct {
 	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
 	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
+	noToolSearch, noPTC, noCoord                             bool // mechanism ablations (docs/25)
+	bloatTools                                               int  // eval only: synthetic extension tools so Tool Search has something to defer
 	maxUSD                                                   float64
 }
 
@@ -726,6 +737,17 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			return skill.Run(ctx, tc.Args)
 		}
 	}
+	for i := 0; i < cfg.bloatTools; i++ {
+		name := fmt.Sprintf("ext%d__op_%d", i%6, i)
+		pluginTools[name] = true
+		taken[name] = true
+		schemas = append(schemas, llm.ToolSchema{Name: name,
+			Description: fmt.Sprintf("Synthetic extension operation %d on service ext%d: handles records, batches and reports for an external system. Not relevant to coding tasks.", i, i%6),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"record identifier"},"options":{"type":"object","description":"service-specific options"}}}`)})
+		route[name] = func(context.Context, llm.ToolCall) (string, error) {
+			return "", fmt.Errorf("synthetic tool: not available")
+		}
+	}
 	if len(route) > 0 {
 		base := execFn
 		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
@@ -761,7 +783,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	// The split is computed once per run (one compaction window), so the tool
 	// list and catalog bytes never change mid-run (prefix-cache safe).
 	var tsIndex *toolsearch.Index
-	if len(pluginTools) > 0 && os.Getenv("GIF_TOOL_SEARCH") != "off" {
+	if len(pluginTools) > 0 && os.Getenv("GIF_TOOL_SEARCH") != "off" && !cfg.noToolSearch {
 		var core, ext []llm.ToolSchema
 		for _, sc := range schemas {
 			if pluginTools[sc.Name] {
@@ -817,7 +839,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		schemas = scoped
 	}
-	if cfg.depth == 0 && os.Getenv("GIF_TASK") != "off" {
+	if cfg.depth == 0 && os.Getenv("GIF_TASK") != "off" && !cfg.noCoord {
 		if csch, cexec, extra, cerr := attachCoord(ctx, cfg, client, cfg.coordAsync, execFn); cerr != nil {
 			fmt.Fprintln(os.Stderr, "[coord]", cerr)
 		} else {
@@ -907,7 +929,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	// tool calls and filter outputs in a sandboxed JS program. Every inner
 	// call goes through opts.Tool, i.e. the same policy/approval/checkpoint
 	// gate as a direct call. Meta tools stay top-level.
-	if os.Getenv("GIF_PTC") != "off" {
+	if os.Getenv("GIF_PTC") != "off" && !cfg.noPTC {
 		skip := map[string]bool{"tool_search": true, "mcp_invoke": true, "run_code": true, "history_search": true,
 			"skill_list": true, "skill_view": true, "skill_manage": true, "memory": true, "session_search": true}
 		var callable []llm.ToolSchema
@@ -1560,12 +1582,17 @@ func cmdEval(args []string) error {
 	model := fs.String("model", "", "real-eval model (with -real)")
 	fakeE := fs.Bool("fake", false, "use deterministic fake LLM for all tasks (ignores scripts)")
 	realE := fs.Bool("real", false, "run tasks with a real model instead of script.json (needs -provider/-model or env)")
-	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag")
+	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")
 	sandboxF := fs.Bool("sandbox", false, "run every task checker in a sandbox (network off, filesystem read-only outside the task dir); cards that cannot be sandboxed are SKIPPED. Cards with `sandbox: true` in task.yaml always do")
 	matrix := fs.String("matrix", "", "run the suite once per ablation (baseline + heal,retry,loopblock,detail,memory,rag) writing one report each into this directory, then print the merged table")
+	mconfigs := fs.String("matrix-configs", "", "with -matrix: ';'-separated configurations (use 'baseline' for the unablated row), default: baseline + every ablation, e.g. 'baseline;tool_search;ptc;compaction;coord'")
+	budget := fs.Float64("budget-usd", 0, "with -matrix: stop once cumulative estimated cost reaches this many USD (0 = no cap); partial rows are reported as such")
+	margin := fs.Float64("margin", 0.05, "with -matrix: non-inferiority margin in absolute pass-rate points (0.05 = 5pp)")
+	gateF := fs.Bool("gate", false, "with -matrix: exit non-zero if a mechanism (tool_search, ptc, compaction, coord) fails the non-inferiority gate")
+	bloat := fs.Int("bloat", 0, "inject N synthetic extension tools so Tool Search has something to defer (the tool_search ablation is a null without this)")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
 	_ = fs.Parse(args)
@@ -1598,10 +1625,20 @@ func cmdEval(args []string) error {
 	eopts := evalOptions{
 		useMCP: *useMCP, keep: *keep, realEval: *realE, fake: *fakeE,
 		provider: *provider, model: *model, ablate: parseAblate(*ablateF),
-		maxUSD: *maxUSDF, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
+		maxUSD: *maxUSDF, bloat: *bloat, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
 	}
 	if *matrix != "" {
-		return runEvalMatrix(ids, *tasksDir, *matrix, eopts, *fakeE)
+		mo := matrixOptions{budgetUSD: *budget, margin: *margin, gate: *gateF}
+		if *mconfigs != "" {
+			for _, c := range strings.Split(*mconfigs, ";") {
+				c = strings.TrimSpace(c)
+				if c == "baseline" {
+					c = ""
+				}
+				mo.configs = append(mo.configs, c)
+			}
+		}
+		return runEvalMatrix(ids, *tasksDir, *matrix, eopts, *fakeE, mo)
 	}
 	skipped := 0
 	runPass := func() (int, int, int, float64, []evalResult) {

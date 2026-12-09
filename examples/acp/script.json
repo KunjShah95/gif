@@ -1,0 +1,5 @@
+[
+  {"ToolCalls": [{"Name": "write_file", "Args": {"path": "hello.txt", "content": "hello from the ACP reference client\n"}}]},
+  {"ToolCalls": [{"Name": "run_command", "Args": {"command": "curl https://api.example.com/health"}}]},
+  {"Text": "Wrote hello.txt; the network call was left to the editor to approve."}
+]

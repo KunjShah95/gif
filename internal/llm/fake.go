@@ -23,7 +23,13 @@ func (f *Fake) Complete(_ context.Context, req Request) (Response, error) {
 	f.calls++
 	r := f.Script[i]
 	if r.Usage.TokensIn == 0 {
-		r.Usage.TokensIn = len(req.System) / 4
+		// Declared tool schemas are part of the prompt a real provider bills,
+		// so count them: otherwise Tool Search ablations read as free.
+		chars := len(req.System)
+		for _, t := range req.Tools {
+			chars += len(t.Name) + len(t.Description) + len(t.Parameters)
+		}
+		r.Usage.TokensIn = chars / 4
 	}
 	return r, nil
 }

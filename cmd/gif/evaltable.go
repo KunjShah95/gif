@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,10 +31,27 @@ type tableRow struct {
 	CostUSD                   float64
 	Recovered, Failed         int
 	CostPerSuccess, PassRatio float64
+	Cached                    float64 // provider-reported cache-hit input tokens
+	Lo, Hi                    float64 // Wilson 95% interval on the pass rate
+	Ablate                    string
+}
+
+// wilson returns the 95% Wilson score interval for k successes in n trials.
+func wilson(k, n int) (float64, float64) {
+	if n == 0 {
+		return 0, 0
+	}
+	const z = 1.96
+	p := float64(k) / float64(n)
+	nf := float64(n)
+	den := 1 + z*z/nf
+	centre := (p + z*z/(2*nf)) / den
+	half := z * math.Sqrt(p*(1-p)/nf+z*z/(4*nf*nf)) / den
+	return math.Max(0, centre-half), math.Min(1, centre+half)
 }
 
 func summarize(r evalReport) tableRow {
-	row := tableRow{Config: "baseline", Mode: "real model"}
+	row := tableRow{Config: "baseline", Mode: "real model", Ablate: r.Ablate}
 	if r.Ablate != "" {
 		row.Config = "−" + strings.ReplaceAll(r.Ablate, ",", " −")
 	}
@@ -51,6 +69,7 @@ func summarize(r evalReport) tableRow {
 		row.Turns += float64(x.Turns)
 		row.Tokens += float64(x.TokensIn + x.TokensOut)
 		row.Tau += x.Tau
+		row.Cached += float64(x.CachedIn)
 		row.CostUSD += x.CostUSD
 		if x.Pass {
 			row.Pass++
@@ -61,6 +80,7 @@ func summarize(r evalReport) tableRow {
 	}
 	if row.Tasks > 0 {
 		row.PassRatio = float64(row.Pass) / float64(row.Tasks)
+		row.Lo, row.Hi = wilson(row.Pass, row.Tasks)
 		row.Turns /= float64(row.Tasks)
 	}
 	if row.Pass > 0 {
@@ -91,8 +111,8 @@ func renderTable(reports []evalReport) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("| mode | configuration | pass | pass rate | turns/task | tokens | τ (weighted) | USD | recovered | $/success | Δ pass vs baseline |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | Δ pass vs baseline |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range rows {
 		delta := "—"
 		if bs, ok := base[r.Mode]; ok && r.Config != "baseline" {
@@ -108,8 +128,14 @@ func renderTable(reports []evalReport) string {
 		if r.Pass > 0 && r.CostUSD > 0 {
 			cps = fmt.Sprintf("$%.4f", r.CostPerSuccess)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% | %.1f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
-			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Turns, r.Tokens, r.Tau, r.CostUSD, r.Recovered, cps, delta)
+		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
+			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, delta)
+	}
+	for _, r := range rows {
+		if r.Tasks > 0 && r.Tasks < 20 {
+			b.WriteString(fmt.Sprintf("\n> %d tasks per configuration: intervals are wide; a difference of a few tasks is not significant.\n", r.Tasks))
+			break
+		}
 	}
 	return b.String()
 }
@@ -159,26 +185,43 @@ func cmdEvalTable(args []string) error {
 
 // matrixConfigs are the ablation columns of the report (docs/25): the
 // baseline plus each healing layer switched off on its own.
-var matrixConfigs = []string{"", "heal", "retry", "loopblock", "detail", "memory", "rag"}
+var matrixConfigs = []string{"", "heal", "retry", "loopblock", "detail", "memory", "rag", "tool_search", "ptc", "compaction", "coord"}
+
+// mechanismConfigs are the report mechanisms the non-inferiority gate covers.
+var mechanismConfigs = map[string]bool{"tool_search": true, "ptc": true, "compaction": true, "coord": true}
 
 // runEvalMatrix runs every task once per configuration, writes one JSON
 // report per configuration into dir, and prints the merged markdown table.
-func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bool) error {
+func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bool, mo matrixOptions) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	configs := matrixConfigs
+	if len(mo.configs) > 0 {
+		configs = mo.configs
+	}
 	var reps []evalReport
-	for _, cfgName := range matrixConfigs {
-		opts := base
-		opts.ablate = parseAblate(cfgName)
-		rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(base.provider), Model: modelName(base.model)}
+	spent := 0.0
+	for _, cfgName := range configs {
 		label := cfgName
 		if label == "" {
 			label = "baseline"
 		}
+		if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
+			fmt.Fprintf(os.Stderr, "[matrix] budget $%.2f reached (spent $%.4f); skipping %s and the remaining configurations\n", mo.budgetUSD, spent, label)
+			break
+		}
+		opts := base
+		opts.ablate = parseAblate(cfgName)
+		rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(base.provider), Model: modelName(base.model)}
 		fmt.Fprintf(os.Stderr, "[matrix] %s …\n", label)
 		for _, id := range ids {
+			if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
+				fmt.Fprintf(os.Stderr, "[matrix] budget reached mid-configuration; %s is partial (%d/%d tasks)\n", label, len(rep.Results), len(ids))
+				break
+			}
 			r := evalOneFull(id, filepath.Join(tasksDir, id), opts)
+			spent += r.CostUSD
 			if r.Pass {
 				rep.Passed++
 			}
@@ -191,6 +234,92 @@ func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bo
 		reps = append(reps, rep)
 	}
 	t := renderTable(reps)
+	gate := noninferiority(reps, mo.margin)
+	t += renderGate(gate)
 	fmt.Print(t)
-	return os.WriteFile(filepath.Join(dir, "table.md"), []byte(t), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, "table.md"), []byte(t), 0o644); err != nil {
+		return err
+	}
+	if mo.gate {
+		for _, g := range gate {
+			if !g.OK {
+				return fmt.Errorf("non-inferiority gate failed for %s", g.Mechanism)
+			}
+		}
+	}
+	return nil
+}
+
+// matrixOptions controls an ablation matrix run.
+type matrixOptions struct {
+	configs   []string // ablation configs ("" = baseline); default matrixConfigs
+	budgetUSD float64  // stop starting work once cumulative estimated cost reaches this (0 = off)
+	margin    float64  // non-inferiority margin, absolute pass-rate points (0.05 = 5pp)
+	gate      bool     // exit non-zero when a mechanism fails the gate
+}
+
+// gateRow is one non-inferiority verdict for a mechanism.
+type gateRow struct {
+	Mechanism string
+	OnPass    int
+	OffPass   int
+	Tasks     int
+	Margin    float64
+	OK        bool
+	Note      string
+}
+
+// noninferiority checks, per mechanism, that the mechanism ON (baseline) does
+// not lower the pass rate below the OFF row's rate minus margin (absolute, e.g.
+// 0.05 = 5 points). It is a point-estimate gate: with few tasks it cannot
+// prove non-inferiority, and says so.
+func noninferiority(reports []evalReport, margin float64) []gateRow {
+	var base *tableRow
+	rows := make([]tableRow, len(reports))
+	for i, r := range reports {
+		rows[i] = summarize(r)
+		if rows[i].Ablate == "" {
+			b := rows[i]
+			base = &b
+		}
+	}
+	if base == nil || base.Tasks == 0 {
+		return nil
+	}
+	var out []gateRow
+	for _, r := range rows {
+		if !mechanismConfigs[r.Ablate] || r.Tasks == 0 {
+			continue
+		}
+		g := gateRow{Mechanism: r.Ablate, OnPass: base.Pass, OffPass: r.Pass, Tasks: base.Tasks, Margin: margin}
+		g.OK = base.PassRatio >= r.PassRatio-margin
+		switch {
+		case !g.OK:
+			g.Note = "mechanism ON lowers the pass rate beyond the margin"
+		case base.Tasks < 20:
+			g.Note = fmt.Sprintf("passes, but %d tasks cannot establish non-inferiority at this margin", base.Tasks)
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+func renderGate(rows []gateRow) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nNon-inferiority gate (mechanism ON must not lower pass rate by more than %.0f points):\n", rows[0].Margin*100)
+	for _, g := range rows {
+		verdict := "PASS"
+		if !g.OK {
+			verdict = "FAIL"
+		}
+		fmt.Fprintf(&b, "- %-12s on %d/%d vs off %d/%d: %s", g.Mechanism, g.OnPass, g.Tasks, g.OffPass, g.Tasks, verdict)
+		if g.Note != "" {
+			b.WriteString(" — " + g.Note)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

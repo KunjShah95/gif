@@ -67,6 +67,10 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "sessions":
 		err = cmdSessions(os.Args[2:])
+	case "stats":
+		err = cmdStats(os.Args[2:])
+	case "mcp":
+		err = cmdMCP(os.Args[2:])
 	case "privacy":
 		err = cmdPrivacy(os.Args[2:])
 	case "update":
@@ -117,6 +121,8 @@ Usage:
   gif serve-mcp [-workspace DIR]
   gif restore [-workspace DIR] -run RUNID -seq N
   gif sessions [-workspace DIR] [-json]   list past runs (all local, resumable)
+  gif stats [-workspace DIR] [-json]      token, cost and token-savings totals across runs
+  gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device
   gif update [-check]                   check GitHub releases for a newer gif
   gif providers                     list LLM providers (OpenAI-compatible)
@@ -284,7 +290,7 @@ func maxUSDBudget() float64 {
 
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
 func parseAblate(s string) map[string]bool {
-	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true}
+	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true}
 	out := map[string]bool{}
 	for _, part := range strings.Split(s, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -292,7 +298,7 @@ func parseAblate(s string) map[string]bool {
 			continue
 		}
 		if !valid[p] {
-			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag)\n", p)
+			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune)\n", p)
 			continue
 		}
 		out[p] = true
@@ -304,6 +310,7 @@ func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noRetry = ablate["heal"] || ablate["retry"]
 	cfg.noLoopBlock = ablate["heal"] || ablate["loopblock"]
 	cfg.noDetail = ablate["detail"]
+	cfg.noPrune = ablate["heal"] || ablate["prune"]
 	cfg.noMemory = ablate["memory"]
 	cfg.noRAG = ablate["rag"]
 	cfg.maxUSD = maxUSD
@@ -454,8 +461,8 @@ type runConfig struct {
 	onDelta          func(turn int, text string) // stream fragments to the TUI
 	approveFn        func(tool, reason, args string) bool
 	// Ablations + cost budget (eval harness, docs/25)
-	noRetry, noLoopBlock, noDetail, noMemory, noRAG bool
-	maxUSD                                          float64
+	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
+	maxUSD                                                   float64
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
@@ -622,6 +629,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoRetry:          cfg.noRetry,
 		NoLoopBlock:      cfg.noLoopBlock,
 		NoDetail:         cfg.noDetail,
+		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Tool:             gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn),
 		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),

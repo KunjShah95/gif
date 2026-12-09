@@ -819,3 +819,19 @@ func TestSessionsDialogNeedsRuns(t *testing.T) {
 		t.Fatal("no picker expected without sessions")
 	}
 }
+
+func TestMCPDialogListsConfiguredServers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gif.yaml"), []byte("mcp_servers:\n  - docs: http://127.0.0.1:9000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: dir}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	m = chord(t, m, 'p')
+	v := ansi.Strip(m.View())
+	if !strings.Contains(v, "docs") || !strings.Contains(v, "http://127.0.0.1:9000") {
+		t.Fatalf("MCP dialog should list gif.yaml servers:\n%s", v)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/KunjShah95/gif/internal/commands"
+	"github.com/KunjShah95/gif/internal/config"
 )
 
 // This file holds the GIF-style session screen extras: leader-chord
@@ -60,6 +61,21 @@ func (m *Model) openMCPDialog() {
 			state = "on (tools run through an MCP subprocess)"
 		}
 		lines = append(lines, fg(theme.Muted).Render("mcp       ")+fg(theme.Text).Render(state), "")
+	}
+	if m.cmdState != nil && m.cmdState.Workspace != "" {
+		if cfg, err := config.Load(m.cmdState.Workspace); err == nil && len(cfg.MCPServers) > 0 {
+			lines = append(lines, fg(theme.Accent).Render("configured servers (gif.yaml)"))
+			for _, sv := range cfg.MCPServers {
+				spec := sv.URL
+				if spec == "" {
+					spec = strings.TrimSpace(sv.Command + " " + strings.Join(sv.Args, " "))
+				}
+				lines = append(lines, fg(theme.Text).Render("  "+padRight(sv.Name, 14))+fg(theme.Muted).Render(truncate(spec, 56)))
+			}
+			lines = append(lines, "")
+		} else if err == nil {
+			lines = append(lines, fg(theme.Muted).Render("no external servers · add one: gif mcp add NAME CMD|URL"), "")
+		}
 	}
 	res, _ := commands.Execute(context.Background(), &commands.State{}, commands.Callbacks{}, "/tools")
 	for _, ln := range strings.Split(strings.TrimSpace(res.Output), "\n") {

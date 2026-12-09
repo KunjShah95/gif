@@ -58,6 +58,12 @@ type Options struct {
 	SystemAppend     string        // e.g. sleep-consolidation lessons context
 	History          []llm.Message // prior session turns (user/assistant), oldest first
 	MaxContextTokens int           // >0: compact middle history beyond this estimate (0 = off)
+	// PruneProtectTokens keeps this many tokens of the most recent tool
+	// output verbatim and replaces older tool outputs with a one-line stub
+	// (token saving; the full output stays in the transcript store).
+	// 0 uses DefaultPruneProtect; negative disables pruning.
+	PruneProtectTokens int
+	NoPrune            bool // ablation switch: never prune
 	// Ablation switches (eval harness): disable individual healing layers
 	// to measure their contribution. Zero values = healing on (default).
 	NoRetry     bool // no transient-error retries in completeWithRetry
@@ -211,6 +217,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out})
 			msgs = append(msgs, llm.Message{Role: "tool", Content: out})
 		}
+		msgs = pruneOldToolOutputs(msgs, opts, turn)
 		msgs = maybeCompact(msgs, opts, turn)
 		if opts.CheckAfterTurns {
 			if passed, _ := check(); passed {
@@ -309,6 +316,58 @@ func maybeCompact(msgs []llm.Message, opts Options, turn int) []llm.Message {
 	opts.emit("heal", map[string]any{"turn": turn, "action": "compaction", "before_est": before, "omitted": len(msgs) - 6})
 	out := append(head, llm.Message{Role: "user", Content: summary})
 	return append(out, tail...)
+}
+
+// DefaultPruneProtect is how many tokens of recent tool output stay verbatim.
+const DefaultPruneProtect = 12000
+
+// minPruneSavings avoids churn: pruning only runs when it would free at least
+// this many tokens (cheaper than rewriting history every turn for a few bytes).
+const minPruneSavings = 2000
+
+const prunedMarker = "[older tool output pruned to save tokens: "
+
+// pruneOldToolOutputs walks history newest-to-oldest, keeps the most recent
+// PruneProtectTokens of tool output intact, and replaces older tool outputs
+// with a stub holding only the first line. It is deterministic and never
+// touches user/assistant text or the system prompt, so the cached prefix and
+// the model's own reasoning are unchanged.
+func pruneOldToolOutputs(msgs []llm.Message, opts Options, turn int) []llm.Message {
+	if opts.NoPrune || opts.PruneProtectTokens < 0 {
+		return msgs
+	}
+	protect := opts.PruneProtectTokens
+	if protect == 0 {
+		protect = DefaultPruneProtect
+	}
+	kept, saved := 0, 0
+	type cand struct{ idx, tokens int }
+	var cands []cand
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role != "tool" || strings.HasPrefix(m.Content, prunedMarker) {
+			continue
+		}
+		t := len(m.Content) / 4
+		if kept < protect {
+			kept += t
+			continue
+		}
+		stub := prunedMarker + firstLineOf(m.Content) + "]"
+		if gain := t - len(stub)/4; gain > 0 {
+			cands = append(cands, cand{i, gain})
+			saved += gain
+		}
+	}
+	if saved < minPruneSavings {
+		return msgs
+	}
+	out := append([]llm.Message{}, msgs...)
+	for _, c := range cands {
+		out[c.idx].Content = prunedMarker + firstLineOf(msgs[c.idx].Content) + "]"
+	}
+	opts.emit("heal", map[string]any{"turn": turn, "action": "prune", "pruned": len(cands), "saved_tokens_est": saved})
+	return out
 }
 
 func firstLineOf(s string) string {

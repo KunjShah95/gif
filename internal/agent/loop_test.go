@@ -137,3 +137,48 @@ func TestBudgetCeilingIsGracefulPartial(t *testing.T) {
 		t.Fatalf("got %+v, want partial at turn 2", res)
 	}
 }
+
+func TestPruneOldToolOutputs(t *testing.T) {
+	big := strings.Repeat("x", 40000) // ~10k tokens each
+	msgs := []llm.Message{
+		{Role: "user", Content: "task"},
+		{Role: "tool", Content: "first\n" + big},
+		{Role: "assistant", Content: "thinking"},
+		{Role: "tool", Content: "second\n" + big},
+		{Role: "tool", Content: "third\n" + big},
+	}
+	var events []string
+	opts := Options{PruneProtectTokens: 5000, OnEvent: func(kind string, p map[string]any) {
+		if a, _ := p["action"].(string); kind == "heal" {
+			events = append(events, a)
+		}
+	}}
+	out := pruneOldToolOutputs(msgs, opts, 3)
+	if strings.HasPrefix(out[4].Content, prunedMarker) {
+		t.Fatal("most recent tool output must stay verbatim")
+	}
+	if !strings.HasPrefix(out[1].Content, prunedMarker+"first") || !strings.HasPrefix(out[3].Content, prunedMarker+"second") {
+		t.Fatalf("older tool outputs should be stubbed: %q / %q", out[1].Content[:40], out[3].Content[:40])
+	}
+	if out[0].Content != "task" || out[2].Content != "thinking" {
+		t.Fatal("non-tool messages must be untouched")
+	}
+	if msgs[1].Content == out[1].Content {
+		t.Fatal("input slice must not be mutated")
+	}
+	if len(events) != 1 || events[0] != "prune" {
+		t.Fatalf("expected one prune heal event, got %v", events)
+	}
+	// Idempotent and disableable.
+	if again := pruneOldToolOutputs(out, opts, 4); len(events) != 1 || again[1].Content != out[1].Content {
+		t.Fatal("second pass must be a no-op")
+	}
+	if off := pruneOldToolOutputs(msgs, Options{NoPrune: true}, 3); off[1].Content != msgs[1].Content {
+		t.Fatal("NoPrune must disable pruning")
+	}
+	// Small histories are left alone (below minPruneSavings).
+	small := []llm.Message{{Role: "tool", Content: "a"}, {Role: "tool", Content: "b"}}
+	if got := pruneOldToolOutputs(small, Options{PruneProtectTokens: 1}, 1); got[0].Content != "a" {
+		t.Fatal("tiny savings must not trigger pruning")
+	}
+}

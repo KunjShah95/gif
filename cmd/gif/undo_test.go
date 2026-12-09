@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -37,13 +38,13 @@ func TestSessionControlUndoRedo(t *testing.T) {
 	if err != nil || got != runID {
 		t.Fatalf("undo: %q %v", got, err)
 	}
-	if b, _ := os.ReadFile(file); string(b) != "v0\n" {
+	if b, _ := os.ReadFile(file); strings.ReplaceAll(string(b), "\r\n", "\n") != "v0\n" {
 		t.Fatalf("undo should restore v0, got %q", b)
 	}
 	if _, err := ctl.redoLast("s1"); err != nil {
 		t.Fatalf("redo: %v", err)
 	}
-	if b, _ := os.ReadFile(file); string(b) != "v1\n" {
+	if b, _ := os.ReadFile(file); strings.ReplaceAll(string(b), "\r\n", "\n") != "v1\n" {
 		t.Fatalf("redo should bring back v1, got %q", b)
 	}
 	// A new run invalidates redo.

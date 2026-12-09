@@ -979,7 +979,7 @@ func TestWorktreeSessionLifecycle(t *testing.T) {
 
 	// Workspaces dialog shows each session's directory.
 	m = chord(t, m, 'o')
-	v := ansi.Strip(m.View())
+	v := strings.ReplaceAll(ansi.Strip(m.View()), "\\", "/")
 	if m.dlg == nil || !strings.Contains(v, "/tmp/wt-s2") || !strings.Contains(v, "isolated git worktree") || !strings.Contains(v, "shared workspace") {
 		t.Fatalf("workspaces dialog incomplete:\n%s", v)
 	}

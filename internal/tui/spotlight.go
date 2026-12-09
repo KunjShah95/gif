@@ -121,6 +121,15 @@ func (m *Model) spotItems() []spotItem {
 			out = append(out, s)
 		}
 	}
+	// Themes only appear once the user types something that matches, so
+	// they do not crowd the default list.
+	if q != "" {
+		for _, name := range themeOrder {
+			if match("theme " + name) {
+				out = append(out, spotItem{"theme", "theme: " + name, "switch theme", name})
+			}
+		}
+	}
 	if len(out) > 12 {
 		out = out[:12]
 	}
@@ -229,6 +238,8 @@ func (m *Model) spotActivate() tea.Cmd {
 	case "session":
 		m.reopenSession(it.value)
 		return nil
+	case "theme":
+		return m.applyTheme(it.value)
 	}
 	return nil
 }

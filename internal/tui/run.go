@@ -590,6 +590,10 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m.quit()
 		case "enter":
+			if sel, ok := m.picker.Selected(); ok && m.pickKind == "theme" {
+				m.pickMode = false
+				return m, m.applyTheme(sel.Value)
+			}
 			if sel, ok := m.picker.Selected(); ok && m.cmdState != nil {
 				if m.pickKind == "provider" {
 					m.cmdState.Provider = sel.Value
@@ -627,7 +631,7 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if k == "ctrl+x" && !m.searching && m.cmdState != nil {
 		m.leader = true
-		return m, m.showToast("leader: n new · l sessions · m models · b sidebar · a plan · h help · x clear queue · q quit", false)
+		return m, m.showToast("leader: n new · l sessions · m models · t theme · b sidebar · a plan · h help · x clear queue · q quit", false)
 	}
 	if IsToggleKey(k) {
 		m.console.Toggle()

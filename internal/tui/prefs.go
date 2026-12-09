@@ -16,6 +16,7 @@ type Prefs struct {
 	Provider string   `json:"provider,omitempty"`
 	Model    string   `json:"model,omitempty"`
 	History  []string `json:"history,omitempty"`
+	Theme    string   `json:"theme,omitempty"`
 }
 
 const maxHistory = 50
@@ -77,6 +78,9 @@ func savePrefs(p Prefs) {
 // The saved model is only reused together with its provider.
 func ApplyPrefs(s *commands.State) {
 	p := LoadPrefs()
+	if p.Theme != "" {
+		SetTheme(p.Theme)
+	}
 	if s.Provider == "" && p.Provider != "" {
 		s.Provider = p.Provider
 		if s.Model == "" {

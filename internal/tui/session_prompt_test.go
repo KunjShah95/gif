@@ -615,3 +615,44 @@ func TestLeaderChords(t *testing.T) {
 		t.Fatal("unknown chord should cancel the leader")
 	}
 }
+
+func TestThemeSwitchRebuildsStyles(t *testing.T) {
+	prev := prefsPath
+	prefsFile := filepath.Join(t.TempDir(), "tui.json")
+	prefsPath = func() string { return prefsFile }
+	defer func() { prefsPath = prev; SetTheme("opencode") }()
+
+	if SetTheme("nope") {
+		t.Fatal("unknown theme must be rejected")
+	}
+	if !SetTheme("nord") || theme.Accent != "#88C0D0" || activeTheme != "nord" {
+		t.Fatalf("nord not applied: %v %s", theme.Accent, activeTheme)
+	}
+	if got := headerStyle.GetForeground(); got != lipgloss.Color("#88C0D0") {
+		t.Fatalf("cached style not rebuilt: %v", got)
+	}
+	for _, n := range themeOrder {
+		if _, ok := themes[n]; !ok {
+			t.Fatalf("themeOrder lists %q with no palette", n)
+		}
+	}
+
+	// ctrl+x t opens the picker; enter applies and persists.
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: t.TempDir()}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	out, _ = m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'t'}})
+	m = out.(Model)
+	if !m.pickMode || m.pickKind != "theme" {
+		t.Fatal("leader+t should open the theme picker")
+	}
+	m.picker.SelectValue("dracula")
+	out, _ = m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if activeTheme != "dracula" || LoadPrefs().Theme != "dracula" {
+		t.Fatalf("theme not applied/persisted: %s %q", activeTheme, LoadPrefs().Theme)
+	}
+}

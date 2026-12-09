@@ -103,4 +103,12 @@ GIF's run screen now works the same way (`session_prompt.go`):
 Press `ctrl+x`, then: `n` new session view, `l` sessions, `m` models (both
 open the palette), `b` toggle sidebar, `a` toggle plan mode, `h` help,
 `x` clear queued tasks (the old plain `ctrl+x`), `q` quit. Any other key
-cancels the leader. Theme switching is still not implemented.
+cancels the leader.
+
+`ctrl+x t` opens a theme picker (also Spotlight: type `theme`). Seven built-in
+palettes (`opencode`, `tokyonight`, `nord`, `dracula`, `gruvbox`, `catppuccin`,
+`solarized`) are original token sets named after OpenCode's built-in themes;
+the choice is saved in `tui.json` and restored at startup. Implementation:
+`theme` is a mutable palette and `SetTheme` rebuilds the cached styles.
+Studied (MIT) `anomalyco/opencode` `packages/tui` keybind and theme config;
+no code was copied, the Go implementation is independent.

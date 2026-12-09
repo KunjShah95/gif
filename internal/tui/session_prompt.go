@@ -16,8 +16,6 @@ import (
 	"github.com/KunjShah95/gif/internal/llm"
 )
 
-var userMsgStyle = lipgloss.NewStyle().Background(theme.SelBg).Foreground(theme.Text).Padding(0, 1)
-
 // Persistent session prompt (OpenCode-style): the Task box stays docked at
 // the bottom of the run screen forever. Submit a task -> it runs above ->
 // focus returns to the box for the next task. Typing while a run is active
@@ -118,7 +116,9 @@ func (m *Model) enterRunPicker(label string, opts []Option, kind string) {
 	m.picker = NewSelect(opts)
 	m.picker.Filterable = len(opts) > 8
 	if m.cmdState != nil {
-		if kind == "provider" {
+		if kind == "theme" {
+			m.picker.SelectValue(activeTheme)
+		} else if kind == "provider" {
 			m.picker.SelectValue(m.cmdState.Provider)
 		} else {
 			m.picker.SelectValue(m.cmdState.Model)
@@ -127,6 +127,25 @@ func (m *Model) enterRunPicker(label string, opts []Option, kind string) {
 	m.pickMode = true
 	m.pickKind = kind
 	m.pickLbl = label
+}
+
+func themeOptionsList() []Option {
+	var out []Option
+	for _, n := range themeOrder {
+		out = append(out, Option{Name: n, Desc: "", Value: n})
+	}
+	return out
+}
+
+// applyTheme switches the palette, remembers it, and reports via toast.
+func (m *Model) applyTheme(name string) tea.Cmd {
+	if !SetTheme(name) {
+		return m.showToast("unknown theme: "+name, true)
+	}
+	prefs := LoadPrefs()
+	prefs.Theme = name
+	savePrefs(prefs)
+	return m.showToast("theme: "+name, false)
 }
 
 func providerOptionsList() []Option {
@@ -198,7 +217,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x …", "leader: n new · l sessions · m models · b sidebar · a plan · h help · x clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · l sessions · m models · t theme · b sidebar · a plan · h help · x clear queue · q quit"),
 		row("↑↓", "scroll · history in prompt"),
 		row("`", "debug console"),
 		row("?", "this help"),
@@ -703,6 +722,9 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 		return m, m.showToast("new session view", false)
 	case "l", "m":
 		return m, m.openSpotlight()
+	case "t":
+		m.enterRunPicker("Themes", themeOptionsList(), "theme")
+		return m, nil
 	case "b":
 		m.sideHidden = !m.sideHidden
 		m.layout()

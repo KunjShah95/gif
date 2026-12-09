@@ -5,6 +5,24 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+### Added — MiniMax Code report mechanisms and Claude Code parity
+- **Token layer:** Tool Search (extension tool schemas deferred behind `tool_search` + `mcp_invoke` past a token budget, frozen catalog, lossless argument repair), history archive with `history_search`, soft compaction at 60% of the window with a ≤500-token constraint ledger, skill catalog budget with usage decay, cache-aware weighted tokens τ (cached×0.2, output×4) and prefix-drift detection in `gif eval`.
+- **Programmatic tool calling:** `run_code` runs a sandboxed JavaScript program (pure-Go interpreter, no fs/net/process) that calls `tools.X()` / `tools.parallel()`; every inner call goes through the same policy gate; errors are values; timeout, call and output caps. `GIF_PTC=off` disables.
+- **Attention layer:** `task` (isolated sub-agent) and, with `-coord`, background `task_create/list/report/cancel/retry/review` with a FIFO queue (≤3 running, ≤20 queued), ledger, `<task-report>` head/tail truncation, restart recovery with delivery watermarks, reviewer sessions, and `-worker-model` two-model routing.
+- **Claude Code parity:** `AGENTS.md` / `CLAUDE.md` / `GIF.md` loading with `@imports`; `PreToolUse` / `PostToolUse` hooks (`~/.gif/hooks.json`; workspace hooks need `-trust-config`); custom slash commands in `.gif/commands/*.md`; `/compact`, `/init`, `/review`, `/cost`; headless `gif run -p … -output-format json|stream-json`; `-allow-tools` / `-deny-tools`.
+- TUI `/restore <run-id> [seq]` (confirmed rollback + transcript resume) — closes #19.
+- `gif doctor` shows applied vs ignored `gif.yaml` fields; trust model documented — closes #20.
+- A2A `pushNotificationUrl` webhook (one terminal event; https/loopback only, SSRF guard) — closes #18.
+- Homebrew/Scoop/Winget manifests rendered from signed checksums (`gif packaging`), uploaded by the release workflow — closes #17.
+- Eval: T20 card, hostile-input audit assertions (T15/T16) and tiny-window T17, sandboxed checkers for untrusted cards (`-sandbox`, SKIP when unavailable), ablation matrix (`gif eval -matrix`, `gif evaltable`) with honest null results — closes #5 #23 #24 #25.
+
+### Changed
+- Go toolchain 1.27.4; modules updated within their stable lines; GitHub Actions bumped (checkout/setup-go/goreleaser v7, cosign-installer v4.1.4, GoReleaser `~> v2`); site `next` 16.5.1 — closes #27.
+
+### Fixed
+- Runs in workspaces without a checker no longer end after the first tool call (per-turn checking now requires a real checker).
+- Learned `SKILL.md` directories no longer trigger plugin-collision warnings.
+
 ### Added
 - Self-improvement (docs/30): agent-authored skills (`skill_manage`,
   `skill_view`, `gif skills`), curated memory (`memory`), `session_search`,

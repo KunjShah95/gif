@@ -39,6 +39,7 @@ import (
 	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
+	"github.com/KunjShah95/gif/internal/packaging"
 	"github.com/KunjShah95/gif/internal/plugins"
 	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/ptc"
@@ -106,6 +107,8 @@ func main() {
 		err = cmdTTS(os.Args[2:])
 	case "stt":
 		err = cmdSTT(os.Args[2:])
+	case "packaging":
+		err = cmdPackaging(os.Args[2:])
 	case "version", "--version":
 		fmt.Println(version)
 	default:
@@ -149,6 +152,7 @@ Usage:
   gif sleep                         sleep-time consolidation -> lessons.json
   gif a2a-card                      print this agent's A2A Agent Card
   gif serve-a2a [-port N]           serve GIF as an A2A agent (HTTP)
+  gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests
   gif delegate -url URL -task "..." delegate a task to an A2A agent
   gif run -plan -task "..."         plan-and-execute multi-step run
 
@@ -2155,4 +2159,37 @@ func containsID(list, id string) bool {
 		}
 	}
 	return false
+}
+
+// cmdPackaging renders the package-manager manifests for a release from its
+// checksums.txt (used by the release workflow; see docs/21).
+func cmdPackaging(args []string) error {
+	fs := flag.NewFlagSet("packaging", flag.ExitOnError)
+	ver := fs.String("version", version, "release version (e.g. 0.9.0 or v0.9.0)")
+	sumsPath := fs.String("checksums", "dist/checksums.txt", "goreleaser checksums.txt")
+	out := fs.String("out", "dist/packaging", "output directory")
+	_ = fs.Parse(args)
+	data, err := os.ReadFile(*sumsPath)
+	if err != nil {
+		return err
+	}
+	sums, err := packaging.ParseChecksums(string(data))
+	if err != nil {
+		return err
+	}
+	files, err := packaging.Render(*ver, sums)
+	if err != nil {
+		return err
+	}
+	for name, body := range files {
+		p := filepath.Join(*out, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			return err
+		}
+		fmt.Println("wrote", p)
+	}
+	return nil
 }

@@ -1,0 +1,33 @@
+{
+    "version": "{{.Version}}",
+    "description": "Go coding agent harness: verifiable, self-healing, policy-gated",
+    "homepage": "https://github.com/KunjShah95/gif",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_windows_amd64.zip",
+            "hash": "{{.SHA.windows_amd64}}"
+        },
+        "arm64": {
+            "url": "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_windows_arm64.zip",
+            "hash": "{{.SHA.windows_arm64}}"
+        }
+    },
+    "bin": "gif.exe",
+    "checkver": {
+        "github": "https://github.com/KunjShah95/gif"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/KunjShah95/gif/releases/download/v$version/gif_$version_windows_amd64.zip"
+            },
+            "arm64": {
+                "url": "https://github.com/KunjShah95/gif/releases/download/v$version/gif_$version_windows_arm64.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/checksums.txt"
+        }
+    }
+}

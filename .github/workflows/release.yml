@@ -38,3 +38,13 @@ jobs:
             cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
             gh release upload "${GITHUB_REF_NAME}" "$f.sigstore.json" --clobber
           done
+      - name: Render package-manager manifests (Homebrew/Scoop/Winget)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/gif packaging -version "${GITHUB_REF_NAME}" -checksums dist/checksums.txt -out dist/packaging
+          for f in dist/packaging/homebrew/gif.rb dist/packaging/scoop/gif.json dist/packaging/winget/KunjShah95.Gif.yaml; do
+            gh release upload "${GITHUB_REF_NAME}" "$f" --clobber
+          done

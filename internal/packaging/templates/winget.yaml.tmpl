@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: KunjShah95.Gif
+PackageVersion: {{.Version}}
+PackageLocale: en-US
+Publisher: KunjShah95
+PackageName: GIF
+License: MIT
+ShortDescription: Go coding agent harness: verifiable, self-healing, policy-gated
+PackageUrl: https://github.com/KunjShah95/gif
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: gif.exe
+        PortableCommandAlias: gif
+    InstallerUrl: https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_windows_amd64.zip
+    InstallerSha256: {{.SHA256Upper.windows_amd64}}
+  - Architecture: arm64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: gif.exe
+        PortableCommandAlias: gif
+    InstallerUrl: https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_windows_arm64.zip
+    InstallerSha256: {{.SHA256Upper.windows_arm64}}
+ManifestType: singleton
+ManifestVersion: 1.6.0

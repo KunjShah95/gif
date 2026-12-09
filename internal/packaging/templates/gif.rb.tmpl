@@ -1,0 +1,34 @@
+class Gif < Formula
+  desc "Go coding agent harness: verifiable, self-healing, policy-gated"
+  homepage "https://github.com/KunjShah95/gif"
+  version "{{.Version}}"
+  license "MIT"
+
+  on_macos do
+    if Hardware::CPU.arm?
+      url "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_darwin_arm64.tar.gz"
+      sha256 "{{.SHA.darwin_arm64}}"
+    else
+      url "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_darwin_amd64.tar.gz"
+      sha256 "{{.SHA.darwin_amd64}}"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_linux_arm64.tar.gz"
+      sha256 "{{.SHA.linux_arm64}}"
+    else
+      url "https://github.com/KunjShah95/gif/releases/download/v{{.Version}}/gif_{{.Version}}_linux_amd64.tar.gz"
+      sha256 "{{.SHA.linux_amd64}}"
+    end
+  end
+
+  def install
+    bin.install "gif"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/gif version")
+  end
+end

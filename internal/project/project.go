@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/KunjShah95/gif/internal/pack"
 )
 
 var instructionNames = []string{"AGENTS.md", "CLAUDE.md", "GIF.md"}
@@ -152,6 +154,17 @@ func LoadHooks(root, home string, trustWorkspace bool) (Hooks, []string) {
 	if home != "" {
 		load(filepath.Join(home, ".gif", "hooks.json"))
 	}
+	// Hooks contributed by installed packages follow the same trust split.
+	if home != "" {
+		for _, f := range pack.Resolve(home).HookFiles {
+			load(f)
+		}
+	}
+	if trustWorkspace {
+		for _, f := range pack.Resolve(root).HookFiles {
+			load(f)
+		}
+	}
 	ws := filepath.Join(root, ".gif", "hooks.json")
 	if _, err := os.Stat(ws); err == nil {
 		if trustWorkspace {
@@ -266,6 +279,22 @@ func LoadCommands(root, home string) []Command {
 		read(filepath.Join(home, ".gif", "commands"))
 	}
 	read(filepath.Join(root, ".gif", "commands"))
+	// Installed packages contribute /<package>:<command> templates.
+	for _, base := range []string{home, root} {
+		if base == "" {
+			continue
+		}
+		for _, ref := range pack.Resolve(base).Commands {
+			data, err := os.ReadFile(ref.Path)
+			if err != nil {
+				continue
+			}
+			name := ref.Package + ":" + ref.Name
+			if _, taken := byName[name]; !taken {
+				byName[name] = Command{Name: name, Path: ref.Path, Body: string(data), Description: firstLine(string(data))}
+			}
+		}
+	}
 	var out []Command
 	for _, c := range byName {
 		out = append(out, c)
@@ -291,6 +320,11 @@ func (c Command) Render(args string) string {
 	fields := strings.Fields(args)
 	out := c.Body
 	had := strings.Contains(out, "$ARGUMENTS")
+	for i := 1; i <= 9; i++ {
+		if strings.Contains(out, fmt.Sprintf("$%d", i)) {
+			had = true // positional placeholders consume the arguments
+		}
+	}
 	out = strings.ReplaceAll(out, "$ARGUMENTS", args)
 	for i := 9; i >= 1; i-- {
 		v := ""

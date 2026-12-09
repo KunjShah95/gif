@@ -72,6 +72,7 @@ export WebM/PNG, or copy the generated agent prompt/SKILL.md. Run
 | 25 | [docs/25-harness-evals-selflearning.md](docs/25-harness-evals-selflearning.md) | Eval harness v2 (real-mode, ablations, metrics, cost budgets) and the self-learning loop: track outcomes → reinforce/decay lessons → inject |
 | 30 | [docs/30-self-improvement.md](docs/30-self-improvement.md) | Skills, curated memory, session search, reflection, and the gated recursive `gif improve` loop |
 | 31 | [docs/31-image-paste.md](docs/31-image-paste.md) | Clipboard image paste, drops, `/paste`, normalisation |
+| 32 | [docs/32-token-attention-leverage-parity.md](docs/32-token-attention-leverage-parity.md) | MiniMax-style token/attention/leverage layers (tool search, `run_code`, coordinator tasks, plugin packages) and Claude Code parity (CLAUDE.md, hooks, custom commands, headless) |
 | 26 | [docs/26-opencode-tui-refinement.md](docs/26-opencode-tui-refinement.md) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
 | 27 | [docs/27-opencode-tui-parity.md](docs/27-opencode-tui-parity.md) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
 | 28 | [docs/28-staging-spotlight-queue.md](docs/28-staging-spotlight-queue.md) | Prompt coordination: staging area for multiple files, Ctrl+K Spotlight (commands/files/models/sessions), queued sends while running |

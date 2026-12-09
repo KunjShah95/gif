@@ -107,6 +107,8 @@ func main() {
 		err = cmdTTS(os.Args[2:])
 	case "stt":
 		err = cmdSTT(os.Args[2:])
+	case "package", "pkg":
+		err = cmdPackage(os.Args[2:])
 	case "evaltable":
 		err = cmdEvalTable(os.Args[2:])
 	case "packaging":
@@ -154,6 +156,7 @@ Usage:
   gif sleep                         sleep-time consolidation -> lessons.json
   gif a2a-card                      print this agent's A2A Agent Card
   gif serve-a2a [-port N]           serve GIF as an A2A agent (HTTP)
+  gif package validate|install|list|remove|cost|catalog   plugin packages (skills+commands+hooks+MCP), holding-cost report
   gif evaltable [-o table.md] reports/*.json   merge gif eval -out reports into an ablation table
   gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests
   gif delegate -url URL -task "..." delegate a task to an A2A agent
@@ -1118,7 +1121,7 @@ func cmdRun(args []string) error {
 		checker:          effChecker,
 		useMCP:           *useMCP,
 		mcpHTTP:          *mcpHTTP,
-		mcpServers:       prof.MCPServers,
+		mcpServers:       append(append([]config.MCPServer{}, prof.MCPServers...), packageMCP(root, homeDir(), trusted)...),
 		skills:           skills,
 		maxTurns:         effMaxTurns,
 		images:           images,
@@ -2209,4 +2212,9 @@ func cmdPackaging(args []string) error {
 		fmt.Println("wrote", p)
 	}
 	return nil
+}
+
+func homeDir() string {
+	h, _ := os.UserHomeDir()
+	return h
 }

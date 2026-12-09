@@ -1,0 +1,62 @@
+# Token, attention and leverage layers + Claude Code parity
+
+GIF implements the mechanisms of the MiniMax Code technical report (token efficiency, attention management, leverage) and the everyday workflow features of Claude Code. Everything below is tested offline with scripted models; **none of it has been benchmarked against a real model here**, so the report's headline numbers (−23% tokens, −26% cost, …) are *not* claimed for GIF.
+
+## Token layer
+
+| Mechanism | How GIF does it |
+|---|---|
+| Tool Search | Past `min(27.5k tokens, 15% of window)` or 64 tools, extension tool schemas are withheld; the model sees `tool_search` + `mcp_invoke` and a frozen catalog. Calls are rewritten into the real tool **before** the policy gate. Arguments are repaired losslessly (`"3"`→3, scalar→array). `GIF_TOOL_SEARCH=off` disables. |
+| Programmatic tool calling | `run_code` runs a JS body in a pure-Go interpreter. `tools.read_file({...})` returns `{ok, result \| error}` (never throws), `tools.parallel([...])` batches. No fs/net/process; 200 calls, 120 s, 20 k chars. Every inner call passes the same policy/approval/checkpoint gate. `GIF_PTC=off` disables. |
+| Prefix freezing | System prompt + tool list are byte-identical within a run; `gif eval` reports prefix changes (must be 0). |
+| Compaction + retrieval | Compacts at 60% of the window (`GIF_COMPACT_SOFT`), keeps a ≤500-token ledger of user constraints, archives removed turns for `history_search`. |
+| Weighted tokens τ | `uncached + 0.2·cached + 4·output`, from provider cache fields (OpenAI, DeepSeek, Anthropic). |
+| Skill catalog budget | All skill names always listed; descriptions fit `min(2% window, 5000)` tokens ranked by relevance × usage decay. |
+
+## Attention layer
+
+`task` delegates to an isolated sub-agent with a fresh context and returns a bounded `<task-report>` (head+tail truncation). With `-coord` the async family is available: `task_create`, `task_list`, `task_report`, `task_cancel`, `task_retry`, `task_review`.
+
+- FIFO queue: ≤3 running, ≤20 queued. Cancelling one task never touches the others.
+- Task sessions cannot delegate (depth 1) and see the ledger (`id [status] title`) in their prompt.
+- State lives in `.gif/coord/tasks.json`; after a crash running tasks become `interrupted` (retry with `task_retry`) and finished reports are delivered **exactly once** (watermark).
+- `task_review` starts an independent reviewer that must verify claims against the workspace and answer PASS/FAIL; the coordinator decides closure.
+- `-worker-model M` routes task sessions to a different (cheaper) model than the coordinator.
+- Caveat: background tasks share the workspace; give concurrent tasks disjoint files or read-only briefs. Per-task worktree isolation exists for TUI sessions but is not yet applied to coordinator tasks.
+
+## Leverage layer: plugin packages
+
+A package is a directory with `gif-package.json`:
+
+```json
+{"name":"acme-deploy","version":"1.0.0","description":"Deploy helpers",
+ "skills":["skills/deploy"],"commands":["commands/ship.md"],"hooks":"hooks.json",
+ "mcp_servers":[{"name":"deployer","command":"deployer-mcp"}]}
+```
+
+```bash
+gif package validate DIR        # deterministic, offline; refuses injections, secrets, path escapes, symlinks
+gif package install DIR|NAME    # [-user] [-catalog index.json|https://…]
+gif package list | remove NAME
+gif package cost [-delta 800]   # holding cost per turn + break-even report
+```
+
+Skills are materialised into `.gif/skills` (so catalog budgeting and usage accounting apply), commands appear as `/<package>:<name>`, hooks and MCP servers activate in the user scope always and in the workspace only with `-trust-config`. An existing skill of the same name blocks the install.
+
+`gif package cost` prints each package's holding cost *h* (tokens always in context: skill catalog lines plus an assumed 400 tokens per inline MCP server) and the report's break-even use rate **r\* = α_c·h/Δ** (α_c = 0.2). Δ is an assumption you supply (`-delta`); the observed rate is skill loads per agent turn from this workspace. Packages used less often than r\* are flagged `REVIEW`.
+
+## Claude Code parity
+
+| Claude Code | GIF |
+|---|---|
+| `CLAUDE.md` / memory files | `AGENTS.md`, `CLAUDE.md`, `GIF.md` from `~/.gif`, `~/.claude`, and every directory from the git root down; `@path` imports (depth 3); 24 KB cap |
+| Hooks | `PreToolUse` (exit 2 blocks, stderr is the reason), `PostToolUse`, `Stop` in `~/.gif/hooks.json` or `.gif/hooks.json` (**workspace hooks need `-trust-config`**); matcher is a tool-name regexp |
+| Custom slash commands | `.gif/commands/**/*.md` with `$ARGUMENTS`, `$1..$9`, front-matter `description`; `dir/name.md` → `/dir:name` |
+| `/compact /init /review /cost` | built in (`/cost` points at `gif stats`) |
+| Subagents | `task` tool (above) |
+| Headless | `gif run -p "…" -output-format text\|json\|stream-json` |
+| Allowed / disallowed tools | `-allow-tools a,b` / `-deny-tools "run_command(rm *),write_file"` (name, optional argument glob) |
+| Checkpoints / rewind | `/undo`, `/redo`, `/restore <run-id> [seq]` |
+| MCP | `gif mcp`, `gif.yaml`, package servers |
+
+Not at parity yet: IDE extensions, a plugin marketplace service (only static catalogs), per-tool permission *grants* persisted in settings (deny/allow lists are per-invocation flags), and real-model validation of any of the above.

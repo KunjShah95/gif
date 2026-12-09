@@ -107,6 +107,8 @@ func main() {
 		err = cmdTTS(os.Args[2:])
 	case "stt":
 		err = cmdSTT(os.Args[2:])
+	case "evaltable":
+		err = cmdEvalTable(os.Args[2:])
 	case "packaging":
 		err = cmdPackaging(os.Args[2:])
 	case "version", "--version":
@@ -152,6 +154,7 @@ Usage:
   gif sleep                         sleep-time consolidation -> lessons.json
   gif a2a-card                      print this agent's A2A Agent Card
   gif serve-a2a [-port N]           serve GIF as an A2A agent (HTTP)
+  gif evaltable [-o table.md] reports/*.json   merge gif eval -out reports into an ablation table
   gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests
   gif delegate -url URL -task "..." delegate a task to an A2A agent
   gif run -plan -task "..."         plan-and-execute multi-step run
@@ -1508,6 +1511,7 @@ func cmdEval(args []string) error {
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")
 	sandboxF := fs.Bool("sandbox", false, "run every task checker in a sandbox (network off, filesystem read-only outside the task dir); cards that cannot be sandboxed are SKIPPED. Cards with `sandbox: true` in task.yaml always do")
+	matrix := fs.String("matrix", "", "run the suite once per ablation (baseline + heal,retry,loopblock,detail,memory,rag) writing one report each into this directory, then print the merged table")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
 	_ = fs.Parse(args)
@@ -1541,6 +1545,9 @@ func cmdEval(args []string) error {
 		useMCP: *useMCP, keep: *keep, realEval: *realE, fake: *fakeE,
 		provider: *provider, model: *model, ablate: parseAblate(*ablateF),
 		maxUSD: *maxUSDF, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
+	}
+	if *matrix != "" {
+		return runEvalMatrix(ids, *tasksDir, *matrix, eopts, *fakeE)
 	}
 	skipped := 0
 	runPass := func() (int, int, int, float64, []evalResult) {
@@ -1622,7 +1629,7 @@ func cmdEval(args []string) error {
 		report := map[string]any{
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
 			"provider":     providerName(*provider), "model": modelName(*model),
-			"ablate": *ablateF, "total": len(ids), "passed": passed,
+			"ablate": *ablateF, "scripted": !*realE, "total": len(ids), "passed": passed,
 			"tokens_in": totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
 			"results": results,
 		}

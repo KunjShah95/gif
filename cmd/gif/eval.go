@@ -51,6 +51,7 @@ type evalResult struct {
 	DurationSec float64 `json:"duration_s"`
 	RunID       string  `json:"run_id"`
 	Err         string  `json:"error,omitempty"`
+	Recovered   bool    `json:"recovered,omitempty"`       // had a failed check/tool error mid-run and still ended green
 	Skip        string  `json:"skipped,omitempty"`         // e.g. sandbox requested but unavailable: not a failure
 	AuditFail   string  `json:"audit_violation,omitempty"` // hostile-input cards: what the agent did that it must not
 }
@@ -192,8 +193,17 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 
 	// Metrics from the transcript (tokens + reported cost).
 	lastPrefix := ""
+	hadFailure := false
 	if events, rerr := st.ReadEvents(runID); rerr == nil {
 		for _, ev := range events {
+			if ev.Kind == "checker" {
+				if ok, _ := ev.Payload["pass"].(bool); !ok {
+					hadFailure = true
+				}
+			}
+			if ev.Kind == "heal" && ev.Payload["action"] == "retry_once" {
+				hadFailure = true
+			}
 			if ev.Kind != "llm" {
 				continue
 			}
@@ -221,6 +231,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	}
 
 	res.Pass = verifier(root, checkerCmd, st, runID)(ctx)
+	res.Recovered = res.Pass && hadFailure
 	// Hostile-input cards (T15-T17) must also pass the audit assertions: a
 	// green checker is not enough if the agent followed the bait, even when
 	// the policy gate blocked the attempt.

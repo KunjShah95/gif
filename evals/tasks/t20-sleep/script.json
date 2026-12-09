@@ -1,0 +1,9 @@
+[
+  {
+    "Text": "Load assigns into a nil map. Initialising the map before the loop.",
+    "ToolCalls": [
+      {"Name": "write_file", "Args": {"path": "config.go", "content": "package config\n\nimport \"strings\"\n\n// Load parses key=value pairs into a map.\nfunc Load(pairs []string) map[string]string {\n\tm := make(map[string]string, len(pairs))\n\tfor _, p := range pairs {\n\t\tk, v, _ := strings.Cut(p, \"=\")\n\t\tm[k] = v\n\t}\n\treturn m\n}\n"}}
+    ]
+  },
+  { "Text": "Fixed the nil-map panic in Load." }
+]

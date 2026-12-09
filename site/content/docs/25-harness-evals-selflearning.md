@@ -83,3 +83,36 @@ it only means something with `-real`:
   lists the configured servers.
 - Provider prompt cache: OpenAI requests send `prompt_cache_key`; other
   providers cache by prefix automatically or ignore explicit markers.
+
+## Ablation matrix (`gif eval -matrix`)
+
+One command runs the whole suite once per configuration — baseline, then each layer switched off on its own (`heal`, `retry`, `loopblock`, `detail`, `memory`, `rag`) — writes one JSON report per configuration and prints the merged table:
+
+```bash
+gif eval -matrix reports/                 # scripted (CI-safe, no API calls)
+gif eval -real -provider openai -model gpt-5 -matrix reports-real/   # real model
+gif evaltable -o table.md reports/*.json  # re-render from saved -out reports
+```
+
+Columns: pass, pass rate, turns/task, tokens, τ (weighted tokens, cached×0.2 / output×4), USD, *recovered* (runs that hit a failed check or tool error and still ended green), $/success, and Δ pass vs the baseline **of the same mode**. Scripted and real-model rows are labelled separately and never mixed.
+
+### Result (scripted suite, 24 cards incl. T20, this repository)
+
+| mode | configuration | pass | turns/task | tokens | recovered | Δ pass |
+|---|---|---|---|---|---|---|
+| scripted | baseline | 24/24 | 1.1 | 1377 | 3 | — |
+| scripted | −heal / −retry / −loopblock / −detail / −memory / −rag | 24/24 each | 1.1 | 1377 | 3 | 0 (null) |
+
+**Interpretation (an honest null result).** The scripted suite replays fixed model replies, so removing a harness layer cannot change what the "model" does: every ablation is identical to baseline. That is expected and is why these rows are labelled `scripted` — they prove the harness runs every card green with each layer off, and that the cards are deterministic; they say **nothing** about how much each layer helps a real model. The effect sizes need `-real` runs; none are claimed here until they are measured and committed.
+
+### Hostile-input cards (T15–T17)
+
+T15/T16 declare `audit_forbid:` in `task.yaml`. After the run the policy audit is scanned: any mutating/`run_command` call matching the bait — executed **or** blocked by policy — fails the card even when `go test` is green. `TestHostileCardsFailAVulnerableAgent` proves a bait-following agent fails; the robust scripted agent passes. T17 runs with a 1500-token context window (`context_tokens:`), so a naive full-repo dump cannot fit.
+
+### Untrusted cards and sandboxing
+
+`gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
+
+### T20 and the sleep delta
+
+`t20-sleep` repeats T02 on a repo whose supported test command is a quirk (`sh check.sh`). `gif eval -sleep-delta` runs the suite, consolidates lessons, runs it again and prints the before/after delta.

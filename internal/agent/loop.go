@@ -80,6 +80,9 @@ type Options struct {
 	// implement llm.StreamingClient (TUI transcript). Display only: the
 	// final llm event is what gets recorded.
 	OnDelta func(turn int, text string)
+	// Inbox, when set, is polled before every model call; each returned string
+	// is appended as a user message (a coordinator steering a running task).
+	Inbox func() []string
 }
 
 func (o Options) emit(kind string, p map[string]any) {
@@ -127,6 +130,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	costWarned := false
 	blocked := map[string]int{} // call-hash -> last turn it stays blocked
 	for turn := 1; turn <= budget.MaxTurns; turn++ {
+		if opts.Inbox != nil {
+			for _, note := range opts.Inbox() {
+				msgs = append(msgs, llm.Message{Role: "user", Content: "Message from the coordinator (follow it; it supersedes earlier instructions where they conflict): " + note})
+				opts.emit("steer", map[string]any{"turn": turn, "message": note})
+			}
+		}
 		resp, err := completeWithRetry(ctx, client, llm.Request{System: system, Messages: msgs, Tools: opts.Tools}, opts, turn)
 		if err != nil {
 			opts.emit("llm_error", map[string]any{"turn": turn, "error": err.Error()})

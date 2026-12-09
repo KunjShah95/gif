@@ -101,6 +101,17 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 		if r := fmt.Sprint(p["reason"]); r != "" && r != "<nil>" {
 			ev.Text += fg(theme.Faint).Render(" · " + truncate(r, 120))
 		}
+	case "task_progress":
+		line := fmt.Sprintf("⧉ %v · turn %v", p["id"], p["turn"])
+		if t := fmt.Sprint(p["last_tool"]); t != "" && t != "<nil>" {
+			line += " · " + t
+		}
+		if c := fmt.Sprint(p["checker"]); c != "" && c != "<nil>" {
+			line += " · checks " + c
+		}
+		ev.Text = fg(theme.Muted).Render(line)
+	case "steer":
+		ev.Text = fg(theme.Info).Render("↳ coordinator: " + truncate(fmt.Sprint(p["message"]), 200))
 	case "plan":
 		ev.Steps = stepsFrom(p["steps"])
 		ev.Text = fg(theme.Accent).Render("plan: ") + fg(theme.Text).Render(truncate(strings.Join(ev.Steps, " → "), 300))

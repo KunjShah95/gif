@@ -19,7 +19,7 @@ import (
 )
 
 var coordToolNames = map[string]bool{"task": true, "task_create": true, "task_list": true, "task_report": true,
-	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true}
+	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true, "task_message": true}
 
 func objSchema(props string, required ...string) json.RawMessage {
 	req, _ := json.Marshal(required)
@@ -56,6 +56,8 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 		llm.ToolSchema{Name: "task_retry", Description: "Re-queue a failed, cancelled or interrupted task.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_apply", Description: "Merge a finished isolated task's patch into the workspace. It is checked first: on a conflict nothing is changed and the conflicting paths are reported.",
 			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
+		llm.ToolSchema{Name: "task_message", Description: "Send a steering message to ONE queued or running task (e.g. correct its approach or narrow its scope); it reads it before its next step. Other tasks are untouched.",
+			Parameters: objSchema(`"id":{"type":"string"},"message":{"type":"string"}`, "id", "message")},
 		llm.ToolSchema{Name: "task_review", Description: "Dispatch an independent reviewer for a finished task: a fresh session checks the claimed work against the workspace and answers PASS or FAIL. You decide whether the task is closed.",
 			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 	)
@@ -83,7 +85,33 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		c := cfg
 		c.runID, c.depth, c.history, c.images = id, cfg.depth+1, nil, nil
-		c.eventHook = func(string, map[string]any) {}
+		parentHook := cfg.eventHook
+		c.inbox = func() []string { return mgr.TakeMessages(t.ID) }
+		c.eventHook = func(kind string, p map[string]any) {
+			changed := true
+			switch kind {
+			case "llm":
+				n, _ := p["turn"].(int)
+				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) { pr.Turn = n })
+			case "tool":
+				name, _ := p["tool"].(string)
+				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) { pr.LastTool = name })
+				changed = false // surfaced with the next turn/checker event; avoids a line per call
+			case "checker_pass", "checker":
+				pass := kind == "checker_pass" || p["pass"] == true
+				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) {
+					pr.Checker = map[bool]string{true: "passing", false: "failing"}[pass]
+				})
+			case "checker_fail":
+				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) { pr.Checker = "failing" })
+			default:
+				changed = false
+			}
+			if changed && parentHook != nil {
+				cur, _ := mgr.Get(t.ID)
+				parentHook("task_progress", map[string]any{"id": t.ID, "title": t.Title, "turn": cur.Progress.Turn, "last_tool": cur.Progress.LastTool, "checker": cur.Progress.Checker})
+			}
+		}
 		c.systemAppend = strings.TrimSpace(cfg.systemAppend + "\n\nYou are a task session delegated by a coordinator. Do exactly the brief, then finish with a concise report: what you did, what you found, files touched, anything unresolved.\n" + mgr.Ledger())
 		c.prompt = false
 		wk := worker
@@ -180,6 +208,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		var a struct {
 			Brief, Title, ID, Agent string
 			Isolate                 bool
+			Message                 string
 			WaitSeconds             int `json:"wait_seconds"`
 		}
 		_ = json.Unmarshal(call.Args, &a)
@@ -248,6 +277,11 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				return "", err
 			}
 			return "re-queued " + a.ID, nil
+		case "task_message":
+			if err := mgr.Message(a.ID, a.Message); err != nil {
+				return "", err
+			}
+			return "queued message for " + a.ID + "; it reads it before its next step", nil
 		case "task_apply":
 			return applyTaskPatch(mgr, cfg.root, a.ID)
 		case "task_review":

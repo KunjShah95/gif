@@ -8,6 +8,7 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 ### Added
 - **Persisted permission rules** (`settings.json` allow/ask/deny, `/permissions`, always-allow in the approval dialog) and **named subagents** (`.gif/agents/*.md`).
 - **Coordinator worktree isolation:** `isolate: true` tasks run in their own git worktree, return a patch, and merge with `task_apply` (clean merge, conflict report, overlap warnings).
+- **Task progress + steering:** live turn/last-tool/checker state in the ledger and TUI, `task_message` to steer one running task.
 
 ## 0.11.0 - 2026-12-09
 

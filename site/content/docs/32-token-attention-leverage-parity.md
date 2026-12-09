@@ -23,6 +23,7 @@ GIF implements the mechanisms of the MiniMax Code technical report (token effici
 - `task_review` starts an independent reviewer that must verify claims against the workspace and answer PASS/FAIL; the coordinator decides closure.
 - `-worker-model M` routes task sessions to a different (cheaper) model than the coordinator.
 - `isolate: true` (on `task` / `task_create`) runs the task in its own temporary git worktree. Its changes come back as a patch; `task_apply <id>` checks it (`git apply --check`) and merges it, or reports the conflict and leaves the workspace untouched. When two isolated tasks change the same file the later report carries an `overlap warning`. Outside a git repo the task falls back to the shared workspace and says so.
+- Live progress: the ledger shows each running task's turn, last tool and checker state (`t1 [running turn 4, last run_command, checks failing]`); the TUI gets `task_progress` events. `task_message <id> <text>` steers one queued/running task (read before its next model call); finished tasks refuse it, and `task_cancel` stays per-task.
 - Caveat: non-isolated background tasks share the workspace; give them disjoint files or read-only briefs.
 
 ## Leverage layer: plugin packages

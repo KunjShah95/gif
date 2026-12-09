@@ -49,8 +49,16 @@ type Task struct {
 	Patch     string    `json:"patch,omitempty"`   // the worktree's changes, for task_apply
 	Files     []string  `json:"files,omitempty"`   // files the patch touches
 	Applied   bool      `json:"applied,omitempty"`
+	Progress  Progress  `json:"progress,omitempty"`
 	Created   time.Time `json:"created"`
 	Finished  time.Time `json:"finished,omitempty"`
+}
+
+// Progress is a running task's live state, shown in the ledger.
+type Progress struct {
+	Turn     int    `json:"turn,omitempty"`
+	LastTool string `json:"last_tool,omitempty"`
+	Checker  string `json:"checker,omitempty"` // "", "passing", "failing"
 }
 
 // Runner executes a brief in a fresh session and returns its final report.
@@ -72,6 +80,7 @@ type Manager struct {
 	parallel int
 	run      Runner
 	cancels  map[string]context.CancelFunc
+	inbox    map[string][]string
 	wg       sync.WaitGroup
 	ctx      context.Context
 }
@@ -82,7 +91,7 @@ func New(ctx context.Context, path string, parallel int, run Runner) (*Manager, 
 	if parallel <= 0 {
 		parallel = DefaultParallel
 	}
-	m := &Manager{path: path, parallel: parallel, run: run, cancels: map[string]context.CancelFunc{}, ctx: ctx}
+	m := &Manager{path: path, parallel: parallel, run: run, cancels: map[string]context.CancelFunc{}, inbox: map[string][]string{}, ctx: ctx}
 	if path != "" {
 		if data, err := os.ReadFile(path); err == nil {
 			if err := json.Unmarshal(data, &m.tasks); err != nil {
@@ -343,7 +352,7 @@ func (m *Manager) Ledger() string {
 	var b strings.Builder
 	b.WriteString("Task ledger:\n")
 	for _, t := range ts {
-		line := fmt.Sprintf("- %s [%s] %s\n", t.ID, t.Status, truncate(t.Title, 70))
+		line := fmt.Sprintf("- %s [%s%s] %s\n", t.ID, t.Status, progressText(t), truncate(t.Title, 70))
 		if b.Len()+len(line) > 2000 {
 			b.WriteString("- …older tasks omitted (use task_list)\n")
 			break
@@ -425,4 +434,54 @@ func (m *Manager) MarkApplied(id string) {
 		t.Applied = true
 		m.saveLocked()
 	}
+}
+
+// UpdateProgress mutates a task's live progress (not persisted until the next save).
+func (m *Manager) UpdateProgress(id string, fn func(*Progress)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.byIDLocked(id); t != nil {
+		fn(&t.Progress)
+	}
+}
+
+// Message queues a steering message for a running task; the task session
+// reads it before its next model call. Other tasks are untouched.
+func (m *Manager) Message(id, text string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.byIDLocked(id)
+	switch {
+	case t == nil:
+		return fmt.Errorf("no task %s", id)
+	case strings.TrimSpace(text) == "":
+		return fmt.Errorf("message is empty")
+	case t.Status != Running && t.Status != Queued:
+		return fmt.Errorf("task %s is %s; only queued or running tasks can be steered (use task_retry to start it again)", id, t.Status)
+	}
+	m.inbox[id] = append(m.inbox[id], text)
+	return nil
+}
+
+// TakeMessages drains a task's steering queue.
+func (m *Manager) TakeMessages(id string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.inbox[id]
+	delete(m.inbox, id)
+	return out
+}
+
+func progressText(t Task) string {
+	if t.Status != Running || t.Progress.Turn == 0 {
+		return ""
+	}
+	out := fmt.Sprintf(" turn %d", t.Progress.Turn)
+	if t.Progress.LastTool != "" {
+		out += ", last " + t.Progress.LastTool
+	}
+	if t.Progress.Checker != "" {
+		out += ", checks " + t.Progress.Checker
+	}
+	return out
 }

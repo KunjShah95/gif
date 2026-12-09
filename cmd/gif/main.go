@@ -543,6 +543,7 @@ type runConfig struct {
 	images           []llm.Image
 	prompt           bool
 	eventHook        func(kind string, payload map[string]any)
+	inbox            func() []string // steering messages for a task session
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
@@ -851,6 +852,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
+		Inbox:            cfg.inbox,
 		Tool:             hooked(cfg, home, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
 		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
 		CheckAfterTurns:  hasChecker(cfg.root, cfg.checker),

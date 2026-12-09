@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
@@ -336,5 +338,96 @@ func TestIsolateFallsBackOutsideGit(t *testing.T) {
 	}
 	if a, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(a) != "AAA\n" {
 		t.Fatalf("fallback must run in the shared workspace: %q", a)
+	}
+}
+
+// steerModel: a task session that keeps working until the coordinator
+// steers it; the coordinator inspects progress, messages one task, then
+// reads both reports.
+type steerModel struct {
+	mu    sync.Mutex
+	calls []llm.ToolCall
+	turn  int
+	last  []llm.Message
+}
+
+func (m *steerModel) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(req.System, "task session delegated by a coordinator") {
+		time.Sleep(20 * time.Millisecond)
+		for _, msg := range req.Messages {
+			if msg.Role == "user" && strings.Contains(msg.Content, "Message from the coordinator") {
+				if strings.Contains(req.Messages[0].Content, "slow") {
+					return llm.Response{Text: "steered: " + msg.Content}, nil
+				}
+			}
+		}
+		if strings.Contains(req.Messages[0].Content, "fast") {
+			return llm.Response{Text: "fast done"}, nil
+		}
+		return llm.Response{ToolCalls: []llm.ToolCall{jc("read_file", map[string]any{"path": fmt.Sprintf("nope%d.txt", len(req.Messages))})}}, nil
+	}
+	m.last = req.Messages
+	if m.turn < len(m.calls) {
+		c := m.calls[m.turn]
+		m.turn++
+		return llm.Response{ToolCalls: []llm.ToolCall{c}}, nil
+	}
+	return llm.Response{Text: "coordinator done"}, nil
+}
+
+func TestProgressInLedgerAndSelectiveSteering(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("steer")
+	coordinator := &steerModel{calls: []llm.ToolCall{
+		jc("task_create", map[string]any{"brief": "slow worker"}),
+		jc("task_create", map[string]any{"brief": "fast worker"}),
+		jc("task_report", map[string]any{"id": "t2", "wait_seconds": 30}),
+		jc("task_list", map[string]any{}),
+		jc("task_message", map[string]any{"id": "t1", "message": "stop exploring and report now"}),
+		jc("task_message", map[string]any{"id": "t2", "message": "too late"}),
+		jc("task_report", map[string]any{"id": "t1", "wait_seconds": 30}),
+	}}
+	var progress []string
+	var mu sync.Mutex
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 100, noLearn: true, coordAsync: true,
+		eventHook: func(kind string, p map[string]any) {
+			if kind == "task_progress" {
+				mu.Lock()
+				progress = append(progress, fmt.Sprint(p["id"]))
+				mu.Unlock()
+			}
+		},
+	}, coordinator, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	var tool []string
+	for _, msg := range coordinator.last {
+		if msg.Role == "tool" {
+			tool = append(tool, msg.Content)
+		}
+	}
+	all := strings.Join(tool, "\n")
+	if !strings.Contains(all, "t1 [running turn") {
+		t.Fatalf("ledger must show live progress for the running task:\n%s", all)
+	}
+	if !strings.Contains(all, "steered: Message from the coordinator") || !strings.Contains(all, "stop exploring") {
+		t.Fatalf("steering message must reach the running task:\n%s", all)
+	}
+	if !strings.Contains(all, "t2 is done") && !strings.Contains(all, "only queued or running") {
+		t.Fatalf("steering a finished task must be refused:\n%s", all)
+	}
+	if !strings.Contains(all, "fast done") {
+		t.Fatalf("t2 should have finished untouched:\n%s", all)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(progress) == 0 {
+		t.Fatal("no task_progress events reached the UI hook")
 	}
 }

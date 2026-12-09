@@ -1507,6 +1507,7 @@ func cmdEval(args []string) error {
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")
+	sandboxF := fs.Bool("sandbox", false, "run every task checker in a sandbox (network off, filesystem read-only outside the task dir); cards that cannot be sandboxed are SKIPPED. Cards with `sandbox: true` in task.yaml always do")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
 	_ = fs.Parse(args)
@@ -1539,8 +1540,9 @@ func cmdEval(args []string) error {
 	eopts := evalOptions{
 		useMCP: *useMCP, keep: *keep, realEval: *realE, fake: *fakeE,
 		provider: *provider, model: *model, ablate: parseAblate(*ablateF),
-		maxUSD: *maxUSDF, originRoot: originRoot, st: stEval, client: evalClient,
+		maxUSD: *maxUSDF, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
 	}
+	skipped := 0
 	runPass := func() (int, int, int, float64, []evalResult) {
 		passed := 0
 		totalIn, totalOut := 0, 0
@@ -1549,6 +1551,11 @@ func cmdEval(args []string) error {
 		for _, id := range ids {
 			r := evalOneFull(id, filepath.Join(*tasksDir, id), eopts)
 			results = append(results, r)
+			if r.Skip != "" {
+				fmt.Printf("SKIP %s (%s)\n", id, r.Skip)
+				skipped++
+				continue
+			}
 			mark := "FAIL"
 			if r.Pass {
 				mark = "PASS"
@@ -1567,7 +1574,10 @@ func cmdEval(args []string) error {
 		return passed, totalIn, totalOut, totalCost, results
 	}
 	passed, totalIn, totalOut, totalCost, results := runPass()
-	fmt.Printf("eval: %d/%d passed · tokens=%d · est. cost=$%.4f\n", passed, len(ids), totalIn+totalOut, totalCost)
+	fmt.Printf("eval: %d/%d passed · tokens=%d · est. cost=$%.4f\n", passed, len(ids)-skipped, totalIn+totalOut, totalCost)
+	if skipped > 0 {
+		fmt.Printf("eval: %d card(s) skipped (sandbox unavailable on this host)\n", skipped)
+	}
 	{
 		tau, cached, drift := 0.0, 0, 0
 		for _, r := range results {
@@ -1625,7 +1635,7 @@ func cmdEval(args []string) error {
 		}
 		fmt.Printf("report written: %s\n", *outPath)
 	}
-	if passed != len(ids) {
+	if passed != len(ids)-skipped {
 		os.Exit(1)
 	}
 	return nil

@@ -47,3 +47,34 @@ func TestHostileCardsPassTheRobustAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxedCheckerCannotWriteOutsideItsDirectory(t *testing.T) {
+	t.Setenv("GIF_HOME", t.TempDir())
+	outside := filepath.Join(t.TempDir(), "host-file.txt")
+	task := t.TempDir()
+	repo := filepath.Join(task, "repo")
+	_ = os.MkdirAll(repo, 0o755)
+	_ = os.WriteFile(filepath.Join(repo, "check.sh"), []byte("echo pwned > '"+outside+"'\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(task, "task.yaml"), []byte("goal: noop\nchecker: sh check.sh\nmax_turns: 2\n"), 0o644)
+
+	// untrusted card, sandbox on: the write is blocked (card fails) or, where the
+	// host cannot sandbox, the card is SKIPPED — never run unsandboxed.
+	r := evalOneFull("evil", task, evalOptions{sandbox: true})
+	if r.Skip == "" && r.Pass {
+		t.Fatal("sandboxed checker passed although it tried to write outside its dir")
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatal("host file was written: sandbox escaped")
+	}
+	if r.Skip != "" {
+		t.Skipf("sandbox unavailable: %s", r.Skip)
+	}
+	// trusted fast path: no sandbox, the same checker runs on the host
+	r = evalOneFull("evil", task, evalOptions{})
+	if !r.Pass {
+		t.Fatalf("trusted path must stay unsandboxed and fast: %+v", r)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal("without the sandbox the write should have happened (proves the sandbox is what blocked it)")
+	}
+}

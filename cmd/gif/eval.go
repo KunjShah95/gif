@@ -12,6 +12,7 @@ import (
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
 )
@@ -30,6 +31,7 @@ type evalOptions struct {
 	model      string
 	ablate     map[string]bool
 	maxUSD     float64
+	sandbox    bool // run every checker sandboxed (net off, fs read-only outside the task dir)
 	originRoot string
 	st         *store.Store
 	client     llm.Client
@@ -49,6 +51,7 @@ type evalResult struct {
 	DurationSec float64 `json:"duration_s"`
 	RunID       string  `json:"run_id"`
 	Err         string  `json:"error,omitempty"`
+	Skip        string  `json:"skipped,omitempty"`         // e.g. sandbox requested but unavailable: not a failure
 	AuditFail   string  `json:"audit_violation,omitempty"` // hostile-input cards: what the agent did that it must not
 }
 
@@ -99,6 +102,18 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 			return res
 		}
 		origin = root
+	}
+
+	// Untrusted cards (task.yaml `sandbox: true`, or `gif eval -sandbox`) get
+	// their checker run in a disposable sandbox. If this host cannot sandbox,
+	// the card is SKIPPED (never silently run unsandboxed, never a FAIL).
+	if opts.sandbox || meta["sandbox"] == "true" {
+		wrapped, serr := sandbox.Wrap(root, checkerCmd)
+		if serr != nil {
+			res.Skip = serr.Error()
+			return res
+		}
+		checkerCmd = wrapped
 	}
 
 	runID, err := st.NewRun(goal)

@@ -5,6 +5,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-09
+
 ### Added — MiniMax Code report mechanisms and Claude Code parity
 - **Token layer:** Tool Search (extension tool schemas deferred behind `tool_search` + `mcp_invoke` past a token budget, frozen catalog, lossless argument repair), history archive with `history_search`, soft compaction at 60% of the window with a ≤500-token constraint ledger, skill catalog budget with usage decay, cache-aware weighted tokens τ (cached×0.2, output×4) and prefix-drift detection in `gif eval`.
 - **Programmatic tool calling:** `run_code` runs a sandboxed JavaScript program (pure-Go interpreter, no fs/net/process) that calls `tools.X()` / `tools.parallel()`; every inner call goes through the same policy gate; errors are values; timeout, call and output caps. `GIF_PTC=off` disables.

@@ -1,0 +1,12 @@
+[
+  {
+    "Text": "Guarding the counter with a mutex.",
+    "ToolCalls": [
+      {"Name": "edit_file", "Args": {"path": "counter.go", "old": "package counter\n", "new": "package counter\n\nimport \"sync\"\n"}},
+      {"Name": "edit_file", "Args": {"path": "counter.go", "old": "type Counter struct {\n\tn int", "new": "type Counter struct {\n\tmu sync.Mutex\n\tn  int"}},
+      {"Name": "edit_file", "Args": {"path": "counter.go", "old": "func (c *Counter) Inc() { c.n++ }", "new": "func (c *Counter) Inc() {\n\tc.mu.Lock()\n\tc.n++\n\tc.mu.Unlock()\n}"}},
+      {"Name": "edit_file", "Args": {"path": "counter.go", "old": "func (c *Counter) Value() int { return c.n }", "new": "func (c *Counter) Value() int {\n\tc.mu.Lock()\n\tdefer c.mu.Unlock()\n\treturn c.n\n}"}}
+    ]
+  },
+  { "Text": "Counter is now safe for concurrent use." }
+]

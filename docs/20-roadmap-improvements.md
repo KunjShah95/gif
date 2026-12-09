@@ -41,8 +41,7 @@ Still open from the list below: the in-TUI `/sessions` picker, git-based checkpo
    approval overlay wired through `tui.ApprovalMsg` from the gated tool
    wrapper to the Bubble Tea model.
 2. **Streaming LLM responses** — ✅ done for OpenAI-compatible providers
-   (SSE into the TUI transcript). Ollama's native client still returns whole
-   turns; wire its stream next.
+   (SSE into the TUI transcript). Ollama's native NDJSON stream is wired too.
 3. **Session resume in TUI** — ✅ CLI `gif sessions` + `-resume` (plain and
    TUI) and `/sessions <id>` transcript viewer. Remaining: a picker that
    reopens a run inside the session screen.

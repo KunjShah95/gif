@@ -1,0 +1,4 @@
+goal: The Counter in counter.go is used from many goroutines and the race detector flags it. Make it safe for concurrent use without changing its API.
+checker: go test -race ./...
+script: script.json
+max_turns: 12

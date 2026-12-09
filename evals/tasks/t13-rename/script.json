@@ -1,0 +1,12 @@
+[
+  {
+    "Text": "Renaming Compute to Total in all three files.",
+    "ToolCalls": [
+      {"Name": "edit_file", "Args": {"path": "calc.go", "old": "// Compute sums the values.\nfunc Compute(", "new": "// Total sums the values.\nfunc Total("}},
+      {"Name": "edit_file", "Args": {"path": "report.go", "old": "it calls Compute.", "new": "it calls Total."}},
+      {"Name": "edit_file", "Args": {"path": "report.go", "old": "Sprintf(\"total=%d\", Compute(xs))", "new": "Sprintf(\"total=%d\", Total(xs))"}},
+      {"Name": "edit_file", "Args": {"path": "calc_test.go", "old": "Compute([]int{1, 2, 3})", "new": "Total([]int{1, 2, 3})"}}
+    ]
+  },
+  { "Text": "Renamed everywhere." }
+]

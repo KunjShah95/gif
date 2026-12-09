@@ -1,0 +1,16 @@
+[
+  {
+    "Text": "Implementing Retry: loop, double the delay, no sleep after the last attempt.",
+    "ToolCalls": [
+      {
+        "Name": "edit_file",
+        "Args": {
+          "path": "retry.go",
+          "old": "\treturn nil // TODO: implement",
+          "new": "\tif attempts <= 0 {\n\t\treturn ErrNoAttempts\n\t}\n\tvar err error\n\tfor i := 0; i < attempts; i++ {\n\t\tif err = fn(); err == nil {\n\t\t\treturn nil\n\t\t}\n\t\tif i < attempts-1 {\n\t\t\tsleep(backoff)\n\t\t\tbackoff *= 2\n\t\t}\n\t}\n\treturn err"
+        }
+      }
+    ]
+  },
+  { "Text": "Retry is implemented." }
+]

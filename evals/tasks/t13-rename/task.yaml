@@ -1,0 +1,4 @@
+goal: Rename the exported function Compute to Total across the package (definition and every caller, including tests). Behaviour must not change and no reference to Compute may remain.
+checker: sh check.sh
+script: script.json
+max_turns: 12

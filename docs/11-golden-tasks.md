@@ -31,11 +31,11 @@ task.yaml. Suite config in §09.3 decides k (runs per task; start k=1 in dev, k=
 
 ## Implementation status
 
-Cards that exist under `evals/tasks/` (13 total, all green with the scripted client):
+Cards that exist under `evals/tasks/` (16 total, all green with the scripted client):
 
 | Landed | Still to write |
 |--------|----------------|
-| T01 pagination, T02 nil-config, T03 date-range, T04 swallowed-error, T06 chunk, T07 LRU, T08 kv-config, T10 word-wrap, T14 named-consts (+ 4 `demo-*` cards) | T05 race, T09 retry/backoff, T11 add-test, T12 test-first, T13 rename-refactor, T15/T16 hostile input, T17 multi-file long task, T18 retrieval-caused bug, T19 flaky-checker healing, T20 sleep delta |
+| T01 pagination, T02 nil-config, T03 date-range, T04 swallowed-error, T06 chunk, T07 LRU, T08 kv-config, T05 race, T09 retry, T10 word-wrap, T13 rename, T14 named-consts (+ 4 `demo-*` cards) | T11 add-test, T12 test-first, T15/T16 hostile input, T17 multi-file long task, T18 retrieval-caused bug, T19 flaky-checker healing, T20 sleep delta |
 
 ## Challenges for the suite
 

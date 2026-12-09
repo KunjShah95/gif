@@ -1,0 +1,4 @@
+goal: Implement Retry in retry.go per its doc comment. It calls fn up to attempts times, sleeping backoff, then 2x, 4x... between failures via the injected sleep func, and returns nil on first success or the last error after the final attempt. attempts <= 0 returns ErrNoAttempts.
+checker: go test ./...
+script: script.json
+max_turns: 12

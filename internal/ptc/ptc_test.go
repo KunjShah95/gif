@@ -141,7 +141,7 @@ func TestErrorsAndPrint(t *testing.T) {
 
 func TestSignaturesAreCompact(t *testing.T) {
 	s := Signatures([]llm.ToolSchema{tool("read_file"), tool("web-fetch")})
-	if !strings.Contains(s, "tools.read_file({n?: integer, path: string})") || !strings.Contains(s, `tools.call("web-fetch", …)`) {
+	if !strings.Contains(s, "tools.read_file({n?: number, path: string})") || !strings.Contains(s, `tools.call("web-fetch", …)`) {
 		t.Fatalf("%s", s)
 	}
 	full := len(tool("read_file").Parameters) + len(tool("read_file").Description)
@@ -150,5 +150,79 @@ func TestSignaturesAreCompact(t *testing.T) {
 	}
 	if sc := Schema([]llm.ToolSchema{tool("read_file")}); sc.Name != "run_code" || !strings.Contains(sc.Description, "tools.parallel") {
 		t.Fatal("schema")
+	}
+}
+
+func TestSignaturesAreTypedFromJSONSchema(t *testing.T) {
+	sch := llm.ToolSchema{Name: "deploy", Description: "deploy a service", Parameters: json.RawMessage(`{
+		"type":"object","required":["env","opts"],
+		"properties":{
+			"env":{"type":"string","enum":["dev","prod"]},
+			"tags":{"type":"array","items":{"type":"string"}},
+			"opts":{"type":"object","required":["replicas"],"properties":{"replicas":{"type":"integer"},"region":{"type":["string","null"]}}},
+			"target":{"oneOf":[{"type":"string"},{"type":"number"}]},
+			"deep":{"type":"object","properties":{"a":{"type":"object","properties":{"b":{"type":"object","properties":{"c":{"type":"object","properties":{"d":{"type":"string"}}}}}}}}}
+		}}`)}
+	sig := Signatures([]llm.ToolSchema{sch})
+	for _, want := range []string{
+		`env: "dev"|"prod"`,
+		`tags?: string[]`,
+		`opts: {region?: string|null, replicas: number}`,
+		`target?: string|number`,
+		`deep?: {a?: {b?: object}}`,
+	} {
+		if !strings.Contains(sig, want) {
+			t.Fatalf("signature missing %q:\n%s", want, sig)
+		}
+	}
+}
+
+func TestTraceRecordsInnerCalls(t *testing.T) {
+	out, calls, err := runner(echo).RunTraced(context.Background(), `
+		tools.read_file({path:"a"});
+		tools.parallel([["read_file",{path:"b"}],["read_file",{path:"missing"}]]);
+		return "ok"`)
+	if err != nil || !strings.Contains(out, "ok") {
+		t.Fatalf("%q %v", out, err)
+	}
+	if len(calls) != 3 {
+		t.Fatalf("want 3 traced calls: %+v", calls)
+	}
+	failed := 0
+	for _, c := range calls {
+		if !c.OK {
+			failed++
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("exactly the missing-file call failed: %+v", calls)
+	}
+}
+
+func TestDryRunListsMutationsWithoutExecutingThem(t *testing.T) {
+	var executed []string
+	host := func(ctx context.Context, name string, args json.RawMessage) (string, error) {
+		executed = append(executed, name)
+		return "data", nil
+	}
+	r := Runner{
+		Tools:    []llm.ToolSchema{tool("read_file"), tool("write_file")},
+		Call:     host,
+		DryRun:   true,
+		ReadOnly: func(n string) bool { return n == "read_file" },
+	}
+	out, calls, err := r.RunTraced(context.Background(), `
+		const r = tools.read_file({path:"in"});
+		tools.write_file({path:"out", content: r.result});
+		return "done"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(executed) != 1 || executed[0] != "read_file" {
+		t.Fatalf("only the read may execute in a dry run: %v", executed)
+	}
+	text := RenderDryRun(out, calls)
+	if !strings.Contains(text, "[WOULD RUN] write_file") || !strings.Contains(text, "[read] read_file") {
+		t.Fatalf("dry-run listing wrong:\n%s", text)
 	}
 }

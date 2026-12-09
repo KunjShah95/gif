@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KunjShah95/gif/internal/ptc"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -93,6 +94,20 @@ func TestSessionPanelsPlanAndFiles(t *testing.T) {
 	for _, want := range []string{"TODO", "fix Add", "FILES", "add.go"} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("session panel missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestPTCTraceBlockSummarisesInnerCalls(t *testing.T) {
+	var calls []ptc.Call
+	for i := 0; i < 10; i++ {
+		calls = append(calls, ptc.Call{Name: "read_file", Args: `{"path":"f"}`, OK: true})
+	}
+	calls = append(calls, ptc.Call{Name: "write_file", Args: `{}`, Stubbed: true, OK: true})
+	ev := FormatEvent("ptc_trace", map[string]any{"calls": calls, "dry_run": true})
+	for _, want := range []string{"run_code", "11 call(s)", "10 read_file", "dry run", "+3 more"} {
+		if !strings.Contains(ev.Text, want) {
+			t.Fatalf("trace block missing %q:\n%s", want, ev.Text)
 		}
 	}
 }

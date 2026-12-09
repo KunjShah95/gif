@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/ptc"
 	"sort"
 	"strings"
 )
@@ -110,6 +111,8 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 			line += " · checks " + c
 		}
 		ev.Text = fg(theme.Muted).Render(line)
+	case "ptc_trace":
+		ev.Text = formatPTCTrace(p)
 	case "steer":
 		ev.Text = fg(theme.Info).Render("↳ coordinator: " + truncate(fmt.Sprint(p["message"]), 200))
 	case "plan":
@@ -329,4 +332,46 @@ func anyStrings(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// formatPTCTrace renders the inner calls of one run_code program: a summary
+// header plus up to eight call lines (the rest are counted).
+func formatPTCTrace(p map[string]any) string {
+	calls, _ := p["calls"].([]ptc.Call)
+	if len(calls) == 0 {
+		return ""
+	}
+	counts := map[string]int{}
+	var order []string
+	for _, c := range calls {
+		if counts[c.Name] == 0 {
+			order = append(order, c.Name)
+		}
+		counts[c.Name]++
+	}
+	var sum []string
+	for _, n := range order {
+		sum = append(sum, fmt.Sprintf("%d %s", counts[n], n))
+	}
+	head := fmt.Sprintf("⧉ run_code · %d call(s): %s", len(calls), strings.Join(sum, ", "))
+	if p["dry_run"] == true {
+		head += " · dry run"
+	}
+	lines := []string{fg(theme.Accent).Render(head)}
+	const show = 8
+	for i, c := range calls {
+		if i == show {
+			lines = append(lines, fg(theme.Faint).Render(fmt.Sprintf("  … +%d more", len(calls)-show)))
+			break
+		}
+		mark, col := "✓", theme.Success
+		switch {
+		case c.Stubbed:
+			mark, col = "○", theme.Warn
+		case !c.OK:
+			mark, col = "✗", theme.Error
+		}
+		lines = append(lines, "  "+fg(col).Render(mark)+" "+fg(theme.Muted).Render(c.Name+" "+truncate(c.Args, 70)))
+	}
+	return strings.Join(lines, "\n")
 }

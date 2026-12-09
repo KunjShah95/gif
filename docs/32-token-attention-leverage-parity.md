@@ -13,6 +13,12 @@ GIF implements the mechanisms of the MiniMax Code technical report (token effici
 | Weighted tokens τ | `uncached + 0.2·cached + 4·output`, from provider cache fields (OpenAI, DeepSeek, Anthropic). |
 | Skill catalog budget | All skill names always listed; descriptions fit `min(2% window, 5000)` tokens ranked by relevance × usage decay. |
 
+### run_code ergonomics
+
+- **Typed signatures:** `run_code`'s description renders each tool's JSON Schema as a TypeScript-style type: enums become literal unions (`env: "dev"|"prod"`), arrays `string[]`, nested objects inline (to depth 3, then `object`), `oneOf`/`anyOf`/nullable unions.
+- **Inner-call trace:** every program's tool calls are recorded; the TUI shows a `⧉ run_code · N call(s)` block with per-call ✓/✗ (first 8 lines, the rest counted). There is no interactive expand/collapse yet.
+- **Dry run:** `run_code {dry_run: true}` executes read-only tools (`read_file`, `list_dir`, `search`, `code_context`, `git_diff`, `git_status`) but only *lists* every other call (`[WOULD RUN] write_file …`) with stub results. Control flow after a stubbed call can differ from a real run.
+
 ## Attention layer
 
 `task` delegates to an isolated sub-agent with a fresh context and returns a bounded `<task-report>` (head+tail truncation). With `-coord` the async family is available: `task_create`, `task_list`, `task_report`, `task_cancel`, `task_retry`, `task_review`.

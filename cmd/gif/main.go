@@ -912,7 +912,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		if len(callable) > 1 {
 			opts.Tools = append(append([]llm.ToolSchema{}, opts.Tools...), ptc.Schema(callable))
 			gate := opts.Tool
-			runner := ptc.Runner{Tools: callable, Call: func(ctx context.Context, name string, args json.RawMessage) (string, error) {
+			runner := ptc.Runner{Tools: callable, ReadOnly: ptcReadOnly, Call: func(ctx context.Context, name string, args json.RawMessage) (string, error) {
 				return gate(ctx, llm.ToolCall{Name: name, Args: args})
 			}}
 			opts.Tool = func(ctx context.Context, call llm.ToolCall) (string, error) {
@@ -920,12 +920,22 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 					return gate(ctx, call)
 				}
 				var a struct {
-					Code string `json:"code"`
+					Code   string `json:"code"`
+					DryRun bool   `json:"dry_run"`
 				}
 				if err := json.Unmarshal(call.Args, &a); err != nil {
 					return "", fmt.Errorf("run_code needs {code}")
 				}
-				return runner.Run(ctx, a.Code)
+				rn := runner
+				rn.DryRun = a.DryRun
+				out, calls, rerr := rn.RunTraced(ctx, a.Code)
+				if opts.OnEvent != nil && len(calls) > 0 {
+					opts.OnEvent("ptc_trace", map[string]any{"calls": calls, "dry_run": a.DryRun})
+				}
+				if a.DryRun && rerr == nil {
+					out = ptc.RenderDryRun(out, calls)
+				}
+				return out, rerr
 			}
 		}
 	}
@@ -2286,4 +2296,13 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 		}
 		return "", fmt.Errorf("unknown action %q", f[0])
 	}
+}
+
+// ptcReadOnly lists the tools a run_code dry run may really execute.
+func ptcReadOnly(name string) bool {
+	switch name {
+	case "read_file", "list_dir", "search", "code_context", "git_diff", "git_status":
+		return true
+	}
+	return false
 }

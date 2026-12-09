@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -213,5 +214,127 @@ func TestToolScopeIsEnforcedByTheGateNotJustHidden(t *testing.T) {
 	out, _ := fn(context.Background(), jc("run_command", map[string]any{"command": "ls"}))
 	if ran || !strings.Contains(out, "not in --allow-tools") {
 		t.Fatalf("a hidden tool proposed anyway must still be refused: ran=%v %q", ran, out)
+	}
+}
+
+// editModel makes each isolated task write its own file (named in the brief).
+type editModel struct {
+	coordCalls []llm.ToolCall
+	turn       int
+	mu         sync.Mutex
+	last       []llm.Message
+}
+
+func (m *editModel) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(req.System, "task session delegated by a coordinator") {
+		// brief is the first user message: "write FILE with CONTENT"
+		var brief string
+		for _, msg := range req.Messages {
+			if msg.Role == "user" {
+				brief = msg.Content
+				break
+			}
+		}
+		done := false
+		for _, msg := range req.Messages {
+			if msg.Role == "tool" {
+				done = true
+			}
+		}
+		if done {
+			return llm.Response{Text: "wrote it"}, nil
+		}
+		f := strings.Fields(brief)
+		return llm.Response{ToolCalls: []llm.ToolCall{jc("write_file", map[string]any{"path": f[0], "content": f[1] + "\n"})}}, nil
+	}
+	m.last = req.Messages
+	if m.turn < len(m.coordCalls) {
+		c := m.coordCalls[m.turn]
+		m.turn++
+		return llm.Response{ToolCalls: []llm.ToolCall{c}}, nil
+	}
+	return llm.Response{Text: "coordinator done"}, nil
+}
+
+func gitRun(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return string(out)
+}
+
+func TestIsolatedTasksMergeCleanlyAndConflictsAreReported(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	gitRun(t, ws, "init", "-q")
+	_ = os.WriteFile(filepath.Join(ws, "README.md"), []byte("hi\n"), 0o644)
+	gitRun(t, ws, "add", ".")
+	gitRun(t, ws, "commit", "-qm", "init")
+
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("iso")
+	mk := func(brief string) llm.ToolCall {
+		return jc("task_create", map[string]any{"brief": brief, "isolate": true})
+	}
+	coordinator := &editModel{coordCalls: []llm.ToolCall{
+		mk("a.txt AAA"), mk("b.txt BBB"), mk("a.txt CCC"),
+		jc("task_report", map[string]any{"id": "t1", "wait_seconds": 30}),
+		jc("task_report", map[string]any{"id": "t2", "wait_seconds": 30}),
+		jc("task_report", map[string]any{"id": "t3", "wait_seconds": 30}),
+		jc("task_apply", map[string]any{"id": "t1"}),
+		jc("task_apply", map[string]any{"id": "t2"}),
+		jc("task_apply", map[string]any{"id": "t3"}),
+	}}
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 30, noLearn: true, coordAsync: true,
+	}, coordinator, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	var events []string
+	for _, msg := range coordinator.last {
+		if msg.Role == "tool" {
+			events = append(events, msg.Content)
+		}
+	}
+	a, _ := os.ReadFile(filepath.Join(ws, "a.txt"))
+	b, _ := os.ReadFile(filepath.Join(ws, "b.txt"))
+	if string(a) != "AAA\n" || string(b) != "BBB\n" {
+		t.Fatalf("t1 and t2 must merge cleanly: a=%q b=%q\n%s", a, b, strings.Join(events, "\n"))
+	}
+	all := strings.Join(events, "\n")
+	if !strings.Contains(all, "overlap warning") {
+		t.Fatalf("overlapping tasks must warn the coordinator:\n%s", all)
+	}
+	if !strings.Contains(all, "conflict") {
+		t.Fatalf("t3 must report a conflict instead of clobbering:\n%s", all)
+	}
+	if a2, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(a2) != "AAA\n" {
+		t.Fatalf("conflicting patch clobbered the workspace: %q", a2)
+	}
+}
+
+func TestIsolateFallsBackOutsideGit(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("iso")
+	coordinator := &editModel{coordCalls: []llm.ToolCall{
+		jc("task", map[string]any{"brief": "a.txt AAA", "isolate": true}),
+	}}
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true,
+	}, coordinator, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if a, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(a) != "AAA\n" {
+		t.Fatalf("fallback must run in the shared workspace: %q", a)
 	}
 }

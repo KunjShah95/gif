@@ -45,6 +45,10 @@ type Task struct {
 	Error     string    `json:"error,omitempty"`
 	Delivered bool      `json:"delivered"` // watermark: the coordinator has seen the report
 	Reviewed  bool      `json:"reviewed,omitempty"`
+	Isolate   bool      `json:"isolate,omitempty"` // ran in its own git worktree
+	Patch     string    `json:"patch,omitempty"`   // the worktree's changes, for task_apply
+	Files     []string  `json:"files,omitempty"`   // files the patch touches
+	Applied   bool      `json:"applied,omitempty"`
 	Created   time.Time `json:"created"`
 	Finished  time.Time `json:"finished,omitempty"`
 }
@@ -128,6 +132,12 @@ func (m *Manager) Create(title, brief string) (Task, error) { return m.CreateAge
 
 // CreateAgent is Create for a named subagent.
 func (m *Manager) CreateAgent(title, brief, agent string) (Task, error) {
+	return m.CreateOpts(title, brief, agent, false)
+}
+
+// CreateOpts is the full constructor; isolate runs the task in its own git
+// worktree (see SetPatch / ApplyMark).
+func (m *Manager) CreateOpts(title, brief, agent string, isolate bool) (Task, error) {
 	if strings.TrimSpace(brief) == "" {
 		return Task{}, fmt.Errorf("task needs a brief: a self-contained description (the task session cannot see your conversation)")
 	}
@@ -140,7 +150,7 @@ func (m *Manager) CreateAgent(title, brief, agent string) (Task, error) {
 	if title == "" {
 		title = firstWords(brief, 8)
 	}
-	t := &Task{ID: fmt.Sprintf("t%d", m.next), Title: title, Brief: brief, Agent: agent, Status: Queued, Created: time.Now()}
+	t := &Task{ID: fmt.Sprintf("t%d", m.next), Title: title, Brief: brief, Agent: agent, Isolate: isolate, Status: Queued, Created: time.Now()}
 	m.tasks = append(m.tasks, t)
 	m.saveLocked()
 	m.pumpLocked()
@@ -348,4 +358,71 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return s[:n] + "…"
+}
+
+// PatchFiles lists the paths a unified git diff touches.
+func PatchFiles(patch string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, ln := range strings.Split(patch, "\n") {
+		if !strings.HasPrefix(ln, "diff --git ") {
+			continue
+		}
+		// diff --git a/x b/x
+		f := strings.Fields(ln)
+		if len(f) < 4 {
+			continue
+		}
+		p := strings.TrimPrefix(f[len(f)-1], "b/")
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetPatch records an isolated task's patch and returns warnings for every
+// other isolated task whose patch touches the same files (their patches will
+// conflict when both are applied).
+func (m *Manager) SetPatch(id, patch string) (files []string, warnings []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.byIDLocked(id)
+	if t == nil {
+		return nil, nil
+	}
+	t.Patch = patch
+	t.Files = PatchFiles(patch)
+	mine := map[string]bool{}
+	for _, f := range t.Files {
+		mine[f] = true
+	}
+	for _, o := range m.tasks {
+		if o.ID == id || !o.Isolate || o.Status == Cancelled || o.Status == Failed {
+			continue
+		}
+		var shared []string
+		for _, f := range o.Files {
+			if mine[f] {
+				shared = append(shared, f)
+			}
+		}
+		if len(shared) > 0 {
+			warnings = append(warnings, fmt.Sprintf("%s also changes %s", o.ID, strings.Join(shared, ", ")))
+		}
+	}
+	m.saveLocked()
+	return t.Files, warnings
+}
+
+// MarkApplied records that a task's patch landed in the workspace.
+func (m *Manager) MarkApplied(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t := m.byIDLocked(id); t != nil {
+		t.Applied = true
+		m.saveLocked()
+	}
 }

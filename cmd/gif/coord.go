@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,10 +15,11 @@ import (
 	"github.com/KunjShah95/gif/internal/coord"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/project"
+	"github.com/KunjShah95/gif/internal/worktree"
 )
 
 var coordToolNames = map[string]bool{"task": true, "task_create": true, "task_list": true, "task_report": true,
-	"task_cancel": true, "task_retry": true, "task_review": true}
+	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true}
 
 func objSchema(props string, required ...string) json.RawMessage {
 	req, _ := json.Marshal(required)
@@ -33,23 +36,26 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 		agentProp = `,"agent":{"type":"string","enum":[` + strings.Join(names, ",") + `],"description":"named subagent (own prompt, tool scope, model); omit for a general task"}`
 		agentDesc = " Named subagents are available: pass agent to use one."
 	}
+	isoProp := `,"isolate":{"type":"boolean","description":"run in its own git worktree so parallel tasks cannot clobber each other; its changes come back as a patch you merge with task_apply"}`
 	s := []llm.ToolSchema{{
 		Name: "task",
 		Description: "Delegate a self-contained subtask to an isolated sub-agent and wait for its report. The sub-agent starts with a fresh context (it cannot see this conversation), so the brief must contain everything it needs. " +
 			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context." + agentDesc,
-		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp, "brief"),
+		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp, "brief"),
 	}}
 	if !async {
 		return s
 	}
 	return append(s,
 		llm.ToolSchema{Name: "task_create", Description: "Start a task session in the background (FIFO queue, ≤3 run at once, ≤20 queued) and return its id immediately. Continue working; check with task_list / task_report.",
-			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp, "brief")},
+			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp+isoProp, "brief")},
 		llm.ToolSchema{Name: "task_list", Description: "Show the task ledger (id, status, title) and any finished reports not yet delivered.", Parameters: objSchema(``)},
 		llm.ToolSchema{Name: "task_report", Description: "Get a task's report (waits up to wait_seconds if it is still running).",
 			Parameters: objSchema(`"id":{"type":"string"},"wait_seconds":{"type":"integer"}`, "id")},
 		llm.ToolSchema{Name: "task_cancel", Description: "Cancel one queued or running task; others are untouched.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_retry", Description: "Re-queue a failed, cancelled or interrupted task.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
+		llm.ToolSchema{Name: "task_apply", Description: "Merge a finished isolated task's patch into the workspace. It is checked first: on a conflict nothing is changed and the conflicting paths are reported.",
+			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_review", Description: "Dispatch an independent reviewer for a finished task: a fresh session checks the claimed work against the workspace and answers PASS or FAIL. You decide whether the task is closed.",
 			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 	)
@@ -81,6 +87,21 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		c.systemAppend = strings.TrimSpace(cfg.systemAppend + "\n\nYou are a task session delegated by a coordinator. Do exactly the brief, then finish with a concise report: what you did, what you found, files touched, anything unresolved.\n" + mgr.Ledger())
 		c.prompt = false
 		wk := worker
+		var tree *worktree.Tree
+		note := ""
+		if t.Isolate {
+			tr, terr := worktree.Create(cfg.root)
+			switch {
+			case terr == nil:
+				tree = tr
+				defer tree.Remove()
+				c.root = tree.Dir
+				c.policy.Root = tree.Dir
+				c.systemAppend += "\n\nYou are working in an isolated copy of the repository; your changes are returned to the coordinator as a patch."
+			default:
+				note = "\n[isolation unavailable: " + terr.Error() + "; the task ran in the shared workspace]"
+			}
+		}
 		if def, ok := project.FindAgent(agents, t.Agent); ok {
 			// Named subagent: its own prompt, tool scope (enforced by the gate
 			// AND by hiding other tools), model and turn budget.
@@ -108,7 +129,25 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		if err == nil && res.Status != agent.StatusDone {
 			err = fmt.Errorf("task ended %s: %s", res.Status, res.Note)
 		}
-		return out, err
+		if tree != nil {
+			patch, derr := tree.Diff()
+			if derr != nil {
+				return out, fmt.Errorf("capture isolated changes: %w", derr)
+			}
+			if patch != "" {
+				files, warns := mgr.SetPatch(t.ID, patch)
+				out += "\n[isolated: " + fmt.Sprint(len(files)) + " file(s) changed: " + strings.Join(files, ", ") + "; merge with task_apply " + t.ID + "]"
+				for _, w := range warns {
+					out += "\n[overlap warning: " + w + " — applying both will conflict; apply one, then re-run or merge by hand]"
+				}
+				if strings.Contains(patch, "[diff truncated]") {
+					out += "\n[patch exceeded the size cap and cannot be applied automatically]"
+				}
+			} else {
+				out += "\n[isolated: no files changed]"
+			}
+		}
+		return out + note, err
 	}
 	var err error
 	statePath := ""
@@ -140,6 +179,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		var a struct {
 			Brief, Title, ID, Agent string
+			Isolate                 bool
 			WaitSeconds             int `json:"wait_seconds"`
 		}
 		_ = json.Unmarshal(call.Args, &a)
@@ -150,7 +190,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateAgent(a.Title, a.Brief, a.Agent)
+			t, err := mgr.CreateOpts(a.Title, a.Brief, a.Agent, a.Isolate)
 			if err != nil {
 				return "", err
 			}
@@ -166,7 +206,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateAgent(a.Title, a.Brief, a.Agent)
+			t, err := mgr.CreateOpts(a.Title, a.Brief, a.Agent, a.Isolate)
 			if err != nil {
 				return "", err
 			}
@@ -208,6 +248,8 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				return "", err
 			}
 			return "re-queued " + a.ID, nil
+		case "task_apply":
+			return applyTaskPatch(mgr, cfg.root, a.ID)
 		case "task_review":
 			t, ok := mgr.Get(a.ID)
 			if !ok || t.Status != coord.Done {
@@ -229,4 +271,41 @@ func secs(n int) time.Duration {
 		n = 600
 	}
 	return time.Duration(n) * time.Second
+}
+
+// applyTaskPatch merges an isolated task's patch into the workspace. The patch
+// is checked first; on any conflict nothing is modified.
+func applyTaskPatch(mgr *coord.Manager, root, id string) (string, error) {
+	t, ok := mgr.Get(id)
+	if !ok {
+		return "", fmt.Errorf("no task %s", id)
+	}
+	switch {
+	case t.Status != coord.Done:
+		return "", fmt.Errorf("task %s is %s, not done", id, t.Status)
+	case !t.Isolate:
+		return "", fmt.Errorf("task %s was not isolated; its edits are already in the workspace", id)
+	case t.Applied:
+		return "", fmt.Errorf("task %s was already applied", id)
+	case t.Patch == "":
+		return "task " + id + " changed no files; nothing to apply", nil
+	case strings.Contains(t.Patch, "[diff truncated]"):
+		return "", fmt.Errorf("task %s's patch exceeded the size cap; merge it by hand", id)
+	}
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Stdin = strings.NewReader(t.Patch + "\n")
+		var out bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &out
+		err := cmd.Run()
+		return strings.TrimSpace(out.String()), err
+	}
+	if out, err := run("apply", "--check", "--whitespace=nowarn", "-"); err != nil {
+		return "", fmt.Errorf("conflict: task %s does not apply cleanly (workspace unchanged). Files: %s\n%s", id, strings.Join(t.Files, ", "), out)
+	}
+	if out, err := run("apply", "--whitespace=nowarn", "-"); err != nil {
+		return "", fmt.Errorf("apply %s: %v: %s", id, err, out)
+	}
+	mgr.MarkApplied(id)
+	return fmt.Sprintf("applied %s: %d file(s): %s", id, len(t.Files), strings.Join(t.Files, ", ")), nil
 }

@@ -8,12 +8,14 @@
 package toolsearch
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -128,7 +130,7 @@ func tokenize(s string) []string {
 	var cur []rune
 	flush := func() {
 		if len(cur) > 1 {
-			out = append(out, strings.ToLower(string(cur)))
+			out = append(out, stem(strings.ToLower(string(cur))))
 		}
 		cur = cur[:0]
 	}
@@ -148,6 +150,43 @@ func tokenize(s string) []string {
 	return out
 }
 
+// stem strips common English suffixes so "creating"/"creates"/"created" meet
+// "create". Deliberately light: it only needs to be consistent between index
+// and query.
+func stem(w string) string {
+	if len(w) <= 4 {
+		return w
+	}
+	for _, suf := range []string{"ing", "ies", "ed", "es", "s"} {
+		if strings.HasSuffix(w, suf) && len(w)-len(suf) >= 3 {
+			base := w[:len(w)-len(suf)]
+			if suf == "ies" {
+				return base + "y"
+			}
+			if (suf == "ing" || suf == "ed") && len(base) >= 2 && base[len(base)-1] == base[len(base)-2] {
+				base = base[:len(base)-1] // "committing" -> "commit"
+			}
+			if (suf == "ing" || suf == "ed") && !strings.HasSuffix(base, "e") && needsE(base) {
+				base += "e"
+			}
+			return base
+		}
+	}
+	return w
+}
+
+// needsE restores the silent e for the common "creat(ing)" / "delet(ed)" shape
+// (consonant + a/i/o/u... + t/v/k/g/c/l/z ending), so create/creating agree.
+func needsE(b string) bool {
+	if len(b) < 4 {
+		return false
+	}
+	last := b[len(b)-1]
+	prev := b[len(b)-2]
+	return strings.ContainsRune("tvkgczl", rune(last)) && strings.ContainsRune("aiou", rune(prev)) &&
+		!strings.ContainsRune("aeiou", rune(b[len(b)-3]))
+}
+
 // Index ranks deferred schemas with BM25 over name, description and
 // parameter names/descriptions.
 type Index struct {
@@ -156,11 +195,15 @@ type Index struct {
 	df      map[string]int
 	dl      []int
 	avg     float64
+	grams   []map[string]float64 // normalised char-trigram vectors (fuzzy ranker)
+	gdf     map[string]int
+	emb     Embedder
+	vecs    [][]float32
 }
 
 // NewIndex builds the index.
 func NewIndex(ts []llm.ToolSchema) *Index {
-	ix := &Index{schemas: ts, df: map[string]int{}}
+	ix := &Index{schemas: ts, df: map[string]int{}, gdf: map[string]int{}}
 	total := 0
 	for _, s := range ts {
 		text := s.Name + " " + s.Name + " " + s.Description + " " + paramText(s.Parameters)
@@ -179,6 +222,7 @@ func NewIndex(ts []llm.ToolSchema) *Index {
 	if len(ts) > 0 {
 		ix.avg = float64(total) / float64(len(ts))
 	}
+	ix.buildGrams()
 	return ix
 }
 
@@ -198,11 +242,8 @@ func paramText(raw json.RawMessage) string {
 	return b.String()
 }
 
-// Search returns up to n schemas ranked by BM25 (k1=1.2, b=0.75).
-func (ix *Index) Search(query string, n int) []llm.ToolSchema {
-	if n <= 0 {
-		n = 5
-	}
+// bm25Rank returns schema indices ranked by BM25 (k1=1.2, b=0.75), best first.
+func (ix *Index) bm25Rank(query string) []int {
 	q := tokenize(query)
 	type hit struct {
 		i int
@@ -230,12 +271,9 @@ func (ix *Index) Search(query string, n int) []llm.ToolSchema {
 		}
 		return ix.schemas[hits[a].i].Name < ix.schemas[hits[b].i].Name
 	})
-	var out []llm.ToolSchema
-	for _, h := range hits {
-		if len(out) == n {
-			break
-		}
-		out = append(out, ix.schemas[h.i])
+	out := make([]int, len(hits))
+	for i, h := range hits {
+		out[i] = h.i
 	}
 	return out
 }
@@ -416,4 +454,230 @@ func indexedObject(m map[string]any) ([]any, bool) {
 		out[i] = v
 	}
 	return out, true
+}
+
+// ---- hybrid retrieval ---------------------------------------------------------
+
+// Embedder turns text into vectors (structurally compatible with rag.Embedder,
+// e.g. a local Ollama bge-m3). Optional: without one, search fuses BM25 with a
+// character-trigram ranker, which needs no model.
+type Embedder interface {
+	Embed(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+// SetEmbedder embeds every deferred schema once. On any failure the index keeps
+// working lexically and the error is returned for logging.
+func (ix *Index) SetEmbedder(ctx context.Context, e Embedder) error {
+	if e == nil || len(ix.schemas) == 0 {
+		return nil
+	}
+	texts := make([]string, len(ix.schemas))
+	for i, s := range ix.schemas {
+		texts[i] = schemaText(s)
+	}
+	var vecs [][]float32
+	for start := 0; start < len(texts); start += 64 {
+		end := start + 64
+		if end > len(texts) {
+			end = len(texts)
+		}
+		v, err := e.Embed(ctx, texts[start:end])
+		if err != nil {
+			return fmt.Errorf("tool search embeddings disabled: %w", err)
+		}
+		if len(v) != end-start {
+			return fmt.Errorf("tool search embeddings disabled: got %d vectors for %d tools", len(v), end-start)
+		}
+		vecs = append(vecs, v...)
+	}
+	ix.emb, ix.vecs = e, vecs
+	return nil
+}
+
+func schemaText(s llm.ToolSchema) string {
+	return strings.ReplaceAll(s.Name, "__", " ") + ". " + s.Description + " " + paramText(s.Parameters)
+}
+
+func trigrams(s string) map[string]float64 {
+	s = " " + strings.Join(tokenize(s), " ") + " "
+	out := map[string]float64{}
+	r := []rune(s)
+	for i := 0; i+3 <= len(r); i++ {
+		out[string(r[i:i+3])]++
+	}
+	return out
+}
+
+func (ix *Index) buildGrams() {
+	ix.grams = make([]map[string]float64, len(ix.schemas))
+	for i, s := range ix.schemas {
+		g := trigrams(schemaText(s))
+		ix.grams[i] = g
+		for k := range g {
+			ix.gdf[k]++
+		}
+	}
+	N := float64(len(ix.schemas))
+	for i, g := range ix.grams {
+		norm := 0.0
+		for k, f := range g {
+			w := (1 + math.Log(f)) * math.Log(1+N/float64(ix.gdf[k]))
+			g[k] = w
+			norm += w * w
+		}
+		norm = math.Sqrt(norm)
+		if norm > 0 {
+			for k := range g {
+				g[k] /= norm
+			}
+		}
+		ix.grams[i] = g
+	}
+}
+
+// gramRank ranks by tf-idf cosine over character trigrams: tolerant of
+// morphology, typos and partial words that BM25's exact tokens miss.
+func (ix *Index) gramRank(query string) []int {
+	qg := trigrams(query)
+	N := float64(len(ix.schemas))
+	norm := 0.0
+	for k, f := range qg {
+		idf := math.Log(1 + N/float64(ix.gdf[k]+1))
+		qg[k] = (1 + math.Log(f)) * idf
+		norm += qg[k] * qg[k]
+	}
+	norm = math.Sqrt(norm)
+	type hit struct {
+		i int
+		s float64
+	}
+	var hits []hit
+	for i, g := range ix.grams {
+		dot := 0.0
+		for k, w := range qg {
+			dot += w * g[k]
+		}
+		if norm > 0 && dot/norm > 0.05 {
+			hits = append(hits, hit{i, dot / norm})
+		}
+	}
+	sort.Slice(hits, func(a, b int) bool {
+		if hits[a].s != hits[b].s {
+			return hits[a].s > hits[b].s
+		}
+		return ix.schemas[hits[a].i].Name < ix.schemas[hits[b].i].Name
+	})
+	out := make([]int, len(hits))
+	for i, h := range hits {
+		out[i] = h.i
+	}
+	return out
+}
+
+func (ix *Index) embedRank(query string) []int {
+	if ix.emb == nil || len(ix.vecs) != len(ix.schemas) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	qv, err := ix.emb.Embed(ctx, []string{query})
+	if err != nil || len(qv) != 1 {
+		return nil // degrade to lexical for this query
+	}
+	type hit struct {
+		i int
+		s float64
+	}
+	hits := make([]hit, 0, len(ix.vecs))
+	for i, v := range ix.vecs {
+		hits = append(hits, hit{i, cosine32(qv[0], v)})
+	}
+	sort.Slice(hits, func(a, b int) bool {
+		if hits[a].s != hits[b].s {
+			return hits[a].s > hits[b].s
+		}
+		return ix.schemas[hits[a].i].Name < ix.schemas[hits[b].i].Name
+	})
+	out := make([]int, len(hits))
+	for i, h := range hits {
+		out[i] = h.i
+	}
+	return out
+}
+
+func cosine32(a, b []float32) float64 {
+	var dot, na, nb float64
+	for i := 0; i < len(a) && i < len(b); i++ {
+		dot += float64(a[i] * b[i])
+		na += float64(a[i] * a[i])
+		nb += float64(b[i] * b[i])
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// fuse combines rankings with reciprocal-rank fusion (k=60): robust to the
+// rankers' incomparable score scales. BM25 counts double: exact matches are
+// the strongest signal and must not be diluted by fuzzier rankers.
+func fuse(weights []float64, ranks ...[]int) []int {
+	score := map[int]float64{}
+	for ri, r := range ranks {
+		for pos, idx := range r {
+			score[idx] += weights[ri] / float64(60+pos+1)
+		}
+	}
+	type kv struct {
+		i int
+		s float64
+	}
+	var all []kv
+	for i, s := range score {
+		all = append(all, kv{i, s})
+	}
+	sort.Slice(all, func(a, b int) bool {
+		if all[a].s != all[b].s {
+			return all[a].s > all[b].s
+		}
+		return all[a].i < all[b].i
+	})
+	out := make([]int, len(all))
+	for i, k := range all {
+		out[i] = k.i
+	}
+	return out
+}
+
+// Search returns up to n schemas: BM25, trigram and (when configured)
+// embedding rankings fused by reciprocal rank.
+func (ix *Index) Search(query string, n int) []llm.ToolSchema {
+	return ix.search(query, n, true, true)
+}
+
+// search lets the eval toggle individual rankers.
+func (ix *Index) search(query string, n int, useGrams, useEmbed bool) []llm.ToolSchema {
+	if n <= 0 {
+		n = 5
+	}
+	ranks := [][]int{ix.bm25Rank(query)}
+	weights := []float64{2}
+	if useGrams {
+		ranks = append(ranks, ix.gramRank(query))
+		weights = append(weights, 1)
+	}
+	if useEmbed {
+		if er := ix.embedRank(query); er != nil {
+			ranks = append(ranks, er)
+			weights = append(weights, 2)
+		}
+	}
+	var out []llm.ToolSchema
+	for _, i := range fuse(weights, ranks...) {
+		if len(out) == n {
+			break
+		}
+		out = append(out, ix.schemas[i])
+	}
+	return out
 }

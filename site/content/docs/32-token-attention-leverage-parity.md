@@ -19,6 +19,21 @@ GIF implements the mechanisms of the MiniMax Code technical report (token effici
 - **Inner-call trace:** every program's tool calls are recorded; the TUI shows a `⧉ run_code · N call(s)` block with per-call ✓/✗ (first 8 lines, the rest counted). There is no interactive expand/collapse yet.
 - **Dry run:** `run_code {dry_run: true}` executes read-only tools (`read_file`, `list_dir`, `search`, `code_context`, `git_diff`, `git_status`) but only *lists* every other call (`[WOULD RUN] write_file …`) with stub results. Control flow after a stubbed call can differ from a real run.
 
+### Tool Search retrieval quality
+
+`tool_search` fuses three rankers with reciprocal-rank fusion: BM25 (with light stemming), a character-trigram tf-idf cosine (typo/morphology tolerant), and — only when `GIF_EMBED_MODEL` is set (Ollama / OpenAI-compatible, same settings as `gif index`) — embedding cosine. Embedding failure degrades silently to lexical ranking.
+
+Synthetic recall eval (`go test ./internal/toolsearch -v`): 220 tools over 11 servers, queries paraphrase the verb so they never reuse the tool's wording.
+
+| Query set | BM25 only | BM25 + trigram |
+|---|---|---|
+| Paraphrased verb, 440 queries, recall@5 | 0.995 | 1.000 |
+| Paraphrased verb, recall@1 | 0.325 | 0.332 |
+| Typos in the query (220), recall@5 | 0.445 | 0.709 |
+| Object paraphrased to a synonym (96), recall@5 | 0.500 | 0.490 |
+
+Honest reading: the lexical rankers saturate recall@5 on easy queries and are weak on synonym queries (≈0.5) — that gap is what the embedding ranker exists for. The embedder path is tested only with a stand-in concept embedder (0.49 → 0.99), which proves the fusion wiring, **not** a real model's quality; no real embedding model was run here.
+
 ## Attention layer
 
 `task` delegates to an isolated sub-agent with a fresh context and returns a bounded `<task-report>` (head+tail truncation). With `-coord` the async family is available: `task_create`, `task_list`, `task_report`, `task_cancel`, `task_retry`, `task_review`.

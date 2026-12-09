@@ -772,6 +772,13 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		if plan := toolsearch.PlanTools(ext, cfg.maxContextTokens); len(plan.Deferred) > 0 {
 			tsIndex = toolsearch.NewIndex(plan.Deferred)
+			if emb := rag.EmbedderFromEnv(); emb != nil { // optional: GIF_EMBED_MODEL
+				ectx, ecancel := context.WithTimeout(ctx, 30*time.Second)
+				if eerr := tsIndex.SetEmbedder(ectx, emb); eerr != nil {
+					fmt.Fprintln(os.Stderr, "[tool_search]", eerr)
+				}
+				ecancel()
+			}
 			schemas = append(append(core, plan.Inline...), toolsearch.Schemas()...)
 			if sysApp != "" {
 				sysApp += "\n\n"

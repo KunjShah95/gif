@@ -10,6 +10,7 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 - **Coordinator worktree isolation:** `isolate: true` tasks run in their own git worktree, return a patch, and merge with `task_apply` (clean merge, conflict report, overlap warnings).
 - **Task progress + steering:** live turn/last-tool/checker state in the ledger and TUI, `task_message` to steer one running task.
 - **run_code:** typed signatures from JSON Schema (enums, nested objects, unions), a TUI inner-call trace block, and `dry_run` previews.
+- **Tool Search hybrid retrieval:** stemming + trigram ranker fused with BM25 (RRF), optional embedding ranker via `GIF_EMBED_MODEL`, and a 220-tool recall eval.
 
 ## 0.11.0 - 2026-12-09
 

@@ -1,0 +1,4 @@
+goal: Customers report that the cart total is wrong whenever a discount applies (a 10% discount on 200 gives 180, but the cart shows 20). Find and fix the cause.
+checker: go test ./...
+script: script.json
+max_turns: 14

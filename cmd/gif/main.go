@@ -1173,6 +1173,8 @@ func cmdEval(args []string) error {
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")
+	only := fs.String("only", "", "comma list of task ids to run (default: all)")
+	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
 	_ = fs.Parse(args)
 	entries, err := os.ReadDir(*tasksDir)
 	if err != nil {
@@ -1180,7 +1182,7 @@ func cmdEval(args []string) error {
 	}
 	var ids []string
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() && (*only == "" || containsID(*only, e.Name())) {
 			ids = append(ids, e.Name())
 		}
 	}
@@ -1205,29 +1207,53 @@ func cmdEval(args []string) error {
 		provider: *provider, model: *model, ablate: parseAblate(*ablateF),
 		maxUSD: *maxUSDF, originRoot: originRoot, st: stEval, client: evalClient,
 	}
-	passed := 0
-	totalIn, totalOut := 0, 0
-	totalCost := 0.0
-	var results []evalResult
-	for _, id := range ids {
-		r := evalOneFull(id, filepath.Join(*tasksDir, id), eopts)
-		results = append(results, r)
-		mark := "FAIL"
-		if r.Pass {
-			mark = "PASS"
-			passed++
+	runPass := func() (int, int, int, float64, []evalResult) {
+		passed := 0
+		totalIn, totalOut := 0, 0
+		totalCost := 0.0
+		var results []evalResult
+		for _, id := range ids {
+			r := evalOneFull(id, filepath.Join(*tasksDir, id), eopts)
+			results = append(results, r)
+			mark := "FAIL"
+			if r.Pass {
+				mark = "PASS"
+				passed++
+			}
+			totalIn += r.TokensIn
+			totalOut += r.TokensOut
+			totalCost += r.CostUSD
+			if r.Err != "" {
+				fmt.Printf("%s %s error=%s\n", mark, id, r.Err)
+			} else {
+				fmt.Printf("%s %s status=%s turns=%d tokens=%d cost=$%.4f %.1fs\n",
+					mark, id, r.Status, r.Turns, r.TokensIn+r.TokensOut, r.CostUSD, r.DurationSec)
+			}
 		}
-		totalIn += r.TokensIn
-		totalOut += r.TokensOut
-		totalCost += r.CostUSD
-		if r.Err != "" {
-			fmt.Printf("%s %s error=%s\n", mark, id, r.Err)
-		} else {
-			fmt.Printf("%s %s status=%s turns=%d tokens=%d cost=$%.4f %.1fs\n",
-				mark, id, r.Status, r.Turns, r.TokensIn+r.TokensOut, r.CostUSD, r.DurationSec)
-		}
+		return passed, totalIn, totalOut, totalCost, results
 	}
+	passed, totalIn, totalOut, totalCost, results := runPass()
 	fmt.Printf("eval: %d/%d passed · tokens=%d · est. cost=$%.4f\n", passed, len(ids), totalIn+totalOut, totalCost)
+	if *sleepDelta {
+		before := results
+		rep, lerr := heal.Consolidate(originRoot)
+		if lerr != nil {
+			return lerr
+		}
+		for _, ln := range rep.Lines {
+			fmt.Println(ln)
+		}
+		fmt.Println("--- second pass (after sleep) ---")
+		p2, in2, out2, c2, after := runPass()
+		fmt.Printf("sleep-delta: passed %d -> %d · tokens %d -> %d · cost $%.4f -> $%.4f\n",
+			passed, p2, totalIn+totalOut, in2+out2, totalCost, c2)
+		for i := range before {
+			if i < len(after) && (before[i].Pass != after[i].Pass || before[i].Turns != after[i].Turns) {
+				fmt.Printf("  %s: pass %v -> %v, turns %d -> %d\n", before[i].ID, before[i].Pass, after[i].Pass, before[i].Turns, after[i].Turns)
+			}
+		}
+		passed, totalIn, totalOut, totalCost, results = p2, in2, out2, c2, after
+	}
 	if *learn {
 		rep, lerr := heal.Consolidate(originRoot)
 		if lerr != nil {
@@ -1773,4 +1799,14 @@ func truncate(s string, n int) string {
 		return s[:n] + "..."
 	}
 	return s
+}
+
+// containsID reports whether id is in the comma-separated list.
+func containsID(list, id string) bool {
+	for _, p := range strings.Split(list, ",") {
+		if strings.TrimSpace(p) == id {
+			return true
+		}
+	}
+	return false
 }

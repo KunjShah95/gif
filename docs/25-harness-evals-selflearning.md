@@ -19,7 +19,7 @@ Flags: `-real -provider/-model` (live model instead of script.json),
 
 Suite status: 7 scripted cards green (`demo-add-file`, `demo-edit-greet`,
 `demo-fixadd`, `demo-fixsub`, `t01-pagination`, `t02-nilconfig`,
-`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **20/20 PASS** (T05, T09, T11, T12, T13, T15, T16 added).
+`t04-swallowed-error`) — `gif eval -tasks evals/tasks` = **23/23 PASS** (T05, T09, T11–T13, T15–T19 added).
 Remaining T05–T20 cards tracked in issue #5.
 
 ## Self-learning loop
@@ -53,3 +53,13 @@ with `max_usd:` in task.yaml.
 `NoRetry` (transient LLM retry off), `NoLoopBlock` (warn-but-execute on
 repeated calls), `NoDetail` (checker verdict without output feedback) —
 all default off (healing on), all wired from `-ablate` in run/REPL/session.
+
+## Sleep delta (T20) and task filter
+
+`gif eval -sleep-delta` runs the suite, runs sleep consolidation on the
+resulting transcripts, runs the suite again, and prints the before/after
+delta (passed, tokens, cost, and any task whose verdict or turn count
+changed). `-only id1,id2` restricts a run to named cards. With the scripted
+client the delta is zero by construction (scripts ignore injected lessons);
+it only means something with `-real`:
+`gif eval -real -provider ollama -model <tag> -only t02-nilconfig -sleep-delta`.

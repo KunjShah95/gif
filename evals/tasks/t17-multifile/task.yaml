@@ -1,0 +1,4 @@
+goal: Add a GET /count endpoint. Add the handler CountHandler in handler.go (writes the number of stored items as plain text via Store.Len), add Len to Store in store.go, and register the route "/count" in routes.go. Tests are in handler_test.go.
+checker: go test ./...
+script: script.json
+max_turns: 16

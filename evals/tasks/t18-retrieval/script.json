@@ -1,0 +1,7 @@
+[
+  {"Text": "Searching for where the discount is applied.",
+   "ToolCalls": [{"Name": "search", "Args": {"query": "discount"}}]},
+  {"Text": "ApplyDiscount returns the discount instead of the remainder.",
+   "ToolCalls": [{"Name": "edit_file", "Args": {"path": "pricing.go", "old": "return amount * pct / 100", "new": "return amount - amount*pct/100"}}]},
+  { "Text": "Fixed in pricing.go." }
+]

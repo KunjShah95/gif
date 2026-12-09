@@ -98,3 +98,9 @@ func TestGatedUsesApprovalCallback(t *testing.T) {
 		t.Fatalf("denial should be reported to the model, got %q", out)
 	}
 }
+
+func TestContainsID(t *testing.T) {
+	if !containsID("a, b ,c", "b") || containsID("a,b", "c") || containsID("", "a") {
+		t.Fatal("containsID mismatch")
+	}
+}

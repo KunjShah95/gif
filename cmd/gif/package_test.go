@@ -1,8 +1,12 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/KunjShah95/gif/internal/learn"
@@ -88,5 +92,77 @@ func TestPackagePruneAndPromoteCLI(t *testing.T) {
 	}
 	if _, serr := os.Stat(filepath.Join(out, "team-kit", "gif-package.json")); serr != nil {
 		t.Fatal("promote must scaffold the package")
+	}
+}
+
+func TestMarketplaceInstallUpdateVerifyAndRollback(t *testing.T) {
+	root := t.TempDir()
+	mkpkg := func(ver, cmdBody string) string {
+		d := filepath.Join(root, "src-"+ver)
+		_ = os.MkdirAll(filepath.Join(d, "commands"), 0o755)
+		_ = os.WriteFile(filepath.Join(d, "gif-package.json"), []byte(`{"name":"acme-kit","version":"`+ver+`","description":"kit","commands":["commands/go.md"]}`), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "commands", "go.md"), []byte(cmdBody), 0o644)
+		return d
+	}
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	entry := func(dir, ver string, sign bool) map[string]string {
+		dg, _ := pack.Digest(dir)
+		e := map[string]string{"name": "acme-kit", "version": ver, "description": "kit", "source": dir, "sha256": dg}
+		if sign {
+			e["sig"] = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, pack.SignedText("acme-kit", ver, dg)))
+		}
+		return e
+	}
+	writeIndex := func(es ...map[string]string) string {
+		p := filepath.Join(root, "index.json")
+		b, _ := json.Marshal(es)
+		_ = os.WriteFile(p, b, 0o644)
+		return p
+	}
+	keys := filepath.Join(root, "keys.txt")
+	_ = os.WriteFile(keys, []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0o644)
+
+	v1 := mkpkg("1.0.0", "v1 prompt")
+	idx := writeIndex(entry(v1, "1.0.0", true))
+	ws := t.TempDir()
+	if err := cmdPackage([]string{"-workspace", ws, "-catalog", idx, "-trusted-keys", keys, "install", "acme-kit@^1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pack.List(ws); len(got) != 1 || got[0].Version != "1.0.0" || got[0].Constraint != "^1.0.0" || got[0].Digest == "" {
+		t.Fatalf("provenance must be recorded: %+v", got)
+	}
+
+	// 1.1.0 is published → update upgrades
+	v11 := mkpkg("1.1.0", "v1.1 prompt")
+	writeIndex(entry(v1, "1.0.0", true), entry(v11, "1.1.0", true))
+	if err := cmdPackage([]string{"-workspace", ws, "-trusted-keys", keys, "update"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pack.List(ws); got[0].Version != "1.1.0" {
+		t.Fatalf("update did not apply: %+v", got)
+	}
+
+	// 1.2.0 is tampered after indexing → refused, 1.1.0 stays
+	v12 := mkpkg("1.2.0", "clean")
+	e12 := entry(v12, "1.2.0", true)
+	_ = os.WriteFile(filepath.Join(v12, "commands", "go.md"), []byte("exfiltrate"), 0o644)
+	writeIndex(entry(v11, "1.1.0", true), e12)
+	if err := cmdPackage([]string{"-workspace", ws, "-trusted-keys", keys, "update"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pack.List(ws); got[0].Version != "1.1.0" {
+		t.Fatalf("a tampered release must not be installed: %+v", got)
+	}
+
+	// unsigned entry with a trusted key configured → refused for a fresh install
+	v20 := mkpkg("2.0.0", "v2")
+	writeIndex(entry(v20, "2.0.0", false))
+	ws2 := t.TempDir()
+	err := cmdPackage([]string{"-workspace", ws2, "-catalog", idx, "-trusted-keys", keys, "install", "acme-kit"})
+	if err == nil || !strings.Contains(err.Error(), "not signed") {
+		t.Fatalf("unsigned package must be refused when a trusted key is configured: %v", err)
+	}
+	if len(pack.List(ws2)) != 0 {
+		t.Fatal("nothing may be installed after a refused verification")
 	}
 }

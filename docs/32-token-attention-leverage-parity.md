@@ -41,6 +41,22 @@ gif package list | remove NAME
 gif package cost [-delta 800]   # holding cost per turn + break-even report
 ```
 
+### Catalogs, versions, integrity and signing
+
+```bash
+gif package -catalog index.json catalog [query]           # list entries ([signed] marks signed ones)
+gif package -catalog index.json install acme-kit@^1.2     # constraint: 1.2.3, ^1.2.0, ~1.2.0, ">=1.0.0 <2.0.0"
+gif package -catalog index.json -trusted-keys keys.txt install acme-kit   # require a valid signature
+gif package update [NAME]                                  # newest version satisfying the recorded constraint
+gif package digest DIR | keygen | sign -key priv.txt DIR   # publisher tooling
+```
+
+An index is a JSON array (or `{"packages":[...]}`) of `{name, version, description, source, sha256, sig}`; `source` is a directory or an https git URL. The **tree digest** (`sha256`) is mandatory for catalog installs: GIF fetches the package, recomputes the digest and refuses on any mismatch, on a manifest that disagrees with the entry, or (with `-trusted-keys`) on a missing/invalid ed25519 signature over `gif-package:<name>@<version>:<digest>`. `update` verifies the same way, keeps the old version when verification or install fails, and rolls back a failed install. Installing straight from a URL or directory is allowed for local directories only.
+
+### Pruning and promotion
+
+`gif package prune` plans removals from the holding-cost data (dry-run by default; nothing is proposed with fewer than 50 observed turns). `-apply` moves items to `.gif/trash/<stamp>` (reversible), and `-gate DIR` runs an eval suite before/after and rolls everything back if the pass count drops. `gif package promote` lists learned skills with ≥3 uses and ≥80% success; `promote -name N -desc D SKILL…` scaffolds a validated package from them (usage counters stay local). The gate with scripted cards cannot see skill effects: use `-real` for a meaningful gate.
+
 Skills are materialised into `.gif/skills` (so catalog budgeting and usage accounting apply), commands appear as `/<package>:<name>`, hooks and MCP servers activate in the user scope always and in the workspace only with `-trust-config`. An existing skill of the same name blocks the install.
 
 `gif package cost` prints each package's holding cost *h* (tokens always in context: skill catalog lines plus an assumed 400 tokens per inline MCP server) and the report's break-even use rate **r\* = α_c·h/Δ** (α_c = 0.2). Δ is an assumption you supply (`-delta`); the observed rate is skill loads per agent turn from this workspace. Packages used less often than r\* are flagged `REVIEW`.
@@ -57,6 +73,7 @@ Skills are materialised into `.gif/skills` (so catalog budgeting and usage accou
 | Headless | `gif run -p "…" -output-format text\|json\|stream-json` |
 | Allowed / disallowed tools | `-allow-tools a,b` / `-deny-tools "run_command(rm *),write_file"` (name, optional argument glob) |
 | Checkpoints / rewind | `/undo`, `/redo`, `/restore <run-id> [seq]` |
+| `/cost` + status line | session header shows `τ · cache % · $`; `/cost` prints real totals; `gif stats` uses the same fold |
 | MCP | `gif mcp`, `gif.yaml`, package servers |
 
 Not at parity yet: IDE extensions, a plugin marketplace service (only static catalogs), per-tool permission *grants* persisted in settings (deny/allow lists are per-invocation flags), and real-model validation of any of the above.

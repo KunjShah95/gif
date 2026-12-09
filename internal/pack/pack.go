@@ -59,6 +59,10 @@ type Installed struct {
 	Installed time.Time `json:"installed"`
 	// SkillNames are the .gif/skills entries this package owns (removed with it).
 	SkillNames []string `json:"skill_names,omitempty"`
+	// Set for catalog installs so `gif package update` can find newer versions.
+	Catalog    string `json:"catalog,omitempty"`
+	Constraint string `json:"constraint,omitempty"`
+	Digest     string `json:"digest,omitempty"`
 }
 
 // Root returns the packages directory for a scope root (workspace or home).
@@ -195,6 +199,9 @@ func LoadManifest(dir string) (Manifest, []string) {
 	return m, errs
 }
 
+// CopyTree copies a directory tree (files only, mode 0644).
+func CopyTree(src, dst string) error { return copyTree(src, dst) }
+
 func copyTree(src, dst string) error {
 	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -323,4 +330,20 @@ func Resolve(base string) Contributions {
 		c.MCPServers = append(c.MCPServers, p.MCPServers...)
 	}
 	return c
+}
+
+// Annotate records catalog provenance on an installed package.
+func Annotate(base, name, catalog, constraint, digest string) error {
+	p := filepath.Join(Root(base), name, "installed.json")
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	var rec Installed
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return err
+	}
+	rec.Catalog, rec.Constraint, rec.Digest = catalog, constraint, digest
+	out, _ := json.MarshalIndent(rec, "", "  ")
+	return os.WriteFile(p, out, 0o644)
 }

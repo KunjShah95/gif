@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -36,21 +38,14 @@ func packageMCP(root, home string, trusted bool) []config.MCPServer {
 	return out
 }
 
-type catalogEntry struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description"`
-	Source      string `json:"source"` // directory, or https git URL
-}
-
-func loadCatalog(loc string) ([]catalogEntry, error) {
+func loadIndex(loc string) (pack.Index, error) {
 	var data []byte
 	var err error
 	if strings.HasPrefix(loc, "https://") {
 		c := &http.Client{Timeout: 20 * time.Second}
 		resp, gerr := c.Get(loc)
 		if gerr != nil {
-			return nil, gerr
+			return pack.Index{}, gerr
 		}
 		defer resp.Body.Close()
 		data, err = io.ReadAll(io.LimitReader(resp.Body, 2<<20))
@@ -58,13 +53,140 @@ func loadCatalog(loc string) ([]catalogEntry, error) {
 		data, err = os.ReadFile(loc)
 	}
 	if err != nil {
+		return pack.Index{}, err
+	}
+	return pack.ParseIndex(data)
+}
+
+// fetchSource returns a directory holding the package: a local directory as
+// is, or a fresh shallow clone of an https git URL (nothing is executed).
+func fetchSource(src string) (dir string, cleanup func(), err error) {
+	if !strings.HasPrefix(src, "https://") {
+		return src, func() {}, nil
+	}
+	tmp, terr := os.MkdirTemp("", "gif-pkg-*")
+	if terr != nil {
+		return "", func() {}, terr
+	}
+	cleanup = func() { _ = os.RemoveAll(tmp) }
+	if out, cerr := exec.Command("git", "clone", "--depth", "1", src, tmp).CombinedOutput(); cerr != nil {
+		cleanup()
+		return "", func() {}, fmt.Errorf("git clone %s: %v: %s", src, cerr, strings.TrimSpace(string(out)))
+	}
+	_ = os.RemoveAll(filepath.Join(tmp, ".git"))
+	return tmp, cleanup, nil
+}
+
+func loadTrustedKeys(path string) ([]ed25519.PublicKey, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, err
 	}
-	var out []catalogEntry
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil, fmt.Errorf("catalog %s: %w", loc, err)
+	return pack.ParseKeys(string(data))
+}
+
+// installFromCatalog resolves NAME[@constraint], fetches, VERIFIES (digest
+// always, signature when -trusted-keys is given) and installs.
+func installFromCatalog(spec, catalogLoc, keysPath, base, scope string) (pack.Installed, error) {
+	name, constraint, _ := strings.Cut(spec, "@")
+	ix, err := loadIndex(catalogLoc)
+	if err != nil {
+		return pack.Installed{}, err
 	}
-	return out, nil
+	keys, err := loadTrustedKeys(keysPath)
+	if err != nil {
+		return pack.Installed{}, err
+	}
+	entry, err := ix.Select(name, constraint)
+	if err != nil {
+		return pack.Installed{}, err
+	}
+	dir, cleanup, err := fetchSource(entry.Source)
+	if err != nil {
+		return pack.Installed{}, err
+	}
+	defer cleanup()
+	if err := pack.Verify(dir, entry, keys); err != nil {
+		return pack.Installed{}, err
+	}
+	rec, err := pack.Install(dir, base, scope)
+	if err != nil {
+		return pack.Installed{}, err
+	}
+	if err := pack.Annotate(base, rec.Name, catalogLoc, constraint, entry.SHA256); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
+// updatePackages upgrades catalog-installed packages to the newest version
+// satisfying their recorded constraint. A failed verify/install leaves the
+// old version in place.
+func updatePackages(only, keysPath, base, scope string) error {
+	keys, err := loadTrustedKeys(keysPath)
+	if err != nil {
+		return err
+	}
+	updated := 0
+	for _, p := range pack.List(base) {
+		if p.Catalog == "" || (only != "" && p.Name != only) {
+			continue
+		}
+		ix, ierr := loadIndex(p.Catalog)
+		if ierr != nil {
+			fmt.Printf("%-20s skipped: %v\n", p.Name, ierr)
+			continue
+		}
+		entry, serr := ix.Select(p.Name, p.Constraint)
+		if serr != nil {
+			fmt.Printf("%-20s skipped: %v\n", p.Name, serr)
+			continue
+		}
+		cur, _ := pack.ParseVersion(p.Version)
+		nv, _ := pack.ParseVersion(entry.Version)
+		if nv.Cmp(cur) <= 0 {
+			fmt.Printf("%-20s up to date (%s)\n", p.Name, p.Version)
+			continue
+		}
+		dir, cleanup, ferr := fetchSource(entry.Source)
+		if ferr != nil {
+			fmt.Printf("%-20s update FAILED: %v\n", p.Name, ferr)
+			continue
+		}
+		if verr := pack.Verify(dir, entry, keys); verr != nil {
+			cleanup()
+			fmt.Printf("%-20s update REFUSED: %v\n", p.Name, verr)
+			continue
+		}
+		backup, _ := os.MkdirTemp("", "gif-pkg-backup-*")
+		oldDir := filepath.Join(pack.Root(base), p.Name)
+		_ = pack.CopyTree(oldDir, filepath.Join(backup, p.Name))
+		_ = pack.Remove(base, p.Name)
+		if _, ierr := pack.Install(dir, base, scope); ierr != nil {
+			// roll back to the previous version
+			if _, rerr := pack.Install(filepath.Join(backup, p.Name), base, scope); rerr != nil {
+				fmt.Printf("%-20s update FAILED (%v) and rollback failed: %v (backup in %s)\n", p.Name, ierr, rerr, backup)
+			} else {
+				_ = pack.Annotate(base, p.Name, p.Catalog, p.Constraint, p.Digest)
+				fmt.Printf("%-20s update FAILED (%v); kept %s\n", p.Name, ierr, p.Version)
+				_ = os.RemoveAll(backup)
+			}
+			cleanup()
+			continue
+		}
+		_ = pack.Annotate(base, p.Name, p.Catalog, p.Constraint, entry.SHA256)
+		cleanup()
+		_ = os.RemoveAll(backup)
+		fmt.Printf("%-20s %s -> %s\n", p.Name, p.Version, entry.Version)
+		updated++
+	}
+	if updated == 0 {
+		fmt.Println("nothing updated")
+	}
+	return nil
 }
 
 // cmdPackage: validate | install | list | remove | cost | catalog.
@@ -72,7 +194,9 @@ func cmdPackage(args []string) error {
 	fs := flag.NewFlagSet("package", flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
 	user := fs.Bool("user", false, "user scope (~/.gif) instead of the workspace")
-	catalog := fs.String("catalog", "", "catalog index (JSON file or https URL) for `catalog` / `install NAME`")
+	catalog := fs.String("catalog", "", "catalog index (JSON file or https URL) for catalog / install NAME[@constraint] / update")
+	keysF := fs.String("trusted-keys", "", "file of base64 ed25519 public keys; when set, catalog packages must carry a valid signature")
+	keyF := fs.String("key", "", "sign: private key file (from keygen)")
 	delta := fs.Float64("delta", 800, "assumed tokens saved per use, for the break-even report")
 	apply := fs.Bool("apply", false, "prune: actually move the proposed items to .gif/trash (default is a dry-run plan)")
 	gate := fs.String("gate", "", "prune -apply: eval tasks dir; pruning is rolled back if the suite's pass count drops")
@@ -113,42 +237,23 @@ func cmdPackage(args []string) error {
 		fmt.Printf("ok: %s %s (%d skills, %d commands, %d mcp servers)\n", m.Name, m.Version, len(m.Skills), len(m.Commands), len(m.MCPServers))
 	case "install":
 		if len(rest) < 2 {
-			return fmt.Errorf("usage: gif package install DIR|NAME")
+			return fmt.Errorf("usage: gif package install DIR | NAME[@constraint] -catalog INDEX")
 		}
-		src := rest[1]
-		cleanup := func() {}
-		if _, serr := os.Stat(src); serr != nil && *catalog != "" {
-			entries, cerr := loadCatalog(*catalog)
-			if cerr != nil {
-				return cerr
+		var rec pack.Installed
+		var ierr error
+		if _, serr := os.Stat(rest[1]); serr != nil && *catalog != "" {
+			rec, ierr = installFromCatalog(rest[1], *catalog, *keysF, base, scope)
+		} else {
+			dir, cleanup, ferr := fetchSource(rest[1])
+			if ferr != nil {
+				return ferr
 			}
-			found := false
-			for _, e := range entries {
-				if e.Name == src {
-					src, found = e.Source, true
-					break
-				}
+			defer cleanup()
+			if strings.HasPrefix(rest[1], "https://") {
+				return fmt.Errorf("installing straight from a URL is unverified; publish it in a catalog with a sha256 and use NAME -catalog")
 			}
-			if !found {
-				return fmt.Errorf("%q is not in the catalog", src)
-			}
+			rec, ierr = pack.Install(dir, base, scope)
 		}
-		if strings.HasPrefix(src, "https://") {
-			tmp, terr := os.MkdirTemp("", "gif-pkg-*")
-			if terr != nil {
-				return terr
-			}
-			cleanup = func() { _ = os.RemoveAll(tmp) }
-			// Clone into a fresh dir; nothing from the package is executed.
-			if out, cerr := exec.Command("git", "clone", "--depth", "1", src, tmp).CombinedOutput(); cerr != nil {
-				cleanup()
-				return fmt.Errorf("git clone %s: %v: %s", src, cerr, strings.TrimSpace(string(out)))
-			}
-			_ = os.RemoveAll(filepath.Join(tmp, ".git"))
-			src = tmp
-		}
-		defer cleanup()
-		rec, ierr := pack.Install(src, base, scope)
 		if ierr != nil {
 			return ierr
 		}
@@ -157,6 +262,52 @@ func cmdPackage(args []string) error {
 		if scope == "workspace" && (rec.Hooks != "" || len(rec.MCPServers) > 0) {
 			fmt.Println("note: workspace hooks and MCP servers run commands, so they only activate with -trust-config")
 		}
+	case "update":
+		only := ""
+		if len(rest) > 1 {
+			only = rest[1]
+		}
+		return updatePackages(only, *keysF, base, scope)
+	case "digest":
+		if len(rest) < 2 {
+			return fmt.Errorf("usage: gif package digest DIR")
+		}
+		d, derr := pack.Digest(rest[1])
+		if derr != nil {
+			return derr
+		}
+		fmt.Println(d)
+	case "keygen":
+		pub, priv, kerr := ed25519.GenerateKey(nil)
+		if kerr != nil {
+			return kerr
+		}
+		fmt.Println("private (keep secret):", base64.StdEncoding.EncodeToString(priv))
+		fmt.Println("public  (publish, put in -trusted-keys files):", base64.StdEncoding.EncodeToString(pub))
+	case "sign":
+		if len(rest) < 2 || *keyF == "" {
+			return fmt.Errorf("usage: gif package sign -key PRIVATE_KEY_FILE DIR   (prints the catalog entry fields)")
+		}
+		raw, kerr := os.ReadFile(*keyF)
+		if kerr != nil {
+			return kerr
+		}
+		priv, derr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+		if derr != nil || len(priv) != ed25519.PrivateKeySize {
+			return fmt.Errorf("bad private key file")
+		}
+		m, errs := pack.LoadManifest(rest[1])
+		if len(errs) > 0 {
+			return fmt.Errorf("invalid package: %s", strings.Join(errs, "; "))
+		}
+		d, derr2 := pack.Digest(rest[1])
+		if derr2 != nil {
+			return derr2
+		}
+		sig := ed25519.Sign(ed25519.PrivateKey(priv), pack.SignedText(m.Name, m.Version, d))
+		out, _ := json.MarshalIndent(map[string]string{"name": m.Name, "version": m.Version, "description": m.Description,
+			"sha256": d, "sig": base64.StdEncoding.EncodeToString(sig)}, "", "  ")
+		fmt.Println(string(out))
 	case "list", "ls":
 		ps := pack.List(base)
 		if len(ps) == 0 {
@@ -201,7 +352,7 @@ func cmdPackage(args []string) error {
 		if *catalog == "" {
 			return fmt.Errorf("-catalog FILE|URL is required")
 		}
-		entries, err := loadCatalog(*catalog)
+		ix, err := loadIndex(*catalog)
 		if err != nil {
 			return err
 		}
@@ -209,9 +360,13 @@ func cmdPackage(args []string) error {
 		if len(rest) > 1 {
 			q = strings.ToLower(strings.Join(rest[1:], " "))
 		}
-		for _, e := range entries {
+		for _, e := range ix.Packages {
 			if q == "" || strings.Contains(strings.ToLower(e.Name+" "+e.Description), q) {
-				fmt.Printf("%-20s %-8s %s\n", e.Name, e.Version, e.Description)
+				signed := ""
+				if e.Sig != "" {
+					signed = "  [signed]"
+				}
+				fmt.Printf("%-20s %-8s %s%s\n", e.Name, e.Version, e.Description, signed)
 			}
 		}
 	default:

@@ -872,6 +872,7 @@ func cmdRun(args []string) error {
 		histories := map[string][]llm.Message{"s1": append([]llm.Message{}, resumeHistory...)}
 		var runSess sync.Map // run id -> session id
 		wts := newWorktreeSessions(root)
+		ctl := newSessionControl(root, wts.rootFor)
 		send := func(sess string, msg tea.Msg) { prog.Send(tui.SessionEventMsg{Session: sess, Msg: msg}) }
 		submit := func(sess, task string, imgPaths []string, plan bool) {
 			runID2, serr := st.NewRun(task)
@@ -888,6 +889,7 @@ func cmdRun(args []string) error {
 			}
 			rctx, cancel2 := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel2()
+			defer ctl.startRun(sess, cancel2)()
 			cfg2 := cfg
 			cfg2.runID = runID2
 			cfg2.images = imgs
@@ -953,6 +955,7 @@ func cmdRun(args []string) error {
 			}
 			_ = st.Event(runID2, "finished", map[string]any{"status": string(r.Status), "turns": r.Turns, "note": r.Note})
 			_ = heal.TrackOutcome(root, runID2)
+			ctl.finishRun(sess, runID2)
 			mu.Lock()
 			lastRes, ranAny = r, true
 			mu.Unlock()
@@ -1023,6 +1026,7 @@ func cmdRun(args []string) error {
 			func(id string) error { return resumeSess("s1", id) })
 		model.EnableSessions(submit, resumeSess)
 		model.EnableWorktrees(wts.create, wts.closeSession)
+		model.EnableControl(ctl.undo, ctl.redoLast, ctl.interrupt)
 		prog = tea.NewProgram(model, tea.WithAltScreen())
 		if _, perr := prog.Run(); perr != nil {
 			fmt.Fprintln(os.Stderr, "tui:", perr)

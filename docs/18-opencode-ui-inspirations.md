@@ -144,3 +144,15 @@ no code was copied, the Go implementation is independent.
   endpoint, which ignores explicit cache markers; providers that cache by
   prefix (OpenAI-compatible, Anthropic automatic) benefit from the stable
   system prompt and the append-only history GIF keeps.
+
+### Undo, redo, interrupt
+
+- `ctrl+x u` / `/undo` reverts the file changes of the session's last run that
+  changed files (restores the checkpoint GIF took before its first change);
+  `ctrl+x r` / `/redo` re-applies them (the pre-undo state is snapshotted
+  under `.gif/undo/`). New work clears redo. Undo/redo are per session and run
+  inside that session's worktree if it has one. Clearing the queued tasks
+  moved to `ctrl+x k`.
+- `esc` twice while a task is running interrupts that session's run (the
+  first press arms it, the second within 2 s cancels it); the run ends with a
+  partial handoff.

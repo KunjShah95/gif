@@ -522,7 +522,7 @@ func TestLeaderXClearsQueue(t *testing.T) {
 	m.pendingQ = []string{"a", "b"}
 	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	m = out.(Model)
-	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'k'}})
 	m = out.(Model)
 	if len(m.pendingQ) != 0 {
 		t.Fatalf("queue = %v", m.pendingQ)
@@ -1045,5 +1045,50 @@ func TestMCPSlashAddRemove(t *testing.T) {
 	m.sessionSlash("/mcp add ../x http://x")
 	if !strings.Contains(m.toast, "invalid") {
 		t.Fatalf("a bad name should toast an error, got %q", m.toast)
+	}
+}
+
+func TestUndoRedoChordsAndSlash(t *testing.T) {
+	m := newSessionModel(t)
+	var calls []string
+	m.EnableControl(
+		func(sess string) (string, error) { calls = append(calls, "undo:"+sess); return "run-1", nil },
+		func(sess string) (string, error) { calls = append(calls, "redo:"+sess); return "run-1", nil },
+		func(string) bool { return true })
+	m = chord(t, m, 'u')
+	if !strings.Contains(m.transcript.PlainText(), "reverted") {
+		t.Fatalf("undo should note the revert in the transcript: %q", m.transcript.PlainText())
+	}
+	m = chord(t, m, 'r')
+	m.sessionSlash("/undo")
+	m.sessionSlash("/redo")
+	want := []string{"undo:s1", "redo:s1", "undo:s1", "redo:s1"}
+	if strings.Join(calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	// Refused while a task is running.
+	m.running = true
+	calls = nil
+	m.undoCmd()
+	if len(calls) != 0 || !strings.Contains(m.toast, "wait") {
+		t.Fatalf("undo during a run must be refused: calls=%v toast=%q", calls, m.toast)
+	}
+}
+
+func TestDoubleEscInterruptsRunningTask(t *testing.T) {
+	m := newSessionModel(t)
+	var interrupted []string
+	m.EnableControl(nil, nil, func(sess string) bool { interrupted = append(interrupted, sess); return true })
+	m.running = true
+	m.focus = focusPrompt
+	out, _ := m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if len(interrupted) != 0 || m.focus != focusPrompt {
+		t.Fatal("first esc only arms the interrupt and keeps focus")
+	}
+	out, _ = m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if len(interrupted) != 1 || interrupted[0] != "s1" {
+		t.Fatalf("second esc should interrupt s1, got %v", interrupted)
 	}
 }

@@ -171,6 +171,9 @@ type Model struct {
 	resumeSess     func(sess, id string) error
 	wtCreate       func(sess string) (string, error)
 	wtClose        func(sess string) (string, error)
+	undoFn, redoFn func(sess string) (string, error)
+	interruptFn    func(sess string) bool
+	escAt          time.Time
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)

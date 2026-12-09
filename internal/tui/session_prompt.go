@@ -218,7 +218,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u unqueue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · k clear queue · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -326,6 +326,9 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		return m.promptEnter()
 	case "esc":
+		if m.running && m.interruptFn != nil {
+			return *m, m.interruptRun()
+		}
 		m.focus = focusContent
 		m.prompt.Blur()
 		return *m, nil
@@ -412,7 +415,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x clears)", len(m.pendingQ), truncate(v, 100))))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears)", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}
@@ -471,6 +474,12 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	// bare /provider opens the provider picker directly.
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/mcp" {
 		return m.mcpSlash(f[1:])
+	}
+	switch strings.TrimSpace(line) {
+	case "/undo":
+		return m.undoCmd()
+	case "/redo":
+		return m.redoCmd()
 	}
 	switch strings.TrimSpace(line) {
 	case "/models":
@@ -792,6 +801,10 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 		}
 		return m, m.closeLiveSession()
 	case "u":
+		return m, m.undoCmd()
+	case "r":
+		return m, m.redoCmd()
+	case "k":
 		if len(m.pendingQ) == 0 {
 			return m, m.showToast("queue is empty", true)
 		}

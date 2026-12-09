@@ -381,3 +381,51 @@ func (m *Model) editPromptCmd() tea.Cmd {
 		return editorDoneMsg{text: strings.TrimRight(string(data), "\r\n"), err: rerr}
 	})
 }
+
+// EnableControl wires undo/redo of a session's last file-changing run and
+// interruption of a running one. Each hook receives the session id.
+func (m *Model) EnableControl(undo, redo func(sess string) (string, error), interrupt func(sess string) bool) {
+	m.undoFn, m.redoFn, m.interruptFn = undo, redo, interrupt
+}
+
+// undoCmd / redoCmd run the hook and report through a toast and the
+// transcript, so the change is visible where the work happened.
+func (m *Model) undoCmd() tea.Cmd { return m.undoRedo("undo", m.undoFn) }
+func (m *Model) redoCmd() tea.Cmd { return m.undoRedo("redo", m.redoFn) }
+
+func (m *Model) undoRedo(what string, fn func(string) (string, error)) tea.Cmd {
+	if fn == nil {
+		return m.showToast(what+" is not available in this mode", true)
+	}
+	if m.running {
+		return m.showToast("wait for the running task (or press esc twice to interrupt) before "+what, true)
+	}
+	runID, err := fn(m.curSessID())
+	if err != nil {
+		return m.showToast(truncate(err.Error(), 90), true)
+	}
+	verb := "reverted the file changes of"
+	if what == "redo" {
+		verb = "re-applied the file changes of"
+	}
+	m.transcript.Append(fg(theme.Accent).Render("↶ " + verb + " run " + runID))
+	return m.showToast(what+": run "+runID, false)
+}
+
+// interruptRun is the double-esc handler: the first press arms, the second
+// within two seconds cancels the foreground session's running task.
+func (m *Model) interruptRun() tea.Cmd {
+	if !m.running || m.interruptFn == nil {
+		return nil
+	}
+	if time.Since(m.escAt) > 2*time.Second {
+		m.escAt = time.Now()
+		return m.showToast("press esc again to interrupt this task", false)
+	}
+	m.escAt = time.Time{}
+	if m.interruptFn(m.curSessID()) {
+		m.transcript.Append(fg(theme.Warn).Render("■ interrupt requested"))
+		return m.showToast("interrupting…", false)
+	}
+	return m.showToast("nothing to interrupt", true)
+}

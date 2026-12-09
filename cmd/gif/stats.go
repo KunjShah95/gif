@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/KunjShah95/gif/internal/store"
+	usagepkg "github.com/KunjShah95/gif/internal/usage"
 )
 
 // runUsage is the token ledger of one run, rebuilt from its local transcript.
@@ -18,6 +19,8 @@ type runUsage struct {
 	TokensIn    int     `json:"tokens_in"`
 	TokensOut   int     `json:"tokens_out"`
 	CostUSD     float64 `json:"cost_usd"`
+	CachedIn    int     `json:"cached_in_tokens"`
+	Tau         float64 `json:"tau_weighted_tokens"`
 	PrunedSaved int     `json:"pruned_tokens_saved_est"`
 	Compactions int     `json:"compactions"`
 	Retries     int     `json:"llm_retries"`
@@ -29,12 +32,14 @@ func usageOf(info store.RunInfo, evs []store.Event) runUsage {
 	for _, ev := range evs {
 		switch ev.Kind {
 		case "llm":
-			u.Turns++
-			u.TokensIn += numVal(ev.Payload["tokens_in"])
-			u.TokensOut += numVal(ev.Payload["tokens_out"])
-			if c, ok := ev.Payload["cost_usd"].(float64); ok {
-				u.CostUSD += c
-			}
+			var t usagepkg.Totals
+			t.AddLLM(ev.Payload) // same fold the TUI chip and /cost use
+			u.Turns += t.Turns
+			u.TokensIn += t.In
+			u.TokensOut += t.Out
+			u.CachedIn += t.Cached
+			u.Tau += t.Tau
+			u.CostUSD += t.CostUSD
 		case "heal":
 			switch ev.Payload["action"] {
 			case "prune":
@@ -82,6 +87,8 @@ func cmdStats(args []string) error {
 		tot.TokensIn += u.TokensIn
 		tot.TokensOut += u.TokensOut
 		tot.CostUSD += u.CostUSD
+		tot.CachedIn += u.CachedIn
+		tot.Tau += u.Tau
 		tot.PrunedSaved += u.PrunedSaved
 		tot.Compactions += u.Compactions
 		tot.Retries += u.Retries
@@ -102,6 +109,7 @@ func cmdStats(args []string) error {
 	fmt.Printf("usage in %s\n", root)
 	fmt.Printf("  runs           %d (%d model turns)\n", len(all), tot.Turns)
 	fmt.Printf("  tokens         %d in · %d out · %d total\n", tot.TokensIn, tot.TokensOut, spent)
+	fmt.Printf("  weighted τ     %.0f (cached %d tokens = %.0f%% of prompt)\n", tot.Tau, tot.CachedIn, pct(tot.CachedIn, tot.TokensIn))
 	fmt.Printf("  est. cost      $%.4f\n", tot.CostUSD)
 	fmt.Printf("  tokens saved   ~%d by output pruning", tot.PrunedSaved)
 	if spent+tot.PrunedSaved > 0 {
@@ -133,4 +141,11 @@ func trunc(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+func pct(a, b int) float64 {
+	if b == 0 {
+		return 0
+	}
+	return 100 * float64(a) / float64(b)
 }

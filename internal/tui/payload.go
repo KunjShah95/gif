@@ -29,6 +29,7 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 		}
 		ev.Text = text
 	case "llm":
+		ev.LLM = p
 		txt := fmt.Sprint(p["text"])
 		if txt == "<nil>" {
 			txt = ""

@@ -51,6 +51,8 @@ type Callbacks struct {
 	// Restore rolls the workspace back to a run checkpoint; apply=false only
 	// describes what would change (confirmation step).
 	Restore func(runID string, seq int, apply bool) (string, error)
+	// Cost reports this session's real token/cost totals.
+	Cost func() string
 }
 
 type Command struct {
@@ -384,7 +386,10 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}()
 		return Result{Output: "running /review", Action: "run"}, nil
 	case "cost":
-		return Result{Output: "per-run token and cost totals: `gif stats` (weighted tokens τ and cache hits are in each run's events)"}, nil
+		if cb.Cost != nil {
+			return Result{Output: cb.Cost()}, nil
+		}
+		return Result{Output: "totals for past runs: gif stats"}, nil
 	default:
 		home, _ := os.UserHomeDir()
 		if c, ok := project.FindCommand(project.LoadCommands(st.Workspace, home), name); ok {

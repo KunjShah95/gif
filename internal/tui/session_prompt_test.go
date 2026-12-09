@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/store"
+	"github.com/KunjShah95/gif/internal/usage"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1230,5 +1231,31 @@ func TestRestoreRoundTripsAModifiedFile(t *testing.T) {
 	res, _ := commands.Execute(context.Background(), &commands.State{}, commands.Callbacks{Restore: m.restoreCheckpoint}, "/restore "+id)
 	if !strings.Contains(res.Output, "Confirm with") {
 		t.Fatal(res.Output)
+	}
+}
+
+func TestUsageChipAndCostMatchStatsFold(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil, func(string, []string, bool) {}, nil)
+	var want usage.Totals
+	for _, p := range []map[string]any{
+		{"turn": 1, "tokens_in": 2000, "tokens_out": 100, "cached_in": 0, "tau": 2400.0, "cost_usd": 0.004},
+		{"turn": 2, "tokens_in": 2500, "tokens_out": 50, "cached_in": 2000, "tau": 1100.0, "cost_usd": 0.002},
+	} {
+		want.AddLLM(p)
+		mm, _ := m.Update(FormatEvent("llm", p))
+		m = mm.(Model)
+	}
+	if m.usage != want {
+		t.Fatalf("session ledger %+v must equal the shared fold %+v (the one gif stats uses)", m.usage, want)
+	}
+	m.width, m.height = 140, 40
+	header := ansi.Strip(m.sessionRailView(140))
+	if !strings.Contains(header, "τ 3.5k") || !strings.Contains(header, "cache 44%") || !strings.Contains(header, "$0.0060") {
+		t.Fatalf("header chip missing: %q", header)
+	}
+	res, _ := commands.Execute(context.Background(), &commands.State{}, commands.Callbacks{Cost: func() string { return m.usage.Report() }}, "/cost")
+	if !strings.Contains(res.Output, "2 turns") || !strings.Contains(res.Output, "cached 2000") || !strings.Contains(res.Output, "weighted τ      3500") {
+		t.Fatalf("/cost must print real totals:\n%s", res.Output)
 	}
 }

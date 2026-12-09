@@ -50,6 +50,9 @@ func (m *Model) openStatusDialog() {
 	if c := ctxChip(m.lastCtxIn, contextLimit()); c != "" {
 		kv("context", c)
 	}
+	if u := m.usage.Chip(); u != "" {
+		kv("usage", u)
+	}
 	kv("queued", fmt.Sprint(len(m.pendingQ)))
 	m.dlg = &textDialog{title: "Status", lines: lines}
 }

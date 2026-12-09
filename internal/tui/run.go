@@ -23,6 +23,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/usage"
 	"os"
 	"strconv"
 	"strings"
@@ -56,7 +57,8 @@ type EventMsg struct {
 	File       string   // file written by write_file (changed-files panels)
 	TokensIn   int
 	TokensOut  int
-	Delta      bool // a streamed fragment: update the previous entry, don't append
+	Delta      bool           // a streamed fragment: update the previous entry, don't append
+	LLM        map[string]any // raw payload of a finished llm turn (usage accounting)
 }
 
 // DoneMsg ends the run (status done|partial|error). The screen stays open
@@ -122,7 +124,8 @@ type Model struct {
 	maxTurns    int
 	shownTurn   int
 	tokensIn    int
-	lastCtxIn   int // prompt tokens of the most recent LLM turn ≈ live context size
+	usage       usage.Totals // τ / cache / cost ledger of this session
+	lastCtxIn   int          // prompt tokens of the most recent LLM turn ≈ live context size
 	tokensOut   int
 	toolCount   int
 	checkpoints int
@@ -514,6 +517,9 @@ func (m *Model) onEvent(ev EventMsg) {
 		m.stream += ev.Text
 		m.transcript.UpdateLast(fg(theme.Text).Render(m.stream))
 		return
+	}
+	if ev.Kind == "llm" && ev.LLM != nil {
+		m.usage.AddLLM(ev.LLM)
 	}
 	m.tokensIn += ev.TokensIn
 	if ev.TokensIn > 0 {

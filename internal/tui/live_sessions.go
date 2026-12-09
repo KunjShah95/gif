@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/usage"
 	"os"
 	"os/exec"
 	"strings"
@@ -37,6 +38,7 @@ type sessState struct {
 	shownTurn    int
 	tokensIn     int
 	lastCtxIn    int
+	usage        usage.Totals
 	tokensOut    int
 	toolCount    int
 	checkpoints  int
@@ -71,7 +73,7 @@ type liveSess struct {
 func (m *Model) captureState() sessState {
 	return sessState{
 		transcript: m.transcript, changes: m.changes, running: m.running, turns: m.turns,
-		maxTurns: m.maxTurns, shownTurn: m.shownTurn, tokensIn: m.tokensIn, lastCtxIn: m.lastCtxIn,
+		maxTurns: m.maxTurns, shownTurn: m.shownTurn, tokensIn: m.tokensIn, lastCtxIn: m.lastCtxIn, usage: m.usage,
 		tokensOut: m.tokensOut, toolCount: m.toolCount, checkpoints: m.checkpoints,
 		changeCount: m.changeCount, checksPass: m.checksPass, checksFail: m.checksFail,
 		status: m.status, task: m.task, started: m.started, lastEvent: m.lastEvent,
@@ -84,6 +86,7 @@ func (m *Model) captureState() sessState {
 func (m *Model) applyState(s sessState) {
 	m.transcript, m.changes, m.running, m.turns = s.transcript, s.changes, s.running, s.turns
 	m.maxTurns, m.shownTurn, m.tokensIn, m.lastCtxIn = s.maxTurns, s.shownTurn, s.tokensIn, s.lastCtxIn
+	m.usage = s.usage
 	m.tokensOut, m.toolCount, m.checkpoints = s.tokensOut, s.toolCount, s.checkpoints
 	m.changeCount, m.checksPass, m.checksFail = s.changeCount, s.checksPass, s.checksFail
 	m.status, m.task, m.started, m.lastEvent = s.status, s.task, s.started, s.lastEvent

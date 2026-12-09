@@ -270,6 +270,9 @@ func (m *Model) sessionRailView(w int) string {
 	if c := ctxChip(m.lastCtxIn, contextLimit()); c != "" {
 		right = c + " · " + right
 	}
+	if u := m.usage.Chip(); u != "" {
+		right = u + " · " + right
+	}
 	return barStyled(w, left, fg(theme.Muted).Render(right+" "))
 }
 
@@ -551,6 +554,7 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 			return m.resume(id)
 		},
 		Restore: m.restoreCheckpoint,
+		Cost:    func() string { return m.usage.Report() },
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
 	if err != nil {

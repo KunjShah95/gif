@@ -307,6 +307,8 @@ func TestIsolatedTasksMergeCleanlyAndConflictsAreReported(t *testing.T) {
 	}
 	a, _ := os.ReadFile(filepath.Join(ws, "a.txt"))
 	b, _ := os.ReadFile(filepath.Join(ws, "b.txt"))
+	// git may check files out with CRLF on Windows (core.autocrlf)
+	a, b = []byte(strings.ReplaceAll(string(a), "\r\n", "\n")), []byte(strings.ReplaceAll(string(b), "\r\n", "\n"))
 	if string(a) != "AAA\n" || string(b) != "BBB\n" {
 		t.Fatalf("t1 and t2 must merge cleanly: a=%q b=%q\n%s", a, b, strings.Join(events, "\n"))
 	}
@@ -317,7 +319,7 @@ func TestIsolatedTasksMergeCleanlyAndConflictsAreReported(t *testing.T) {
 	if !strings.Contains(all, "conflict") {
 		t.Fatalf("t3 must report a conflict instead of clobbering:\n%s", all)
 	}
-	if a2, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(a2) != "AAA\n" {
+	if a2, _ := os.ReadFile(filepath.Join(ws, "a.txt")); strings.ReplaceAll(string(a2), "\r\n", "\n") != "AAA\n" {
 		t.Fatalf("conflicting patch clobbered the workspace: %q", a2)
 	}
 }

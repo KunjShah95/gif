@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KunjShah95/gif/internal/learn"
 )
 
 func w(t *testing.T, p, s string) {
@@ -131,5 +133,76 @@ func TestHoldingCostAndBreakEven(t *testing.T) {
 	}
 	if !strings.Contains(RenderCost(lines, 0, 500), "no data yet") {
 		t.Fatal("no usage data must not produce a verdict")
+	}
+}
+
+func mkSkill(t *testing.T, ws, name string, uses, ok int) {
+	t.Helper()
+	if err := learn.CreateSkill(ws, learn.Skill{Name: name, Description: "does " + name + " things for the project", Body: "1. step"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < uses; i++ {
+		_ = learn.RecordUse(ws, name, i < ok)
+	}
+}
+
+func TestPrunePlanNeedsDataAndUsesBreakEven(t *testing.T) {
+	ws := t.TempDir()
+	mkSkill(t, ws, "rarely-used", 1, 1)
+	mkSkill(t, ws, "popular-skill", 40, 38)
+	if items, note := PlanPrune(ws, 10, 800); len(items) != 0 || note == "" {
+		t.Fatal("too little data must propose nothing")
+	}
+	items, _ := PlanPrune(ws, 400, 800)
+	names := ""
+	for _, it := range items {
+		names += it.Name + ","
+	}
+	if !strings.Contains(names, "rarely-used") || strings.Contains(names, "popular-skill") {
+		t.Fatalf("prune must flag the rarely used skill only: %v", items)
+	}
+	promo := PlanPromote(ws)
+	if len(promo) != 1 || promo[0].Skill != "popular-skill" {
+		t.Fatalf("only the proven skill is promotable: %+v", promo)
+	}
+}
+
+func TestPromoteScaffoldsAValidInstallablePackage(t *testing.T) {
+	ws, out, other := t.TempDir(), t.TempDir(), t.TempDir()
+	mkSkill(t, ws, "popular-skill", 5, 5)
+	dir, err := Promote(ws, out, "team-skills", "0.1.0", "Skills that proved themselves", []string{"popular-skill"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Install(dir, other, "workspace"); err != nil {
+		t.Fatalf("promoted package must install elsewhere: %v", err)
+	}
+	if got, _ := learn.LoadSkill(other, "popular-skill"); got.Uses != 0 {
+		t.Fatal("local usage counters must not travel with the package")
+	}
+	if _, err := Promote(ws, out, "team-skills", "0.1.0", "x", []string{"popular-skill"}); err == nil {
+		t.Fatal("must not overwrite")
+	}
+}
+
+func TestApplyPruneIsReversible(t *testing.T) {
+	ws := t.TempDir()
+	mkSkill(t, ws, "rarely-used", 0, 0)
+	src := fixture(t)
+	if _, err := Install(src, ws, "workspace"); err != nil {
+		t.Fatal(err)
+	}
+	trash, err := ApplyPrune(ws, []PruneItem{{Kind: "skill", Name: "rarely-used"}, {Kind: "package", Name: "acme-deploy"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".gif", "skills", "rarely-used")); err == nil || len(List(ws)) != 0 {
+		t.Fatal("items must be removed")
+	}
+	if err := RestoreTrash(ws, trash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learn.LoadSkill(ws, "rarely-used"); err != nil || len(List(ws)) != 1 {
+		t.Fatalf("restore must bring both back: %v %v", err, List(ws))
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/pack"
 	"github.com/KunjShah95/gif/internal/project"
 )
@@ -59,5 +60,33 @@ func TestPackageLifecycleFeedsCommandsHooksAndMCP(t *testing.T) {
 	}
 	if err := cmdPackage([]string{"-workspace", ws, "install", t.TempDir()}); err == nil {
 		t.Fatal("a directory without a manifest must be rejected")
+	}
+}
+
+func TestPackagePruneAndPromoteCLI(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	if err := learn.CreateSkill(ws, learn.Skill{Name: "idle-skill", Description: "never used skill that holds context", Body: "1. x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := learn.CreateSkill(ws, learn.Skill{Name: "star-skill", Description: "proven skill used often", Body: "1. y"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		_ = learn.RecordUse(ws, "star-skill", true)
+	}
+	// too little history: nothing is proposed or applied
+	if err := cmdPackage([]string{"-workspace", ws, "prune", "-apply"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learn.LoadSkill(ws, "idle-skill"); err != nil {
+		t.Fatal("no pruning without data")
+	}
+	out := t.TempDir()
+	if err := cmdPackage([]string{"-workspace", ws, "-name", "team-kit", "-desc", "proven skills", "-out", out, "promote", "star-skill"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, serr := os.Stat(filepath.Join(out, "team-kit", "gif-package.json")); serr != nil {
+		t.Fatal("promote must scaffold the package")
 	}
 }

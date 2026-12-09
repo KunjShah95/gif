@@ -217,7 +217,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("/", "find in transcript"),
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
-		row("ctrl+v", "paste image path"),
+		row("ctrl+v", "paste clipboard image or text"),
 		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
@@ -350,10 +350,7 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+t":
 		return *m, m.speakPromptCmd()
 	case "ctrl+v":
-		return *m, func() tea.Msg {
-			s, err := ClipboardText()
-			return clipboardMsg{text: s, err: err}
-		}
+		return *m, pasteCmd()
 	case "up", "down":
 		if sugs := m.mentionSuggestions(); len(sugs) > 0 {
 			if msg.String() == "up" && m.mentionIdx > 0 {
@@ -500,6 +497,15 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		return nil
 	}
 	cb := commands.Callbacks{
+		Paste: ClipboardImagePath,
+		Unattach: func(i int) bool {
+			if i < 0 {
+				m.attachments = nil
+			} else if i < len(m.attachments) {
+				m.attachments = append(append([]string{}, m.attachments[:i]...), m.attachments[i+1:]...)
+			}
+			return true
+		},
 		Attach: func(p string) error {
 			// Images attach as vision; any other existing file is staged
 			// and sent with the next task as context.
@@ -664,8 +670,11 @@ func (m *Model) onClipboardMsg(msg clipboardMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		return *m, m.showToast("clipboard: "+msg.err.Error(), true)
 	}
+	if msg.image != "" && m.tryAttachSession(msg.image) {
+		return *m, m.showToast("image pasted: "+filepath.Base(msg.image), false)
+	}
 	if m.tryAttachSession(msg.text) {
-		return *m, m.showToast("image attached: "+ImagePathOf(msg.text), false)
+		return *m, m.showToast("image attached: "+filepath.Base(ImagePathOf(msg.text)), false)
 	}
 	if strings.TrimSpace(msg.text) != "" {
 		m.prompt.SetValue(m.prompt.Value() + strings.TrimSpace(msg.text))
@@ -687,7 +696,11 @@ func (m *Model) promptBoxView(w int) string {
 		if bottom != "" {
 			bottom += " · "
 		}
-		bottom += fmt.Sprintf("🖼 %d attached", n)
+		if n == 1 {
+			bottom += "🖼 " + filepath.Base(m.attachments[0])
+		} else {
+			bottom += fmt.Sprintf("🖼 %d attached", n)
+		}
 	}
 	if m.cmdState != nil && m.cmdState.MCP {
 		if bottom != "" {

@@ -148,6 +148,8 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		useMCP:       opts.useMCP,
 		maxTurns:     maxTurns,
 		systemAppend: sysAppend,
+		learnRoot:    origin,
+		noReflect:    true, // the improver, not per-task reflection, edits state during evals
 	}
 	applyAblate(&cfg, opts.ablate, taskMaxUSD)
 

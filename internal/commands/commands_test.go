@@ -56,3 +56,32 @@ func TestAttachAndRun(t *testing.T) {
 		t.Fatalf("run: %+v state=%+v", res, st)
 	}
 }
+
+func TestPasteImagesUnimage(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.png"), filepath.Join(dir, "b.png")
+	_ = os.WriteFile(a, []byte("x"), 0o644)
+	_ = os.WriteFile(b, []byte("y"), 0o644)
+	st := &State{}
+	cb := Callbacks{Paste: func() (string, error) { return a, nil }}
+	if r, _ := Execute(context.Background(), st, cb, "/paste"); !strings.Contains(r.Output, "pasted") || len(st.Images) != 1 {
+		t.Fatalf("%q %v", r.Output, st.Images)
+	}
+	st.Images = append(st.Images, b)
+	if r, _ := Execute(context.Background(), st, Callbacks{}, "/images"); !strings.Contains(r.Output, "1.") || !strings.Contains(r.Output, "2.") {
+		t.Fatalf("%q", r.Output)
+	}
+	if _, _ = Execute(context.Background(), st, Callbacks{}, "/unimage 1"); len(st.Images) != 1 || st.Images[0] != b {
+		t.Fatalf("unimage 1: %v", st.Images)
+	}
+	if r, _ := Execute(context.Background(), st, Callbacks{}, "/unimage 9"); !strings.Contains(r.Output, "usage") {
+		t.Fatalf("%q", r.Output)
+	}
+	_, _ = Execute(context.Background(), st, Callbacks{}, "/unimage all")
+	if len(st.Images) != 0 {
+		t.Fatal("all not removed")
+	}
+	if r, _ := Execute(context.Background(), &State{}, Callbacks{}, "/paste"); !strings.Contains(r.Output, "TUI") {
+		t.Fatalf("paste without TUI: %q", r.Output)
+	}
+}

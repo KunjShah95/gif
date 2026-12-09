@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -37,6 +38,8 @@ type State struct {
 // "not configured here" message — never a panic.
 type Callbacks struct {
 	Attach    func(path string) error
+	Paste     func() (string, error) // save the clipboard image, return its path
+	Unattach  func(i int) bool       // remove attachment i (0-based); i<0 = all
 	Speak     func(text string) error
 	Dictate   func() (string, error)
 	Providers func() string
@@ -60,6 +63,9 @@ var All = []Command{
 	{"models", "list models available from the current provider", "/models"},
 	{"attach", "attach an image file (vision)", "/attach <path.png>"},
 	{"image", "alias of attach", "/image <path>"},
+	{"paste", "attach the image on the clipboard (or ctrl+v)", "/paste"},
+	{"images", "list attached images", "/images"},
+	{"unimage", "remove an attached image", "/unimage <n|all>"},
 	{"speak", "speak text aloud (TTS)", "/speak [text]"},
 	{"tts", "alias of speak", "/tts [text]"},
 	{"voice", "dictate the task by microphone (STT)", "/voice"},
@@ -190,6 +196,56 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			fmt.Fprintf(&b, "  %2d. %s\n", i+1, m)
 		}
 		return Result{Output: strings.TrimRight(b.String(), "\n")}, nil
+	case "paste":
+		if cb.Paste == nil {
+			return Result{Output: "clipboard images are only available in the TUI (use ctrl+v)"}, nil
+		}
+		p, err := cb.Paste()
+		if err != nil {
+			return Result{Output: "paste: " + err.Error()}, nil
+		}
+		if cb.Attach != nil {
+			if err := cb.Attach(p); err != nil {
+				return Result{Output: "attach error: " + err.Error()}, nil
+			}
+		} else {
+			st.Images = append(st.Images, p)
+		}
+		return Result{Output: fmt.Sprintf("🖼 pasted: %s (%d total)", filepath.Base(p), len(st.Images))}, nil
+	case "images":
+		if len(st.Images) == 0 {
+			return Result{Output: "no images attached (ctrl+v pastes the clipboard image · /attach <path>)"}, nil
+		}
+		var b strings.Builder
+		for i, p := range st.Images {
+			size := ""
+			if fi, err := os.Stat(p); err == nil {
+				size = fmt.Sprintf(" (%d KB)", (fi.Size()+1023)/1024)
+			}
+			fmt.Fprintf(&b, "  %d. %s%s\n", i+1, p, size)
+		}
+		return Result{Output: strings.TrimRight(b.String(), "\n")}, nil
+	case "unimage":
+		if len(st.Images) == 0 {
+			return Result{Output: "no images attached"}, nil
+		}
+		idx := -1
+		if a := strings.TrimSpace(args); a != "" && a != "all" {
+			n, err := strconv.Atoi(a)
+			if err != nil || n < 1 || n > len(st.Images) {
+				return Result{Output: fmt.Sprintf("usage: /unimage <1-%d|all>", len(st.Images))}, nil
+			}
+			idx = n - 1
+		}
+		if cb.Unattach != nil {
+			cb.Unattach(idx)
+		}
+		if idx < 0 {
+			st.Images = nil
+		} else {
+			st.Images = append(append([]string{}, st.Images[:idx]...), st.Images[idx+1:]...)
+		}
+		return Result{Output: fmt.Sprintf("🖼 %d attached", len(st.Images))}, nil
 	case "attach", "image":
 		if args == "" {
 			return Result{Output: "usage: /attach <path.png|jpg|gif|webp>"}, nil

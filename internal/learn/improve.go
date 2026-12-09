@@ -1,0 +1,285 @@
+package learn
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Score summarises one evaluation pass.
+type Score struct {
+	Passed int `json:"passed"`
+	Total  int `json:"total"`
+	Turns  int `json:"turns"`
+	Tokens int `json:"tokens"`
+}
+
+func (s Score) cost() float64 { return float64(s.Turns) + float64(s.Tokens)/1000 }
+
+// Better reports whether s strictly improves on o: more passes, or the same
+// passes at least 5% cheaper. Ties are NOT improvements (no churn).
+func (s Score) Better(o Score) bool {
+	if s.Passed != o.Passed {
+		return s.Passed > o.Passed
+	}
+	return o.cost() > 0 && s.cost() < o.cost()*0.95
+}
+
+func (s Score) String() string {
+	return fmt.Sprintf("%d/%d pass, %d turns, %d tok", s.Passed, s.Total, s.Turns, s.Tokens)
+}
+
+// Failure is one failing eval task, shown to the proposer.
+type Failure struct{ ID, Note string }
+
+// Entry is one journalled improvement attempt.
+type Entry struct {
+	Round       int      `json:"round"`
+	MetaVersion int      `json:"meta_version"`
+	Notes       string   `json:"notes,omitempty"`
+	Applied     []string `json:"applied,omitempty"`
+	Refused     []string `json:"refused,omitempty"`
+	Before      Score    `json:"before"`
+	After       Score    `json:"after"`
+	Accepted    bool     `json:"accepted"`
+	Reason      string   `json:"reason"`
+	Time        string   `json:"time"`
+}
+
+// ProposeInput is what the proposer (an LLM in production) sees.
+type ProposeInput struct {
+	Round    int
+	Meta     string
+	Failures []Failure
+	Journal  []Entry
+}
+
+// Improver is the gated, recursive self-improvement loop. Level 1: propose
+// edits to skills/memory/playbook, keep them only if the eval suite confirms
+// an improvement, otherwise roll back. Level 2 (recursion): when proposals
+// keep being rejected, the proposer's own instructions (meta prompt) are
+// rewritten from the journal; a rewrite that performs worse than its
+// predecessor is reverted.
+type Improver struct {
+	WS          string
+	Eval        func(ctx context.Context) (Score, []Failure, error)
+	Propose     func(ctx context.Context, in ProposeInput) (Proposal, error)
+	Evolve      func(ctx context.Context, meta string, journal []Entry) (string, error) // nil = no meta evolution
+	Rounds      int
+	EvolveAfter int // consecutive rejections before the meta prompt is rewritten (default 2)
+	Out         io.Writer
+}
+
+// DefaultMeta is the proposer's starting instruction set.
+const DefaultMeta = `You improve a coding agent by editing its skills, memory and playbook so it solves the failing tasks faster and more reliably.
+Prefer small, general, verifiable edits: patch a skill that misled the agent, add one skill for a repeated procedure, tighten one playbook rule.
+Do not overfit to task ids or paste task-specific answers. Never include secrets.`
+
+type metaVersion struct {
+	Text     string `json:"text"`
+	Tried    int    `json:"tried"`
+	Accepted int    `json:"accepted"`
+}
+
+type metaState struct {
+	Current  int           `json:"current"`
+	Versions []metaVersion `json:"versions"`
+}
+
+func improveDir(ws string) string { return filepath.Join(ws, ".gif", "improve") }
+
+func loadMeta(ws string) metaState {
+	var m metaState
+	if data, err := os.ReadFile(filepath.Join(improveDir(ws), "meta.json")); err == nil {
+		_ = json.Unmarshal(data, &m)
+	}
+	if len(m.Versions) == 0 {
+		m = metaState{Versions: []metaVersion{{Text: DefaultMeta}}}
+	}
+	if m.Current < 0 || m.Current >= len(m.Versions) {
+		m.Current = 0
+	}
+	return m
+}
+
+func saveMeta(ws string, m metaState) {
+	_ = os.MkdirAll(improveDir(ws), 0o755)
+	if data, err := json.MarshalIndent(m, "", "  "); err == nil {
+		_ = os.WriteFile(filepath.Join(improveDir(ws), "meta.json"), data, 0o644)
+	}
+}
+
+func (v metaVersion) rate() float64 {
+	if v.Tried == 0 {
+		return 0
+	}
+	return float64(v.Accepted) / float64(v.Tried)
+}
+
+// ReadJournal returns all journalled attempts, oldest first.
+func ReadJournal(ws string) []Entry {
+	data, err := os.ReadFile(filepath.Join(improveDir(ws), "journal.jsonl"))
+	if err != nil {
+		return nil
+	}
+	var out []Entry
+	for _, ln := range strings.Split(string(data), "\n") {
+		var e Entry
+		if strings.TrimSpace(ln) != "" && json.Unmarshal([]byte(ln), &e) == nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func appendJournal(ws string, e Entry) {
+	_ = os.MkdirAll(improveDir(ws), 0o755)
+	f, err := os.OpenFile(filepath.Join(improveDir(ws), "journal.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(e)
+	_, _ = f.Write(append(b, '\n'))
+}
+
+// snapshot captures skills (with history), memory.md and playbook.md and
+// returns a function that restores them exactly.
+func snapshot(ws string) func() error {
+	files := map[string][]byte{}
+	root := filepath.Join(ws, ".gif")
+	_ = filepath.WalkDir(filepath.Join(root, "skills"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, e := os.ReadFile(p); e == nil {
+				files[p] = b
+			}
+		}
+		return nil
+	})
+	for _, f := range []string{"memory.md", "playbook.md"} {
+		if b, err := os.ReadFile(filepath.Join(root, f)); err == nil {
+			files[filepath.Join(root, f)] = b
+		}
+	}
+	return func() error {
+		_ = os.RemoveAll(filepath.Join(root, "skills"))
+		_ = os.Remove(filepath.Join(root, "memory.md"))
+		_ = os.Remove(filepath.Join(root, "playbook.md"))
+		for p, b := range files {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(p, b, 0o644); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func (im *Improver) logf(format string, a ...any) {
+	if im.Out != nil {
+		fmt.Fprintf(im.Out, format+"\n", a...)
+	}
+}
+
+// Run executes the loop and returns this session's journal entries.
+func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
+	if im.Eval == nil || im.Propose == nil {
+		return nil, fmt.Errorf("improver needs Eval and Propose")
+	}
+	if im.Rounds <= 0 {
+		im.Rounds = 3
+	}
+	if im.EvolveAfter <= 0 {
+		im.EvolveAfter = 2
+	}
+	meta := loadMeta(im.WS)
+	base, fails, err := im.Eval(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("baseline eval: %w", err)
+	}
+	im.logf("baseline: %s", base)
+	var session []Entry
+	consec := 0
+	for r := 1; r <= im.Rounds; r++ {
+		if ctx.Err() != nil {
+			return session, ctx.Err()
+		}
+		if base.Total > 0 && base.Passed == base.Total && len(fails) == 0 && r > 1 {
+			im.logf("all tasks pass; further gains must come from cost — continuing")
+		}
+		mv := meta.Current
+		e := Entry{Round: len(ReadJournal(im.WS)) + 1, MetaVersion: mv, Before: base, Time: time.Now().UTC().Format(time.RFC3339)}
+		restore := snapshot(im.WS)
+		prop, perr := im.Propose(ctx, ProposeInput{Round: r, Meta: meta.Versions[mv].Text, Failures: fails, Journal: ReadJournal(im.WS)})
+		switch {
+		case perr != nil:
+			e.Reason = "proposer error: " + perr.Error()
+		case prop.Empty():
+			e.Reason, e.Notes = "no proposal", prop.Notes
+		default:
+			e.Notes = prop.Notes
+			e.Applied, e.Refused = Apply(im.WS, prop)
+			if len(e.Applied) == 0 {
+				e.Reason = "nothing applied"
+			}
+		}
+		if e.Reason == "" {
+			after, f2, eerr := im.Eval(ctx)
+			if eerr != nil {
+				e.Reason = "eval error: " + eerr.Error()
+			} else {
+				e.After = after
+				if after.Better(base) {
+					e.Accepted, e.Reason = true, "improved: "+after.String()
+					base, fails = after, f2
+				} else {
+					e.Reason = fmt.Sprintf("no improvement (%s vs %s)", after, base)
+				}
+			}
+		}
+		if !e.Accepted {
+			if err := restore(); err != nil {
+				return session, fmt.Errorf("rollback failed: %w", err)
+			}
+		}
+		meta.Versions[mv].Tried++
+		if e.Accepted {
+			meta.Versions[mv].Accepted++
+			consec = 0
+		} else {
+			consec++
+		}
+		appendJournal(im.WS, e)
+		session = append(session, e)
+		verdict := "REJECTED (rolled back)"
+		if e.Accepted {
+			verdict = "ACCEPTED"
+		}
+		im.logf("round %d [meta v%d]: %s — %s", r, mv, verdict, e.Reason)
+
+		// Recursion: judge the current meta prompt, then maybe rewrite it.
+		if mv > 0 && meta.Versions[mv].Tried >= 2 && meta.Versions[mv].rate() < meta.Versions[mv-1].rate() {
+			meta.Current = mv - 1
+			im.logf("meta v%d underperforms v%d — reverted", mv, mv-1)
+			consec = 0
+		} else if im.Evolve != nil && consec >= im.EvolveAfter {
+			text, eerr := im.Evolve(ctx, meta.Versions[meta.Current].Text, ReadJournal(im.WS))
+			if eerr == nil && strings.TrimSpace(text) != "" && ValidateText(text) == nil && len(text) <= 3000 {
+				meta.Versions = append(meta.Versions, metaVersion{Text: strings.TrimSpace(text)})
+				meta.Current = len(meta.Versions) - 1
+				im.logf("rewrote the improver's own instructions → meta v%d", meta.Current)
+			}
+			consec = 0
+		}
+		saveMeta(im.WS, meta)
+	}
+	return session, nil
+}

@@ -15,7 +15,16 @@ func IsImageFile(s string) bool {
 
 // ImagePathOf returns the cleaned path if s names an existing image file.
 func ImagePathOf(s string) string {
+	if strings.HasPrefix(strings.TrimSpace(s), "file://") || strings.HasPrefix(strings.TrimSpace(s), "data:image/") {
+		return ImageFromText(s)
+	}
+	return plainImagePath(s)
+}
+
+// plainImagePath is ImagePathOf for a literal filesystem path.
+func plainImagePath(s string) string {
 	p := strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"'`))
+	p = strings.ReplaceAll(p, `\ `, " ")
 	if p == "" || strings.ContainsAny(p, "\n\r") {
 		return ""
 	}

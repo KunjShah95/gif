@@ -32,8 +32,9 @@ type speakDoneMsg struct {
 	err    error
 }
 type clipboardMsg struct {
-	text string
-	err  error
+	text  string
+	image string // path of an image saved from the clipboard bitmap
+	err   error
 }
 
 const (
@@ -236,6 +237,15 @@ func (m *ComposeModel) enterPick(kind, label string, opts []Option) {
 
 func (m *ComposeModel) slashExecute(line string) tea.Cmd {
 	cb := commands.Callbacks{
+		Paste: ClipboardImagePath,
+		Unattach: func(i int) bool {
+			if i < 0 {
+				m.attachments = nil
+			} else if i < len(m.attachments) {
+				m.attachments = append(append([]string{}, m.attachments[:i]...), m.attachments[i+1:]...)
+			}
+			return true
+		},
 		Attach: func(p string) error {
 			if !m.tryAttach(p) {
 				return fmt.Errorf("not an existing image file: %s", p)
@@ -407,6 +417,7 @@ func (m ComposeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clipboardMsg:
 		if msg.err != nil {
 			m.status = "clipboard: " + msg.err.Error()
+		} else if msg.image != "" && m.tryAttach(msg.image) {
 		} else if m.tryAttach(msg.text) {
 		} else if strings.TrimSpace(msg.text) != "" {
 			m.input.SetValue(m.input.Value() + strings.TrimSpace(msg.text))
@@ -481,10 +492,7 @@ func (m ComposeModel) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	case "ctrl+t":
 		return m, m.speakDraft(), true
 	case "ctrl+v":
-		return m, func() tea.Msg {
-			s, err := ClipboardText()
-			return clipboardMsg{text: s, err: err}
-		}, true
+		return m, pasteCmd(), true
 	}
 	if m.focus == focusOutput {
 		if m.output.HandleKey(k) {

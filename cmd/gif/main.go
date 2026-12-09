@@ -36,6 +36,7 @@ import (
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
+	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/mcp"
 	"github.com/KunjShah95/gif/internal/plugins"
@@ -88,6 +89,10 @@ func main() {
 		err = cmdIndex(os.Args[2:])
 	case "sleep":
 		err = cmdSleep(os.Args[2:])
+	case "improve":
+		err = cmdImprove(os.Args[2:])
+	case "skills":
+		err = cmdSkills(os.Args[2:])
 	case "a2a-card":
 		err = cmdA2ACard(os.Args[2:])
 	case "serve-a2a":
@@ -114,6 +119,8 @@ func usage() {
 	fmt.Printf(`GIF %s — Go Intelligent Fixer (self-healing coding agent)
 
 Usage:
+  gif improve -real [-rounds N] [-evolve]   gated recursive self-improvement (see: gif improve -h)
+  gif skills [list|view|rm|rollback NAME]   skills the agent learned
   gif run -task "..." [-workspace DIR] [-fake | -script script.json]
                      [-provider NAME -model NAME] [-tui] [-image pic.png ...]
                      [-speak] [-voice] [-checker "go test ./..."] [-mcp] [-approve] [-max-turns N]
@@ -291,7 +298,7 @@ func maxUSDBudget() float64 {
 
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
 func parseAblate(s string) map[string]bool {
-	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true}
+	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true, "learn": true}
 	out := map[string]bool{}
 	for _, part := range strings.Split(s, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -299,7 +306,7 @@ func parseAblate(s string) map[string]bool {
 			continue
 		}
 		if !valid[p] {
-			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune)\n", p)
+			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn)\n", p)
 			continue
 		}
 		out[p] = true
@@ -314,6 +321,7 @@ func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noPrune = ablate["heal"] || ablate["prune"]
 	cfg.noMemory = ablate["memory"]
 	cfg.noRAG = ablate["rag"]
+	cfg.noLearn = ablate["learn"]
 	cfg.maxUSD = maxUSD
 }
 
@@ -385,14 +393,12 @@ func loadImages(paths []string) ([]llm.Image, error) {
 		if err != nil {
 			return nil, fmt.Errorf("image %s: %w", p, err)
 		}
-		mt := map[string]string{
-			".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-			".gif": "image/gif", ".webp": "image/webp",
-		}[strings.ToLower(filepath.Ext(p))]
-		if mt == "" {
-			return nil, fmt.Errorf("image %s: unsupported type (png/jpg/gif/webp)", p)
+		// Sniff the real type, downscale oversized pictures, enforce limits.
+		mt, norm, err := llm.NormalizeImage(data)
+		if err != nil {
+			return nil, fmt.Errorf("image %s: %w", p, err)
 		}
-		out = append(out, llm.Image{MediaType: mt, DataB64: base64.StdEncoding.EncodeToString(data)})
+		out = append(out, llm.Image{MediaType: mt, DataB64: base64.StdEncoding.EncodeToString(norm)})
 	}
 	return out, nil
 }
@@ -463,6 +469,8 @@ type runConfig struct {
 	approveFn        func(tool, reason, args string) bool
 	// Ablations + cost budget (eval harness, docs/25)
 	websearch                                                websearch.Config // opt-in web_search/web_fetch
+	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
+	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
 	maxUSD                                                   float64
 }
@@ -516,6 +524,20 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
 			if call.Name == "web_search" || call.Name == "web_fetch" {
 				return reg.Call(ctx, call)
+			}
+			return inner(ctx, call)
+		}
+	}
+	// Learning tools (skills, memory, session search) run in-process against
+	// <workspace>/.gif regardless of MCP/plugins.
+	learning := learningOn(cfg, client)
+	if learning {
+		lws := cfg.learnWS()
+		schemas = append(schemas, learn.Schemas()...)
+		inner := execFn
+		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			if learn.IsTool(call.Name) {
+				return learn.Call(ctx, lws, call)
 			}
 			return inner(ctx, call)
 		}
@@ -620,6 +642,14 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	if cfg.noMemory {
 		sysApp = ""
 	}
+	if learning {
+		if lc := learn.Context(cfg.learnWS(), task); lc != "" {
+			if sysApp != "" {
+				sysApp += "\n\n"
+			}
+			sysApp += lc
+		}
+	}
 	pol := cfg.policy
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
@@ -663,7 +693,11 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 		},
 	}
-	return agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)
+	res, err := agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)
+	if err == nil && learning {
+		learnAfter(ctx, cfg, client, res)
+	}
+	return res, err
 }
 
 func cmdRun(args []string) error {
@@ -700,6 +734,7 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+	tui.PasteRoot = root
 	prof, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("gif.yaml: %w", err)

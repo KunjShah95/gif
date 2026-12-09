@@ -6,6 +6,14 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 ## Unreleased
 
 ### Added
+- Self-improvement (docs/30): agent-authored skills (`skill_manage`,
+  `skill_view`, `gif skills`), curated memory (`memory`), `session_search`,
+  post-run reflection, skill outcome tracking, and `gif improve` — a gated
+  recursive loop that keeps edits only when the eval score improves and
+  rewrites its own instructions when proposals keep failing.
+- Image paste (docs/31): `ctrl+v` / `/paste` read bitmaps from the clipboard,
+  plus `file://` and data-URI drops, `/images`, `/unimage`; images are
+  type-sniffed, downscaled and size-capped before sending.
 - OpenCode-style TUI: leader (`ctrl+x`) chords, concurrent live sessions,
   isolated git-worktree sessions, undo/redo via checkpoints, timeline, diff
   viewer, export, themes, stash, MCP management dialogs, home screen.

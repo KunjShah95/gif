@@ -549,3 +549,27 @@ func TestReopenSessionAlsoResumes(t *testing.T) {
 		t.Fatalf("resume callback got %q, want %q", got, id)
 	}
 }
+
+func TestCtxChip(t *testing.T) {
+	if ctxChip(0, 100000) != "" {
+		t.Fatal("no chip before first turn")
+	}
+	if got := ctxChip(12300, 100000); got != "12.3k · 12%" {
+		t.Fatalf("got %q", got)
+	}
+	if got := ctxChip(500, 0); got != "500" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestCtrlPOpensPalette(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: t.TempDir()}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	out, _ = m.Update(key(tea.KeyCtrlP))
+	m = out.(Model)
+	if !m.spotMode {
+		t.Fatal("ctrl+p should open the command palette")
+	}
+}

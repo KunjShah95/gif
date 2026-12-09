@@ -86,3 +86,14 @@ GIF's run screen now works the same way (`session_prompt.go`):
 - No plugin slots yet (doc 08/14 MCP+A2A are GIF's extension points instead).
 - Mouse support: wheel scroll + tab clicks (Shift-drag native selection),
   not full OpenTUI pointer event routing.
+
+## Session screen: palette alias and context chip (gif 0.9.x)
+
+- `ctrl+p` now opens the same palette as `ctrl+k` in the session screen
+  (OpenCode's command palette key); the help dialog lists both.
+- The session rail shows live context use in the OpenCode-sidebar style,
+  e.g. `12.3k · 12%`: the prompt tokens of the latest LLM turn against the
+  harness compaction budget (`GIF_CONTEXT_TOKENS`, default 100k).
+- Not done: runtime theme switching (styles are built from package-level
+  color tokens at init, so it needs a styles refactor) and OpenCode's
+  `ctrl+x` leader chords (`ctrl+x` still clears the queued tasks).

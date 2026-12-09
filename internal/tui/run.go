@@ -23,6 +23,8 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,6 +122,7 @@ type Model struct {
 	maxTurns    int
 	shownTurn   int
 	tokensIn    int
+	lastCtxIn   int // prompt tokens of the most recent LLM turn ≈ live context size
 	tokensOut   int
 	toolCount   int
 	checkpoints int
@@ -299,6 +302,29 @@ func fmtDur(d time.Duration) string {
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 
+// contextLimit is the compaction budget the harness uses (GIF_CONTEXT_TOKENS,
+// default 100k); 0 disables the percentage display.
+func contextLimit() int {
+	if v := os.Getenv("GIF_CONTEXT_TOKENS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 100000
+}
+
+// ctxChip renders the OpenCode-sidebar-style "12.3k · 12%" context usage, or
+// "" before the first LLM turn.
+func ctxChip(lastIn, limit int) string {
+	if lastIn <= 0 {
+		return ""
+	}
+	if limit <= 0 {
+		return fmtTokens(lastIn)
+	}
+	return fmt.Sprintf("%s · %d%%", fmtTokens(lastIn), lastIn*100/limit)
+}
+
 func fmtTokens(n int) string {
 	if n >= 1000 {
 		return fmt.Sprintf("%.1fk", float64(n)/1000)
@@ -442,6 +468,9 @@ func (m *Model) onEvent(ev EventMsg) {
 		return
 	}
 	m.tokensIn += ev.TokensIn
+	if ev.TokensIn > 0 {
+		m.lastCtxIn = ev.TokensIn
+	}
 	m.tokensOut += ev.TokensOut
 	switch ev.Kind {
 	case "tool":
@@ -637,7 +666,7 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.focus = focusTabs
 		}
 		return m, nil
-	case "ctrl+k":
+	case "ctrl+k", "ctrl+p":
 		return m, m.openSpotlight()
 	case "?":
 		m.showHelp = true

@@ -195,8 +195,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("tab", "cycle focus content→tabs→prompt"),
 		row("[ ]", "switch tab"),
 		row("/", "find in transcript"),
-		row("ctrl+p", "command palette (compose)"),
-		row("ctrl+k", "spotlight: commands/files/models/sessions"),
+		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
 		row("ctrl+x", "clear queued tasks"),
@@ -240,6 +239,9 @@ func (m *Model) sessionRailView(w int) string {
 		if m.cmdState.Model != "" {
 			right += " · " + m.cmdState.Model
 		}
+	}
+	if c := ctxChip(m.lastCtxIn, contextLimit()); c != "" {
+		right = c + " · " + right
 	}
 	return barStyled(w, left, fg(theme.Muted).Render(right+" "))
 }
@@ -312,7 +314,7 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focus = focusTabs
 		m.prompt.Blur()
 		return *m, nil
-	case "ctrl+k":
+	case "ctrl+k", "ctrl+p":
 		return *m, m.openSpotlight()
 	case "ctrl+x":
 		if len(m.pendingQ) == 0 {

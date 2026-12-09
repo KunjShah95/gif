@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/KunjShah95/gif/internal/agent"
 	"github.com/KunjShah95/gif/internal/coord"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 )
 
 var coordToolNames = map[string]bool{"task": true, "task_create": true, "task_list": true, "task_report": true,
@@ -21,19 +23,28 @@ func objSchema(props string, required ...string) json.RawMessage {
 	return json.RawMessage(`{"type":"object","properties":{` + props + `},"required":` + string(req) + `}`)
 }
 
-func coordSchemas(async bool) []llm.ToolSchema {
+func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
+	agentProp, agentDesc := "", ""
+	if len(agents) > 0 {
+		var names []string
+		for _, a := range agents {
+			names = append(names, `"`+a.Name+`"`)
+		}
+		agentProp = `,"agent":{"type":"string","enum":[` + strings.Join(names, ",") + `],"description":"named subagent (own prompt, tool scope, model); omit for a general task"}`
+		agentDesc = " Named subagents are available: pass agent to use one."
+	}
 	s := []llm.ToolSchema{{
 		Name: "task",
 		Description: "Delegate a self-contained subtask to an isolated sub-agent and wait for its report. The sub-agent starts with a fresh context (it cannot see this conversation), so the brief must contain everything it needs. " +
-			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context.",
-		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`, "brief"),
+			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context." + agentDesc,
+		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp, "brief"),
 	}}
 	if !async {
 		return s
 	}
 	return append(s,
 		llm.ToolSchema{Name: "task_create", Description: "Start a task session in the background (FIFO queue, ≤3 run at once, ≤20 queued) and return its id immediately. Continue working; check with task_list / task_report.",
-			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`, "brief")},
+			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp, "brief")},
 		llm.ToolSchema{Name: "task_list", Description: "Show the task ledger (id, status, title) and any finished reports not yet delivered.", Parameters: objSchema(``)},
 		llm.ToolSchema{Name: "task_report", Description: "Get a task's report (waits up to wait_seconds if it is still running).",
 			Parameters: objSchema(`"id":{"type":"string"},"wait_seconds":{"type":"integer"}`, "id")},
@@ -49,6 +60,11 @@ func coordSchemas(async bool) []llm.ToolSchema {
 // sessions are plain runAgent calls with fresh history, depth+1 (so they
 // cannot delegate further) and the ledger in their system prompt.
 func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bool, base agent.ToolFunc) ([]llm.ToolSchema, agent.ToolFunc, string, error) {
+	home, _ := os.UserHomeDir()
+	agents, awarns := project.LoadAgents(cfg.root, home)
+	for _, w := range awarns {
+		fmt.Fprintln(os.Stderr, "[agents]", w)
+	}
 	worker := client
 	if cfg.workerClient != nil {
 		worker = cfg.workerClient
@@ -64,7 +80,26 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		c.eventHook = func(string, map[string]any) {}
 		c.systemAppend = strings.TrimSpace(cfg.systemAppend + "\n\nYou are a task session delegated by a coordinator. Do exactly the brief, then finish with a concise report: what you did, what you found, files touched, anything unresolved.\n" + mgr.Ledger())
 		c.prompt = false
-		res, err := runAgent(rctx, c, worker, t.Brief)
+		wk := worker
+		if def, ok := project.FindAgent(agents, t.Agent); ok {
+			// Named subagent: its own prompt, tool scope (enforced by the gate
+			// AND by hiding other tools), model and turn budget.
+			c.systemAppend += "\n\n## Subagent: " + def.Name + "\n" + def.Prompt
+			if def.MaxTurns > 0 && def.MaxTurns < c.maxTurns {
+				c.maxTurns = def.MaxTurns
+			}
+			if len(def.Tools) > 0 {
+				c.rules = project.Rules{Allow: def.Tools, Deny: cfg.rules.Deny}
+			}
+			if def.Model != "" && cfg.clientFor != nil {
+				if mc, merr := cfg.clientFor(def.Model); merr == nil {
+					wk = mc
+				} else {
+					return "", fmt.Errorf("subagent %s: model %q: %w", def.Name, def.Model, merr)
+				}
+			}
+		}
+		res, err := runAgent(rctx, c, wk, t.Brief)
 		_ = cfg.st.Event(id, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
 		out := res.Final
 		if out == "" {
@@ -85,21 +120,37 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		return nil, base, "", err
 	}
 	extra := ""
+	if len(agents) > 0 {
+		var b strings.Builder
+		b.WriteString("Subagents you can delegate to with the task tool (agent: name):\n")
+		for _, a := range agents {
+			b.WriteString("- " + a.Name + ": " + a.Description + "\n")
+		}
+		extra = strings.TrimSpace(b.String())
+	}
 	if p := mgr.Pending(); len(p) > 0 {
-		extra = "Task reports finished while you were away (delivered once):\n" + coord.MergeReports(p)
+		if extra != "" {
+			extra += "\n\n"
+		}
+		extra += "Task reports finished while you were away (delivered once):\n" + coord.MergeReports(p)
 	}
 	exec := func(c context.Context, call llm.ToolCall) (string, error) {
 		if !coordToolNames[call.Name] {
 			return base(c, call)
 		}
 		var a struct {
-			Brief, Title, ID string
-			WaitSeconds      int `json:"wait_seconds"`
+			Brief, Title, ID, Agent string
+			WaitSeconds             int `json:"wait_seconds"`
 		}
 		_ = json.Unmarshal(call.Args, &a)
 		switch call.Name {
 		case "task":
-			t, err := mgr.Create(a.Title, a.Brief)
+			if a.Agent != "" {
+				if _, ok := project.FindAgent(agents, a.Agent); !ok {
+					return "", fmt.Errorf("unknown subagent %q", a.Agent)
+				}
+			}
+			t, err := mgr.CreateAgent(a.Title, a.Brief, a.Agent)
 			if err != nil {
 				return "", err
 			}
@@ -110,7 +161,12 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			}
 			return coord.FormatReport(done), nil
 		case "task_create":
-			t, err := mgr.Create(a.Title, a.Brief)
+			if a.Agent != "" {
+				if _, ok := project.FindAgent(agents, a.Agent); !ok {
+					return "", fmt.Errorf("unknown subagent %q", a.Agent)
+				}
+			}
+			t, err := mgr.CreateAgent(a.Title, a.Brief, a.Agent)
 			if err != nil {
 				return "", err
 			}
@@ -165,7 +221,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		return "", fmt.Errorf("unknown task tool %s", call.Name)
 	}
-	return coordSchemas(async), exec, extra, nil
+	return coordSchemas(async, agents), exec, extra, nil
 }
 
 func secs(n int) time.Duration {

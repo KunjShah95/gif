@@ -546,10 +546,11 @@ type runConfig struct {
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
-	perms            *project.PermSet // persisted allow/ask/deny rules
-	workerClient     llm.Client       // two-model routing: cheaper model for task sessions
-	depth            int              // >0 = inside a task session (cannot delegate)
-	coordAsync       bool             // expose task_create/list/report/cancel/retry/review
+	perms            *project.PermSet                       // persisted allow/ask/deny rules
+	clientFor        func(model string) (llm.Client, error) // client for a named subagent model
+	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
+	depth            int                                    // >0 = inside a task session (cannot delegate)
+	coordAsync       bool                                   // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
@@ -795,6 +796,18 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			sysApp += "\n\n"
 		}
 		sysApp += ins
+	}
+	// A tool scope (subagent definition or -allow-tools) also hides the tools
+	// the model may not use, so it never wastes turns proposing them.
+	if len(cfg.rules.Allow) > 0 {
+		keep := project.ToolNames(cfg.rules.Allow)
+		var scoped []llm.ToolSchema
+		for _, sc := range schemas {
+			if keep[sc.Name] {
+				scoped = append(scoped, sc)
+			}
+		}
+		schemas = scoped
 	}
 	if cfg.depth == 0 && os.Getenv("GIF_TASK") != "off" {
 		if csch, cexec, extra, cerr := attachCoord(ctx, cfg, client, cfg.coordAsync, execFn); cerr != nil {
@@ -1136,6 +1149,7 @@ func cmdRun(args []string) error {
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 	}
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
+	cfg.clientFor = func(m string) (llm.Client, error) { return buildClient(effProvider, m, *fake, *script, effBase) }
 	cfg.coordAsync = *coordF || os.Getenv("GIF_COORD") == "on"
 	if *workerModel != "" {
 		if wc, werr := buildClient(effProvider, *workerModel, *fake, *script, effBase); werr == nil {

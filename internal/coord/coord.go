@@ -39,6 +39,7 @@ type Task struct {
 	ID        string    `json:"id"`
 	Title     string    `json:"title"`
 	Brief     string    `json:"brief"`
+	Agent     string    `json:"agent,omitempty"` // named subagent definition, if any
 	Status    Status    `json:"status"`
 	Report    string    `json:"report,omitempty"`
 	Error     string    `json:"error,omitempty"`
@@ -123,7 +124,10 @@ func (m *Manager) countLocked(s Status) int {
 }
 
 // Create enqueues a task. It fails when 20 tasks are already waiting.
-func (m *Manager) Create(title, brief string) (Task, error) {
+func (m *Manager) Create(title, brief string) (Task, error) { return m.CreateAgent(title, brief, "") }
+
+// CreateAgent is Create for a named subagent.
+func (m *Manager) CreateAgent(title, brief, agent string) (Task, error) {
 	if strings.TrimSpace(brief) == "" {
 		return Task{}, fmt.Errorf("task needs a brief: a self-contained description (the task session cannot see your conversation)")
 	}
@@ -136,7 +140,7 @@ func (m *Manager) Create(title, brief string) (Task, error) {
 	if title == "" {
 		title = firstWords(brief, 8)
 	}
-	t := &Task{ID: fmt.Sprintf("t%d", m.next), Title: title, Brief: brief, Status: Queued, Created: time.Now()}
+	t := &Task{ID: fmt.Sprintf("t%d", m.next), Title: title, Brief: brief, Agent: agent, Status: Queued, Created: time.Now()}
 	m.tasks = append(m.tasks, t)
 	m.saveLocked()
 	m.pumpLocked()

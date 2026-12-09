@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
 )
 
@@ -135,5 +138,80 @@ func TestAsyncTasksLedgerReviewAndCancel(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("reviewer session did not start")
+	}
+}
+
+func TestNamedSubagentScopesToolsPromptAndModel(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	agentDir := filepath.Join(ws, ".gif", "agents")
+	_ = os.MkdirAll(agentDir, 0o755)
+	_ = os.WriteFile(filepath.Join(agentDir, "reviewer.md"), []byte("---\nname: reviewer\ndescription: Reviews diffs for bugs\ntools: read_file, list_dir\nmodel: cheap-model\nmax_turns: 3\n---\nYou are a meticulous reviewer. Never edit files."), 0o644)
+	_ = os.WriteFile(filepath.Join(agentDir, "broken.md"), []byte("---\nname: broken\n---\nno description"), 0o644)
+
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("agents")
+	coordinator := &routeModel{coordCalls: []llm.ToolCall{jc("task", map[string]any{"brief": "review the diff", "agent": "reviewer"})}}
+	cheap := &routeModel{}
+	var builtFor []string
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true,
+		clientFor: func(m string) (llm.Client, error) { builtFor = append(builtFor, m); return cheap, nil },
+	}, coordinator, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if len(builtFor) != 1 || builtFor[0] != "cheap-model" {
+		t.Fatalf("subagent must run on its own model: %v", builtFor)
+	}
+	if len(cheap.reqs) == 0 {
+		t.Fatal("subagent ran on the wrong client")
+	}
+	sub := cheap.reqs[0]
+	if !strings.Contains(sub.System, "meticulous reviewer") || !strings.Contains(sub.System, "task session delegated") {
+		t.Fatalf("subagent prompt missing:\n%s", sub.System)
+	}
+	var names []string
+	for _, sc := range sub.Tools {
+		if sc.Name != "run_code" { // run_code's inner calls are bound by the same scope
+			names = append(names, sc.Name)
+		}
+	}
+	if strings.Join(names, ",") != "list_dir,read_file" && strings.Join(names, ",") != "read_file,list_dir" {
+		t.Fatalf("tool scope must hide everything else: %v", names)
+	}
+	// the coordinator advertises the agent (enum) and its description; the broken file was skipped
+	c0 := coordinator.reqs[0]
+	if !strings.Contains(c0.System, "reviewer: Reviews diffs for bugs") || strings.Contains(c0.System, "broken") {
+		t.Fatalf("catalog wrong:\n%s", c0.System)
+	}
+	var taskSchema string
+	for _, sc := range c0.Tools {
+		if sc.Name == "task" {
+			taskSchema = string(sc.Parameters)
+		}
+	}
+	if !strings.Contains(taskSchema, `"enum":["reviewer"]`) {
+		t.Fatalf("task schema must expose the agent enum: %s", taskSchema)
+	}
+	// run_code advertises only in-scope tools to the subagent
+	for _, sc := range sub.Tools {
+		if sc.Name == "run_code" && strings.Contains(sc.Description, "tools.run_command") {
+			t.Fatal("run_code must not advertise out-of-scope tools")
+		}
+	}
+}
+
+func TestToolScopeIsEnforcedByTheGateNotJustHidden(t *testing.T) {
+	ws := t.TempDir()
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("scope")
+	cfg := runConfig{root: ws, st: st, runID: id, rules: project.Rules{Allow: []string{"read_file"}}}
+	ran := false
+	fn := hooked(cfg, t.TempDir(), func(context.Context, llm.ToolCall) (string, error) { ran = true; return "ok", nil })
+	out, _ := fn(context.Background(), jc("run_command", map[string]any{"command": "ls"}))
+	if ran || !strings.Contains(out, "not in --allow-tools") {
+		t.Fatalf("a hidden tool proposed anyway must still be refused: ran=%v %q", ran, out)
 	}
 }

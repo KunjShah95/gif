@@ -185,3 +185,23 @@ func TestSuggestRuleGeneralisesSafely(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLoadAgentsValidationAndPrecedence(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	w(t, filepath.Join(home, ".gif", "agents", "reviewer.md"), "---\ndescription: user version\n---\nuser prompt")
+	w(t, filepath.Join(root, ".gif", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: Reviews code\ntools: read_file, run_command(go test*)\nmodel: m1\nmax_turns: 7\n---\nBe strict.")
+	w(t, filepath.Join(root, ".gif", "agents", "BadName.md"), "---\ndescription: x\n---\nbody")
+	w(t, filepath.Join(root, ".gif", "agents", "nodesc.md"), "---\nname: nodesc\n---\nbody")
+	w(t, filepath.Join(root, ".gif", "agents", "noprompt.md"), "---\nname: noprompt\ndescription: d\n---\n")
+	as, warns := LoadAgents(root, home)
+	if len(as) != 1 || len(warns) != 3 {
+		t.Fatalf("only the valid agent loads; the rest warn: %+v %v", as, warns)
+	}
+	a := as[0]
+	if a.Description != "Reviews code" || a.Model != "m1" || a.MaxTurns != 7 || len(a.Tools) != 2 || a.Prompt != "Be strict." {
+		t.Fatalf("workspace definition must win and parse fully: %+v", a)
+	}
+	if !ToolNames(a.Tools)["run_command"] || ToolNames(a.Tools)["go test*"] {
+		t.Fatal("ToolNames strips argument globs")
+	}
+}

@@ -70,3 +70,30 @@ get better at improving.
   `.gif/skills-archive/`, never deleted.
 - Attaching images to a model that the catalogue lists as non-vision prints a
   warning instead of silently dropping them.
+
+## Previewing, approving and scheduling `gif improve`
+
+- `gif improve -real -dry-run` asks for one proposal, prints a **unified diff**
+  of exactly what it would change (skills, memory, playbook, shared user memory
+  — refused edits are listed too) and stops: nothing is applied or evaluated.
+- `-confirm` shows each round's diff and asks `[y/N]` before applying it.
+- `-if-due 24h` runs only if the last run is older than that (cron-friendly);
+  `-every 24h` keeps one process alive and improves on that interval.
+  `gif improve -schedule-help` prints cron / systemd / Task Scheduler snippets.
+  GIF never installs a schedule itself: a recurring job spends model tokens, so
+  that stays your decision. Runs are locked (no two at once, stale locks expire
+  after 3 h) and journalled; add `-max-usd` to cap per-task spend.
+
+## Sharing skills between projects
+
+```
+gif skills export [-o pack.json] [NAME...]   # all skills when no names given
+gif skills import pack.json [-overwrite]
+```
+
+Bundles carry content only (no local pass/fail record: stats are earned per
+project) plus a SHA-256 checksum that catches corruption or edits. A checksum is
+not a signature, so every imported skill goes through the same secret and
+prompt-injection scan as the agent's own writes and is refused if it fails.
+Existing skills are kept unless `-overwrite` (the old version is archived and
+`gif skills rollback NAME` restores it).

@@ -18,3 +18,11 @@ Clipboard backends need no cgo: Linux `wl-paste` or `xclip`, macOS `pngpaste`
 Before sending, every image is **sniffed from its bytes** (a renamed text file
 is refused), downscaled to at most 2048 px on the longest edge (cheaper vision
 tokens, within every provider's limit), and capped at 5 MB.
+
+## Preview
+
+Attaching an image (paste, drop, `/attach`) draws a thumbnail and caption
+(name · size · dimensions) in the transcript, so a wrong paste is caught before
+you send. `/preview` opens a larger view. Thumbnails use half-block characters
+(each cell = two pixels), so they work in any colour terminal with no graphics
+protocol; webp shows a caption only.

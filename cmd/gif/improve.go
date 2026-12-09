@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/learn"
@@ -18,6 +20,9 @@ import (
 const improveUsage = `gif improve — gated recursive self-improvement
 
   gif improve -real [-provider P -model M] [-rounds 3] [-tasks evals/tasks] [-only T01,T02] [-evolve]
+              [-dry-run | -confirm]        preview each proposal as a diff first
+              [-if-due 24h | -every 24h]   run on a schedule (cron-friendly / long-running)
+              [-schedule-help]             print cron / systemd / Task Scheduler setup
 
 Each round: run the golden tasks, let the model propose edits to the agent's
 skills / memory / playbook from the failures, re-run the tasks, and KEEP the
@@ -37,8 +42,20 @@ func cmdImprove(args []string) error {
 	only := fs.String("only", "", "comma list of task ids")
 	evolve := fs.Bool("evolve", true, "let the improver rewrite its own instructions after repeated rejections")
 	maxUSD := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
+	dryRun := fs.Bool("dry-run", false, "show the diff of the first proposal and stop: nothing is applied or evaluated")
+	confirm := fs.Bool("confirm", false, "show each proposal's diff and ask before applying it")
+	ifDue := fs.Duration("if-due", 0, "run only if the last run was at least this long ago (for cron), e.g. 24h")
+	every := fs.Duration("every", 0, "stay running and improve every DURATION (e.g. 24h)")
+	schedHelp := fs.Bool("schedule-help", false, "print how to schedule gif improve and exit")
 	fs.Usage = func() { fmt.Println(improveUsage) }
 	_ = fs.Parse(args)
+	if *schedHelp {
+		fmt.Println(scheduleHelp())
+		return nil
+	}
+	if *dryRun {
+		*rounds = 1
+	}
 	if !*realE && !*fakeE {
 		fmt.Println(improveUsage)
 		return fmt.Errorf("pass -real (needs a model) or -fake (smoke test)")
@@ -116,23 +133,103 @@ Reply with ONLY a JSON object:
 				"Current instructions:\n"+meta+"\n\nRecent attempts:\n"+journalBrief(j, 10))
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
-	defer cancel()
-	im := &learn.Improver{WS: origin, Eval: evalFn, Propose: proposeFn, Evolve: evolveFn, Rounds: *rounds, Out: os.Stdout}
-	session, err := im.Run(ctx)
-	acc := 0
-	for _, e := range session {
-		if e.Accepted {
-			acc++
+	review := func(ctx context.Context, diff string) bool {
+		fmt.Println("proposed changes:\n" + indent(diff))
+		if *dryRun {
+			return false
+		}
+		fmt.Print("apply and evaluate this change? [y/N] ")
+		var ans string
+		_, _ = fmt.Scanln(&ans)
+		return strings.HasPrefix(strings.ToLower(ans), "y")
+	}
+	once := func() error {
+		unlock, lerr := learn.Lock(origin, 3*time.Hour)
+		if lerr != nil {
+			return lerr
+		}
+		defer unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+		defer cancel()
+		im := &learn.Improver{WS: origin, Eval: evalFn, Propose: proposeFn, Evolve: evolveFn, Rounds: *rounds, Out: os.Stdout}
+		if *dryRun || *confirm {
+			im.Review = review
+		}
+		session, err := im.Run(ctx)
+		acc := 0
+		for _, e := range session {
+			if e.Accepted {
+				acc++
+			}
+		}
+		if !*dryRun {
+			if rep, cerr := learn.Curate(origin, false); cerr == nil {
+				for _, l := range rep.Retired {
+					fmt.Println("curator retired", l)
+				}
+			}
+			learn.MarkRun(origin, time.Now())
+		}
+		fmt.Printf("improve: %d/%d rounds accepted · journal: %s\n", acc, len(session), filepath.Join(origin, ".gif", "improve", "journal.jsonl"))
+		return err
+	}
+	if *ifDue > 0 && !learn.Due(origin, *ifDue, time.Now()) {
+		fmt.Printf("improve: not due yet (next run after %s)\n", learn.NextRun(origin, *ifDue).Format(time.RFC3339))
+		return nil
+	}
+	if *every <= 0 {
+		return once()
+	}
+	// Long-running scheduler: improve now if due, then every interval.
+	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	for {
+		if learn.Due(origin, *every, time.Now()) {
+			if err := once(); err != nil {
+				fmt.Fprintln(os.Stderr, "improve:", err)
+			}
+		}
+		wait := time.Until(learn.NextRun(origin, *every))
+		if wait < time.Minute {
+			wait = time.Minute
+		}
+		fmt.Printf("improve: sleeping until %s\n", time.Now().Add(wait).Format(time.RFC3339))
+		select {
+		case <-sig.Done():
+			return nil
+		case <-time.After(wait):
 		}
 	}
-	if rep, cerr := learn.Curate(origin, false); cerr == nil {
-		for _, l := range rep.Retired {
-			fmt.Println("curator retired", l)
-		}
-	}
-	fmt.Printf("improve: %d/%d rounds accepted · journal: %s\n", acc, len(session), filepath.Join(origin, ".gif", "improve", "journal.jsonl"))
-	return err
+}
+
+func indent(s string) string {
+	return "  " + strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", "\n  ")
+}
+
+// scheduleHelp prints ready-to-use scheduler snippets. GIF never installs
+// them itself: a recurring job that spends model tokens is your decision.
+func scheduleHelp() string {
+	return `Scheduling gif improve (opt-in; each run spends model tokens)
+
+Safe by design: runs are gated (changes kept only if the evals improve),
+locked (no two at once) and journalled in .gif/improve/journal.jsonl.
+Use -if-due so an over-eager scheduler cannot run it more than needed.
+
+cron (daily at 03:17):
+  17 3 * * *  cd /path/to/repo && gif improve -real -provider P -model M -if-due 24h -max-usd 0.50 >> .gif/improve/cron.log 2>&1
+
+systemd user timer (~/.config/systemd/user/gif-improve.{service,timer}):
+  [Service] ExecStart=/usr/local/bin/gif improve -real -provider P -model M -if-due 24h
+            WorkingDirectory=/path/to/repo
+  [Timer]   OnCalendar=daily   Persistent=true
+
+Windows Task Scheduler:
+  schtasks /Create /SC DAILY /ST 03:17 /TN gif-improve /TR "cmd /c cd /d C:\\repo && gif improve -real -provider P -model M -if-due 24h"
+
+Or keep one process alive:  gif improve -real -every 24h
+
+Preview first:  gif improve -real -dry-run   (diff only, nothing applied)
+Approve each:   gif improve -real -confirm`
 }
 
 func journalBrief(j []learn.Entry, n int) string {
@@ -201,8 +298,8 @@ func cmdSkills(args []string) error {
 		}
 		return nil
 	}
-	if len(args) < 2 && args[0] != "curate" {
-		return fmt.Errorf("usage: gif skills [list | view NAME | rm NAME | rollback NAME | curate [-dry]]")
+	if len(args) < 2 && args[0] != "curate" && args[0] != "export" {
+		return fmt.Errorf("usage: gif skills [list | view NAME | rm NAME | rollback NAME | curate [-dry] | export [-o FILE] [NAME...] | import FILE [-overwrite]]")
 	}
 	switch args[0] {
 	case "view":
@@ -211,6 +308,51 @@ func cmdSkills(args []string) error {
 			return err
 		}
 		fmt.Printf("# %s (v%d)\n%s\n\n%s\n", s.Name, s.Version, s.Description, s.Body)
+	case "export":
+		var out string
+		var names []string
+		for i := 1; i < len(args); i++ {
+			if args[i] == "-o" && i+1 < len(args) {
+				out = args[i+1]
+				i++
+			} else {
+				names = append(names, args[i])
+			}
+		}
+		data, err := learn.Export(root, names)
+		if err != nil {
+			return err
+		}
+		if out == "" {
+			fmt.Println(string(data))
+			return nil
+		}
+		if err := os.WriteFile(out, data, 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("exported to %s\n", out)
+	case "import":
+		overwrite := false
+		var file string
+		for _, a := range args[1:] {
+			if a == "-overwrite" {
+				overwrite = true
+			} else {
+				file = a
+			}
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		res, err := learn.Import(root, data, overwrite)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("imported %d · updated %d · skipped %d (exist; use -overwrite) · refused %d\n", len(res.Imported), len(res.Updated), len(res.Skipped), len(res.Refused))
+		for _, r := range res.Refused {
+			fmt.Println("  refused", r)
+		}
 	case "curate":
 		rep, err := learn.Curate(root, len(args) > 1 && args[1] == "-dry")
 		for _, l := range rep.Retired {

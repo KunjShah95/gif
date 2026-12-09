@@ -471,3 +471,27 @@ func (m *Model) openLearningDialog(title string, memory bool) {
 	}
 	m.dlg = &textDialog{title: title, lines: lines}
 }
+
+// openPreviewDialog shows a larger thumbnail of attachment n (0-based) with a
+// caption; /preview cycles through the attached images.
+func (m *Model) openPreviewDialog(n int) tea.Cmd {
+	if len(m.attachments) == 0 {
+		return m.showToast("no images attached (ctrl+v pastes one)", true)
+	}
+	n = n % len(m.attachments)
+	lines, cap, err := RenderThumb(m.attachments[n], 64, 22)
+	if len(lines) == 0 {
+		msg := cap
+		if err != nil {
+			msg += " — " + err.Error()
+		}
+		lines = []string{fg(theme.Muted).Render(msg)}
+	} else {
+		lines = append(lines, "", fg(theme.Muted).Render(cap))
+	}
+	if len(m.attachments) > 1 {
+		lines = append(lines, fg(theme.Faint).Render(fmt.Sprintf("image %d of %d · /images lists all · /unimage <n> removes", n+1, len(m.attachments))))
+	}
+	m.dlg = &textDialog{title: "Image preview", lines: lines}
+	return nil
+}

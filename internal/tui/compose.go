@@ -204,6 +204,7 @@ func (m *ComposeModel) tryAttach(s string) bool {
 	m.attachments = append(m.attachments, p)
 	m.cmdState.Images = append([]string{}, m.attachments...)
 	m.status = "🖼 attached: " + p
+	m.output.Append(thumbText(p, 32, 8))
 	Logf(LevelInfo, "attached image %s", p)
 	return true
 }

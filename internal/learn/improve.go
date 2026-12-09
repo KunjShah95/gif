@@ -67,10 +67,13 @@ type ProposeInput struct {
 // rewritten from the journal; a rewrite that performs worse than its
 // predecessor is reverted.
 type Improver struct {
-	WS          string
-	Eval        func(ctx context.Context) (Score, []Failure, error)
-	Propose     func(ctx context.Context, in ProposeInput) (Proposal, error)
-	Evolve      func(ctx context.Context, meta string, journal []Entry) (string, error) // nil = no meta evolution
+	WS      string
+	Eval    func(ctx context.Context) (Score, []Failure, error)
+	Propose func(ctx context.Context, in ProposeInput) (Proposal, error)
+	Evolve  func(ctx context.Context, meta string, journal []Entry) (string, error) // nil = no meta evolution
+	// Review, when set, sees a unified diff of each proposal BEFORE it is
+	// applied; returning false declines it (nothing is changed or evaluated).
+	Review      func(ctx context.Context, diff string) bool
 	Rounds      int
 	EvolveAfter int // consecutive rejections before the meta prompt is rewritten (default 2)
 	Out         io.Writer
@@ -149,8 +152,15 @@ func appendJournal(ws string, e Entry) {
 	_, _ = f.Write(append(b, '\n'))
 }
 
-// snapshot captures skills (with history), memory.md and playbook.md and
-// returns a function that restores them exactly.
+// trackedFiles are the single-file stores the improver may change.
+func trackedFiles(ws string) []string {
+	root := filepath.Join(ws, ".gif")
+	return []string{filepath.Join(root, "memory.md"), filepath.Join(root, "playbook.md"), MemoryFile(ws, "user")}
+}
+
+// snapshot captures skills (with history), memory.md, playbook.md and the
+// user memory file, and returns a function that restores them exactly
+// (files that did not exist are removed again).
 func snapshot(ws string) func() error {
 	files := map[string][]byte{}
 	root := filepath.Join(ws, ".gif")
@@ -162,15 +172,16 @@ func snapshot(ws string) func() error {
 		}
 		return nil
 	})
-	for _, f := range []string{"memory.md", "playbook.md"} {
-		if b, err := os.ReadFile(filepath.Join(root, f)); err == nil {
-			files[filepath.Join(root, f)] = b
+	for _, f := range trackedFiles(ws) {
+		if b, err := os.ReadFile(f); err == nil {
+			files[f] = b
 		}
 	}
 	return func() error {
 		_ = os.RemoveAll(filepath.Join(root, "skills"))
-		_ = os.Remove(filepath.Join(root, "memory.md"))
-		_ = os.Remove(filepath.Join(root, "playbook.md"))
+		for _, f := range trackedFiles(ws) {
+			_ = os.Remove(f)
+		}
 		for p, b := range files {
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				return err
@@ -224,6 +235,8 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 			e.Reason = "proposer error: " + perr.Error()
 		case prop.Empty():
 			e.Reason, e.Notes = "no proposal", prop.Notes
+		case !im.approved(ctx, prop):
+			e.Notes, e.Reason = prop.Notes, "declined at review"
 		default:
 			e.Notes = prop.Notes
 			e.Applied, e.Refused = Apply(im.WS, prop)
@@ -282,4 +295,13 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 		saveMeta(im.WS, meta)
 	}
 	return session, nil
+}
+
+// approved shows the proposal's diff to Review (if any).
+func (im *Improver) approved(ctx context.Context, p Proposal) bool {
+	if im.Review == nil {
+		return true
+	}
+	d, _, _ := PreviewDiff(im.WS, p)
+	return im.Review(ctx, d)
 }

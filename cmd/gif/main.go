@@ -120,7 +120,7 @@ func usage() {
 
 Usage:
   gif improve -real [-rounds N] [-evolve]   gated recursive self-improvement (see: gif improve -h)
-  gif skills [list|view|rm|rollback NAME|curate]   skills the agent learned
+  gif skills [list|view|rm|rollback|curate|export|import]   skills the agent learned
   gif run -task "..." [-workspace DIR] [-fake | -script script.json]
                      [-provider NAME -model NAME] [-tui] [-image pic.png ...]
                      [-speak] [-voice] [-checker "go test ./..."] [-mcp] [-approve] [-max-turns N]

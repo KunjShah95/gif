@@ -66,6 +66,7 @@ var All = []Command{
 	{"skills", "show skills the agent learned", "/skills"},
 	{"memory", "show persistent memory", "/memory"},
 	{"paste", "attach the image on the clipboard (or ctrl+v)", "/paste"},
+	{"preview", "show a thumbnail of the attached image(s)", "/preview"},
 	{"images", "list attached images", "/images"},
 	{"unimage", "remove an attached image", "/unimage <n|all>"},
 	{"speak", "speak text aloud (TTS)", "/speak [text]"},

@@ -318,6 +318,8 @@ func (m *Model) tryAttachSession(s string) bool {
 	if m.cmdState != nil {
 		m.cmdState.Images = append([]string{}, m.attachments...)
 	}
+	// Show what was attached so a wrong paste is noticed before sending.
+	m.transcript.Append(thumbText(p, 32, 8))
 	return true
 }
 
@@ -476,6 +478,8 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		return m.renameLiveSession(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/rename")))
 	}
 	switch strings.TrimSpace(line) {
+	case "/preview":
+		return m.openPreviewDialog(0)
 	case "/skills":
 		m.openLearningDialog("Skills the agent learned", false)
 		return nil

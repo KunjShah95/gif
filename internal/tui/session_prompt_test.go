@@ -513,7 +513,7 @@ func TestPromptQueuesWhileRunning(t *testing.T) {
 	}
 }
 
-func TestCtrlXClearsQueue(t *testing.T) {
+func TestLeaderXClearsQueue(t *testing.T) {
 	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
 	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen"}, nil, nil,
 		func(string, []string, bool) {}, nil)
@@ -521,6 +521,8 @@ func TestCtrlXClearsQueue(t *testing.T) {
 	m = out.(Model)
 	m.pendingQ = []string{"a", "b"}
 	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
 	m = out.(Model)
 	if len(m.pendingQ) != 0 {
 		t.Fatalf("queue = %v", m.pendingQ)
@@ -571,5 +573,45 @@ func TestCtrlPOpensPalette(t *testing.T) {
 	m = out.(Model)
 	if !m.spotMode {
 		t.Fatal("ctrl+p should open the command palette")
+	}
+}
+
+func TestLeaderChords(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: t.TempDir()}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+
+	// ctrl+x then b toggles the sidebar.
+	if m.sidebarWidth() == 0 {
+		t.Fatal("sidebar should start visible at width 140")
+	}
+	out, _ = m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	if !m.leader {
+		t.Fatal("ctrl+x should arm the leader")
+	}
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	m = out.(Model)
+	if m.leader || m.sidebarWidth() != 0 {
+		t.Fatalf("leader+b should hide the sidebar (leader=%v width=%d)", m.leader, m.sidebarWidth())
+	}
+
+	// ctrl+x then a toggles plan mode.
+	out, _ = m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = out.(Model)
+	if !m.cmdState.Plan {
+		t.Fatal("leader+a should enable plan mode")
+	}
+
+	// An unknown chord just cancels the leader.
+	out, _ = m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = out.(Model)
+	if m.leader {
+		t.Fatal("unknown chord should cancel the leader")
 	}
 }

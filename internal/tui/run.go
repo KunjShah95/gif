@@ -152,6 +152,8 @@ type Model struct {
 	pickLbl     string
 	picker      Select
 	showHelp    bool
+	leader      bool // ctrl+x pressed: the next key is a chord (OpenCode leader)
+	sideHidden  bool // ctrl+x b toggles the sidebar
 	sessionNo   int
 	mentionUses map[string]int
 	mentionIdx  int
@@ -252,7 +254,7 @@ func (m Model) Init() tea.Cmd {
 
 // sidebarWidth: hidden below 110 columns, else ~¼ of the width (34–44).
 func (m Model) sidebarWidth() int {
-	if m.width < 110 {
+	if m.width < 110 || m.sideHidden {
 		return 0
 	}
 	return max(34, min(44, m.width/4))
@@ -618,6 +620,14 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global keys first (OpenTUI: global keypress listeners precede focus).
 	if k == "ctrl+c" {
 		return m.quit()
+	}
+	if m.leader {
+		m.leader = false
+		return m.leaderChord(k)
+	}
+	if k == "ctrl+x" && !m.searching && m.cmdState != nil {
+		m.leader = true
+		return m, m.showToast("leader: n new · l sessions · m models · b sidebar · a plan · h help · x clear queue · q quit", false)
 	}
 	if IsToggleKey(k) {
 		m.console.Toggle()

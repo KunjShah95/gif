@@ -198,7 +198,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x", "clear queued tasks"),
+		row("ctrl+x …", "leader: n new · l sessions · m models · b sidebar · a plan · h help · x clear queue · q quit"),
 		row("↑↓", "scroll · history in prompt"),
 		row("`", "debug console"),
 		row("?", "this help"),
@@ -316,14 +316,6 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return *m, nil
 	case "ctrl+k", "ctrl+p":
 		return *m, m.openSpotlight()
-	case "ctrl+x":
-		if len(m.pendingQ) == 0 {
-			return *m, m.showToast("queue is empty", true)
-		}
-		n := len(m.pendingQ)
-		m.pendingQ = nil
-		m.layout()
-		return *m, m.showToast(fmt.Sprintf("cleared %d queued task(s)", n), false)
 	case "ctrl+r":
 		return *m, m.toggleRecordCmd()
 	case "ctrl+t":
@@ -698,4 +690,44 @@ func (m *Model) promptBoxView(w int) string {
 		return strings.Join(prefix, "\n") + "\n" + box
 	}
 	return box
+}
+
+// leaderChord runs the key pressed after the ctrl+x leader. Any key that is
+// not a known chord just cancels the leader (OpenCode behaviour).
+func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
+	switch k {
+	case "n":
+		m.transcript.Clear()
+		m.changes.Clear()
+		m.layout()
+		return m, m.showToast("new session view", false)
+	case "l", "m":
+		return m, m.openSpotlight()
+	case "b":
+		m.sideHidden = !m.sideHidden
+		m.layout()
+		return m, nil
+	case "a":
+		if m.cmdState != nil {
+			m.cmdState.Plan = !m.cmdState.Plan
+			state := "off"
+			if m.cmdState.Plan {
+				state = "on"
+			}
+			return m, m.showToast("plan mode "+state, false)
+		}
+	case "h":
+		m.showHelp = true
+	case "x":
+		if len(m.pendingQ) == 0 {
+			return m, m.showToast("queue is empty", true)
+		}
+		n := len(m.pendingQ)
+		m.pendingQ = nil
+		m.layout()
+		return m, m.showToast(fmt.Sprintf("cleared %d queued task(s)", n), false)
+	case "q":
+		return m.quit()
+	}
+	return m, nil
 }

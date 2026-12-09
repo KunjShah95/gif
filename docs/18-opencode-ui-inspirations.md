@@ -96,4 +96,11 @@ GIF's run screen now works the same way (`session_prompt.go`):
   harness compaction budget (`GIF_CONTEXT_TOKENS`, default 100k).
 - Not done: runtime theme switching (styles are built from package-level
   color tokens at init, so it needs a styles refactor) and OpenCode's
-  `ctrl+x` leader chords (`ctrl+x` still clears the queued tasks).
+  `ctrl+x` leader chords (done: see below).
+
+### Leader chords (`ctrl+x`)
+
+Press `ctrl+x`, then: `n` new session view, `l` sessions, `m` models (both
+open the palette), `b` toggle sidebar, `a` toggle plan mode, `h` help,
+`x` clear queued tasks (the old plain `ctrl+x`), `q` quit. Any other key
+cancels the leader. Theme switching is still not implemented.

@@ -30,13 +30,14 @@ func cmdACP(args []string) error {
 	script := fs.String("script", "", "script.json for the fake LLM")
 	checker := fs.String("checker", "", "verifiable checker command")
 	maxTurns := fs.Int("max-turns", 25, "max agent turns per prompt")
+	sbx := fs.Bool("sandbox", false, "run shell tools sandboxed (network off, fs read-only outside the workspace)")
 	trust := fs.Bool("trust-config", false, "trust workspace-controlled executable config (hooks, allow rules)")
 	_ = fs.Parse(args)
 	client, err := buildClient(*provider, *model, *fake, *script, *base)
 	if err != nil {
 		return err
 	}
-	ag := &acpAgent{client: client, checker: *checker, maxTurns: *maxTurns, trust: *trust, hist: map[string][]llm.Message{}}
+	ag := &acpAgent{client: client, checker: *checker, maxTurns: *maxTurns, trust: *trust, sandbox: *sbx, hist: map[string][]llm.Message{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	return acp.New(ag, version).Serve(ctx, os.Stdin, os.Stdout)
@@ -47,6 +48,7 @@ type acpAgent struct {
 	checker  string
 	maxTurns int
 	trust    bool
+	sandbox  bool
 
 	mu   sync.Mutex
 	seq  int
@@ -106,6 +108,7 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, sink
 		history:          hist,
 		systemAppend:     heal.ContextText(s.Cwd, text),
 		trustHooks:       a.trust,
+		sandbox:          a.sandbox,
 		maxContextTokens: contextTokenBudget(0),
 		noLearn:          true,
 	}

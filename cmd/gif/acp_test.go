@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/KunjShah95/gif/internal/guard"
+	"github.com/KunjShah95/gif/internal/sandbox"
+	"github.com/KunjShah95/gif/internal/store"
 	"io"
 	"os"
 	"path/filepath"
@@ -189,5 +192,41 @@ func TestACPCancelStopsARunningPrompt(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestSandboxedRunCommandBlocksWritesOutsideWorkspace(t *testing.T) {
+	if _, err := sandbox.Wrap(t.TempDir(), "true"); err != nil {
+		t.Skip("sandbox unavailable on this host: ", err)
+	}
+	ws, outside := t.TempDir(), t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	target := filepath.Join(outside, "pwned")
+	fake := &llm.Fake{Script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{jc("run_command", map[string]any{"command": "echo x > " + target + "; echo ok > inside.txt"})}},
+		{Text: "done"},
+	}}
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("sbx")
+	_, err := runAgent(context.Background(), runConfig{root: ws, st: st, runID: id, policy: guard.Policy{Root: ws, ApproveDestructive: true},
+		maxTurns: 5, noLearn: true, sandbox: true}, fake, "try it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := os.Stat(target); e == nil {
+		t.Fatal("sandboxed command wrote outside the workspace")
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "inside.txt")); !strings.Contains(string(b), "ok") {
+		t.Fatalf("workspace writes must still work: %q", b)
+	}
+	evs, _ := st.ReadEvents(id)
+	found := false
+	for _, e := range evs {
+		if e.Kind == "sandbox" && e.Payload["mode"] == "on" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the audit must record the sandbox mode")
 	}
 }

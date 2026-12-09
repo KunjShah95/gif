@@ -62,3 +62,16 @@ func TestIncompleteOrMalformedReleasesAreRefused(t *testing.T) {
 		t.Fatal("bad version")
 	}
 }
+
+func TestWingetManifestIsValidYAMLWithColonInDescription(t *testing.T) {
+	sums, _ := ParseChecksums(fakeSums())
+	out, err := Render("v0.9.0", sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range out {
+		if strings.HasSuffix(name, ".yaml") && strings.Contains(body, "ShortDescription: Go coding agent harness:") {
+			t.Fatalf("%s: unquoted ': ' in ShortDescription makes the manifest invalid YAML", name)
+		}
+	}
+}

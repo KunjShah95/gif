@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/websearch"
 	"io/fs"
 	"os"
@@ -79,6 +80,28 @@ type Registry struct {
 	Root  string
 	cache *indexCache
 	web   *websearch.Config // nil or disabled: web tools refuse to run
+	// Sandbox runs run_command/run_tests with the network off and the
+	// filesystem read-only outside the workspace. If the host cannot sandbox,
+	// the command is refused, never run unsandboxed.
+	Sandbox bool
+}
+
+// WithSandbox returns a registry whose shell tools run sandboxed.
+func (r Registry) WithSandbox(on bool) Registry {
+	r.Sandbox = on
+	return r
+}
+
+// shell runs a command, sandboxed when the registry says so.
+func (r Registry) shell(ctx context.Context, command string, timeout time.Duration) (string, error) {
+	if r.Sandbox {
+		wrapped, err := sandbox.Wrap(r.Root, command)
+		if err != nil {
+			return "", fmt.Errorf("sandbox requested but unavailable on this host (%v); command not run. Restart without -sandbox to run unsandboxed", err)
+		}
+		command = wrapped
+	}
+	return RunShell(ctx, r.Root, command, timeout)
 }
 
 // WithWeb returns a registry whose web_search/web_fetch tools use cfg.
@@ -247,12 +270,12 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 				cmd = "go test ./..."
 			}
 		}
-		return RunShell(ctx, r.Root, cmd, 90*time.Second)
+		return r.shell(ctx, cmd, 90*time.Second)
 	case "run_command":
 		// Output can contain credentials even when the command itself does not
 		// name a secret file (grep -r, a script, a build log). Redact before the
 		// result reaches the model or the transcript.
-		out, err := RunShell(ctx, r.Root, strArg(m, "command", "cmd"), 30*time.Second)
+		out, err := r.shell(ctx, strArg(m, "command", "cmd"), 30*time.Second)
 		out = guard.RedactString(out)
 		if err != nil {
 			return out, fmt.Errorf("%s", guard.RedactString(err.Error()))

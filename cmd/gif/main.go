@@ -44,6 +44,7 @@ import (
 	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/ptc"
 	"github.com/KunjShah95/gif/internal/rag"
+	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
 	"github.com/KunjShah95/gif/internal/toolsearch"
@@ -571,6 +572,7 @@ type runConfig struct {
 	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
 	noToolSearch, noPTC, noCoord                             bool // mechanism ablations (docs/25)
+	sandbox                                                  bool // agent run_command/run_tests run sandboxed (-sandbox)
 	bloatTools                                               int  // eval only: synthetic extension tools so Tool Search has something to defer
 	maxUSD                                                   float64
 }
@@ -582,6 +584,17 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	reg := tools.NewRegistry(cfg.root)
+	if cfg.sandbox {
+		if cfg.useMCP {
+			return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with -mcp (tools run in a subprocess the sandbox does not wrap)")
+		}
+		reg = reg.WithSandbox(true)
+		mode := "on"
+		if _, serr := sandbox.Wrap(cfg.root, "true"); serr != nil {
+			mode = "unavailable: " + serr.Error()
+		}
+		_ = cfg.st.Event(cfg.runID, "sandbox", map[string]any{"mode": mode})
+	}
 	var execFn agent.ToolFunc = reg.Call
 	schemas := tools.Schemas()
 	if cfg.useMCP {
@@ -986,6 +999,7 @@ func cmdRun(args []string) error {
 	checker := fs.String("checker", "", "verifiable checker command (default go test ./... if go.mod present)")
 	useMCP := fs.Bool("mcp", false, "execute tools via MCP subprocess")
 	mcpHTTP := fs.String("mcp-http", "", "use a remote MCP server over HTTP at this URL instead of the stdio subprocess")
+	sandboxRun := fs.Bool("sandbox", false, "run the agent's run_command/run_tests in a sandbox (network off, filesystem read-only outside the workspace); refused if the host cannot sandbox (Linux/macOS)")
 	trustCfg := fs.Bool("trust-config", false, "trust gif.yaml executable settings (checker, base_url, mcp_servers, system_append, approve) in this workspace")
 	approve := fs.Bool("approve", false, "auto-approve destructive-pattern commands (still audited + checkpointed)")
 	maxTurns := fs.Int("max-turns", 25, "max agent turns")
@@ -1186,6 +1200,7 @@ func cmdRun(args []string) error {
 		prompt:           !*useTUI,
 		systemAppend:     systemAppend,
 		trustHooks:       trusted,
+		sandbox:          *sandboxRun,
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 	}

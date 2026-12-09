@@ -153,5 +153,10 @@ winget install KunjShah95.Gif
 
 Publishing to a tap/bucket or submitting to winget-pkgs is a manual step of
 the release owner (they need their own tap repository and a winget PR).
+
+### Cutting a release
+
+Run the **Release cut** workflow (Actions → Release cut → Run workflow) with the version. With `dry_run` on (default) it moves `## Unreleased` into a dated version heading in the runner's checkout, runs the tests, builds a GoReleaser snapshot, renders the Homebrew/Scoop/Winget manifests and verifies them with `scripts/verify-packaging.sh` (formula parses as Ruby, Scoop is valid JSON, Winget is valid YAML, every sha256 appears in `checksums.txt`) — nothing is pushed. With `dry_run` off it then commits the changelog, tags `vX.Y.Z`, pushes both and dispatches the Release workflow (which signs, uploads and attaches the manifests). `brew audit` and `scoop checkver` are not run: they need a tap/bucket repository. Publishing to the tap, bucket and the winget-pkgs PR stays manual.
+
 `gif doctor` does not call the network for update checks, so it stays fast and
 offline-safe.

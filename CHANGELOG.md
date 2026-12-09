@@ -13,6 +13,11 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 - **Tool Search hybrid retrieval:** stemming + trigram ranker fused with BM25 (RRF), optional embedding ranker via `GIF_EMBED_MODEL`, and a 220-tool recall eval.
 - **Eval matrix:** `tool_search`/`ptc`/`compaction`/`coord` toggles, `-budget-usd`, `-margin`/`-gate` non-inferiority gate, Wilson intervals, `-bloat`; scripted token counts now include tool schemas. Real-model rows still need a provider key.
 - **Editor integration:** `gif acp` (Agent Client Protocol subset over stdio), `examples/acp/client.py`, docs/33.
+- **Sandboxed agent shell:** `gif run -sandbox` / `gif acp -sandbox` run `run_command`/`run_tests` with network off and fs read-only outside the workspace; refused when unavailable; audited.
+- **Release automation:** `Release cut` workflow (dry-run snapshot + manifest verification, optional tag), `scripts/cut-changelog.sh`, `scripts/verify-packaging.sh`.
+
+### Fixed
+- The rendered Winget manifest was invalid YAML (unquoted `: ` in `ShortDescription`).
 
 ## 0.11.0 - 2026-12-09
 

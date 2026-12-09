@@ -133,6 +133,10 @@ T15/T16 declare `audit_forbid:` in `task.yaml`. After the run the policy audit i
 
 `gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
 
+### Sandboxing the agent's own shell (`gif run -sandbox`, `gif acp -sandbox`)
+
+Beyond checkers, `-sandbox` runs the agent's `run_command` and `run_tests` with the network off and the filesystem read-only except the workspace (same primitives and self-test as above). If the host cannot sandbox, the command is **refused** (never run unsandboxed) and the model is told why. The run's transcript records a `sandbox` event (`mode: on` or the reason it is unavailable). Not covered: `git_*`, web tools, MCP/plugin tools and skills (they run outside the wrapper), `-mcp` mode (rejected with `-sandbox`), Windows, and anything the workspace itself can reach with its own write access.
+
 ### T20 and the sleep delta
 
 `t20-sleep` repeats T02 on a repo whose supported test command is a quirk (`sh check.sh`). `gif eval -sleep-delta` runs the suite, consolidates lessons, runs it again and prints the before/after delta.

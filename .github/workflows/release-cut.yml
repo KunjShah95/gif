@@ -1,0 +1,68 @@
+name: Release cut
+
+# Manual release: cut the changelog, build, verify the package-manager
+# manifests, then (only when dry_run is false) commit, tag and dispatch the
+# Release workflow. dry_run=true (the default) builds a snapshot and verifies
+# everything without changing the repository.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v, e.g. 0.12.0"
+        required: true
+      dry_run:
+        description: "Snapshot build + manifest verification only"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  cut:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Validate version and cut the changelog
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then echo "tag v${VERSION} exists" >&2; exit 1; fi
+          scripts/cut-changelog.sh "${VERSION}"
+          sed -n 1,12p CHANGELOG.md
+      - name: Full tests
+        run: go test ./...
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --skip=publish,sign
+      - name: Render and verify package-manager manifests
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/gif packaging -version "v${VERSION}" -checksums dist/checksums.txt -out dist/packaging
+          scripts/verify-packaging.sh dist/packaging dist/checksums.txt
+      - name: Commit, tag and dispatch the Release workflow
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md
+          git commit -m "Release v${VERSION}"
+          git tag "v${VERSION}"
+          git push origin HEAD:main "v${VERSION}"
+          # Pushes made with GITHUB_TOKEN do not trigger other workflows.
+          gh workflow run release.yml --ref "v${VERSION}"

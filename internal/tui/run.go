@@ -147,18 +147,23 @@ type Model struct {
 	diffAdd      int
 	diffDel      int
 	// Session-screen picker dialog + help overlay + prompt mentions
-	pickMode    bool
-	pickKind    string // "model" | "provider"
-	pickLbl     string
-	picker      Select
-	showHelp    bool
-	leader      bool // ctrl+x pressed: the next key is a chord (OpenCode leader)
-	sideHidden  bool // ctrl+x b toggles the sidebar
-	sessionNo   int
-	mentionUses map[string]int
-	mentionIdx  int
-	stream      string // accumulated text of the in-flight streamed reply
-	approval    *approvalState
+	pickMode       bool
+	pickKind       string // "model" | "provider"
+	pickLbl        string
+	picker         Select
+	showHelp       bool
+	dlg            *textDialog // status / MCP dialog
+	diffV          *diffViewer // full-screen diff viewer
+	sessTabs       []sessTab   // reopened past sessions (OpenCode session tabs)
+	sessTab        int         // 0 = live session, i>0 = sessTabs[i-1]
+	placeholderIdx int
+	leader         bool // ctrl+x pressed: the next key is a chord (OpenCode leader)
+	sideHidden     bool // ctrl+x b toggles the sidebar
+	sessionNo      int
+	mentionUses    map[string]int
+	mentionIdx     int
+	stream         string // accumulated text of the in-flight streamed reply
+	approval       *approvalState
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -237,6 +242,9 @@ func (m Model) ExtraImages() []string { return m.extraImages }
 // clicks); hold Shift while dragging to select text in most terminals.
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.spin.Tick, tea.EnableMouseCellMotion}
+	if m.submitFn != nil {
+		cmds = append(cmds, placeholderTick())
+	}
 	if m.focus == focusPrompt {
 		cmds = append(cmds, m.prompt.Focus())
 	}
@@ -278,12 +286,18 @@ func (m *Model) layout() {
 	boxH := max(3, h-2-m.tabs.Height()-m.promptBoxH()-m.railH())
 	m.transcript.SetSize(mainW-2, boxH-2)
 	m.changes.SetSize(mainW-2, boxH-2)
+	for i := range m.sessTabs {
+		m.sessTabs[i].box.SetSize(mainW-2, boxH-2)
+	}
 	m.prompt.SetWidth(max(10, mainW-6))
 }
 
 func (m *Model) activeBox() *ScrollBox {
 	if m.tabs.Index == tabChanges {
 		return &m.changes
+	}
+	if m.sessTab > 0 && m.sessTab <= len(m.sessTabs) {
+		return &m.sessTabs[m.sessTab-1].box
 	}
 	return &m.transcript
 }
@@ -336,6 +350,12 @@ func fmtTokens(n int) string {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case placeholderTickMsg:
+		m.placeholderIdx++
+		if m.submitFn != nil && m.sessionNo == 0 {
+			m.prompt.Placeholder = homePlaceholders[m.placeholderIdx%len(homePlaceholders)]
+		}
+		return m, placeholderTick()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.layout()
@@ -590,6 +610,12 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "ctrl+c":
 			return m.quit()
 		case "enter":
+			if sel, ok := m.picker.Selected(); ok {
+				if cmd, handled := m.pickedExtra(m.pickKind, sel.Value); handled {
+					m.pickMode = false
+					return m, cmd
+				}
+			}
 			if sel, ok := m.picker.Selected(); ok && m.pickKind == "theme" {
 				m.pickMode = false
 				return m, m.applyTheme(sel.Value)
@@ -618,6 +644,12 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.dlg != nil {
+		return m.dialogKey(k)
+	}
+	if m.diffV != nil {
+		return m.diffKey(k)
+	}
 	if m.spotMode {
 		return m.spotKey(msg)
 	}
@@ -629,9 +661,19 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.leader = false
 		return m.leaderChord(k)
 	}
+	switch k {
+	case "ctrl+o":
+		return m, m.openSessionsDialog()
+	case "alt+down", "ctrl+tab":
+		m.cycleSessionTab(1)
+		return m, nil
+	case "alt+up", "ctrl+shift+tab":
+		m.cycleSessionTab(-1)
+		return m, nil
+	}
 	if k == "ctrl+x" && !m.searching && m.cmdState != nil {
 		m.leader = true
-		return m, m.showToast("leader: n new · l sessions · m models · t theme · b sidebar · a plan · h help · x clear queue · q quit", false)
+		return m, m.showToast("leader: n new · l sessions · m models · t theme · s status · g timeline · d diff · x export · more: ? ", false)
 	}
 	if IsToggleKey(k) {
 		m.console.Toggle()
@@ -893,6 +935,13 @@ func (m Model) View() string {
 	if m.railH() > 0 {
 		rows = append(rows, m.sessionRailView(mainW))
 	}
+	if len(m.sessTabs) > 0 {
+		rows = append(rows, m.sessionTabsView(mainW))
+	}
+	if m.isHome() {
+		content = m.homeView(mainW-2, boxH-2)
+		opts.BottomTitle = ""
+	}
 	rows = append(rows, tabs, Box(content, mainW, boxH, opts), m.promptBoxView(mainW))
 	main := lipgloss.JoinVertical(lipgloss.Left, rows...)
 	if sideW > 0 {
@@ -940,6 +989,12 @@ func (m Model) View() string {
 	}
 	if m.spotMode {
 		view = m.overlaySpotlight(view, w, h)
+	}
+	if m.dlg != nil {
+		view = m.overlayDialog(view, w, h)
+	}
+	if m.diffV != nil {
+		view = m.overlayDiffViewer(view, w, h)
 	}
 	return overlayConsole(view, &m.console, w, h)
 }

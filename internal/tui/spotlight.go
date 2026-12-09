@@ -136,7 +136,9 @@ func (m *Model) spotItems() []spotItem {
 	return out
 }
 
-func (m *Model) spotSessions() []spotItem {
+func (m *Model) spotSessions() []spotItem { return m.spotSessionsN(4) }
+
+func (m *Model) spotSessionsN(limit int) []spotItem {
 	if m.cmdState == nil || m.cmdState.Workspace == "" {
 		return nil
 	}
@@ -162,7 +164,7 @@ func (m *Model) spotSessions() []spotItem {
 			task = meta.Task
 		}
 		out = append(out, spotItem{"session", id, truncate(task, 60), id})
-		if len(out) >= 4 {
+		if len(out) >= limit {
 			break
 		}
 	}
@@ -259,30 +261,31 @@ func (m *Model) reopenSession(id string) {
 		m.transcript.Append(fg(theme.Error).Render("session " + id + ": " + truncate(err.Error(), 160)))
 		return
 	}
-	m.transcript.Append(fg(theme.Accent).Render(fmt.Sprintf("▸ session %s reopened (read-only, %d events)", id, len(evs))))
+	var lines []string
+	lines = append(lines, fg(theme.Accent).Render(fmt.Sprintf("▸ session %s (read-only, %d events)", id, len(evs))))
 	shown := 0
 	for _, ev := range evs {
 		text := FormatEvent(ev.Kind, ev.Payload).Text
 		if strings.TrimSpace(ansi.Strip(text)) == "" {
 			continue
 		}
-		m.transcript.Append(colorizeDiff(text))
+		lines = append(lines, colorizeDiff(text))
 		shown++
-		if shown >= 40 {
-			m.transcript.Append(fg(theme.Faint).Render("…[truncated]"))
+		if shown >= 200 {
+			lines = append(lines, fg(theme.Faint).Render("…[truncated]"))
 			break
 		}
 	}
+	m.openSessionTab(id, lines)
 	// Picking a session also makes it live: its transcript becomes the
 	// conversation history for the next task typed in the docked prompt.
 	if m.resumeFn != nil {
 		if err := m.resumeFn(id); err != nil {
 			m.transcript.Append(fg(theme.Error).Render("resume: " + truncate(err.Error(), 160)))
 		} else {
-			m.transcript.Append(fg(theme.Accent).Render("▸ resumed " + id + ": the next task continues from it"))
+			m.layout()
 		}
 	}
-	m.transcript.ScrollTo(1 << 30)
 }
 
 func (m *Model) overlaySpotlight(view string, w, h int) string {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -77,6 +78,15 @@ type Result struct {
 	Quit   bool
 	Action string // "", "run", "pick_providers", "pick_commands"
 }
+
+var compactRequested atomic.Bool
+
+// RequestCompact asks the harness to compact conversation history before the
+// next run, even if it is under the token budget (OpenCode "compact session").
+func RequestCompact() { compactRequested.Store(true) }
+
+// TakeCompact reports and clears a pending compaction request.
+func TakeCompact() bool { return compactRequested.Swap(false) }
 
 func Names() []string {
 	var out []string

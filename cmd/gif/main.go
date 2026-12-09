@@ -876,6 +876,9 @@ func cmdRun(args []string) error {
 			cfg2 := cfg
 			cfg2.runID = runID2
 			cfg2.images = imgs
+			if commands.TakeCompact() {
+				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
+			}
 			cfg2.systemAppend = heal.ContextText(root, task)
 			if prof.SystemAppend != "" {
 				cfg2.systemAppend = prof.SystemAppend + "\n\n" + cfg2.systemAppend

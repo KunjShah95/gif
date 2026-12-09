@@ -217,7 +217,9 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste image path"),
-		row("ctrl+x …", "leader: n new · l sessions · m models · t theme · b sidebar · a plan · h help · x clear queue · q quit"),
+		row("ctrl+x …", "leader chords (see below)"),
+		row("ctrl+o", "open menu: recent sessions"),
+		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
 		row("`", "debug console"),
 		row("?", "this help"),
@@ -237,6 +239,9 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 
 func (m *Model) railH() int {
 	if m.submitFn != nil {
+		if len(m.sessTabs) > 0 {
+			return 2
+		}
 		return 1
 	}
 	return 0
@@ -718,10 +723,13 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	case "n":
 		m.transcript.Clear()
 		m.changes.Clear()
+		m.sessTab = 0
 		m.layout()
 		return m, m.showToast("new session view", false)
-	case "l", "m":
-		return m, m.openSpotlight()
+	case "l":
+		return m, m.openSessionsDialog()
+	case "m":
+		return m, m.sessionSlash("/models")
 	case "t":
 		m.enterRunPicker("Themes", themeOptionsList(), "theme")
 		return m, nil
@@ -740,7 +748,36 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 		}
 	case "h":
 		m.showHelp = true
+	case "s":
+		m.openStatusDialog()
+	case "p":
+		m.openMCPDialog()
+	case "c":
+		commands.RequestCompact()
+		return m, m.showToast("history will be compacted at the start of the next task", false)
+	case "f":
+		if m.tabs.Index == tabSession {
+			m.tabs.Index = tabTranscript
+		}
+		m.searching, m.query, m.matches, m.matchIdx = true, "", nil, 0
+		m.focus = focusContent
+		m.prompt.Blur()
+		return m, nil
+	case "g":
+		return m, m.openTimeline()
 	case "x":
+		path, err := m.exportTranscript()
+		if err != nil {
+			return m, m.showToast("export failed: "+truncate(err.Error(), 80), true)
+		}
+		return m, m.showToast("exported → "+path, false)
+	case "d":
+		w, h := m.dims()
+		return m, m.openDiffViewer(w, h)
+	case "w":
+		m.closeSessionTab()
+		return m, nil
+	case "u":
 		if len(m.pendingQ) == 0 {
 			return m, m.showToast("queue is empty", true)
 		}

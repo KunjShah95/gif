@@ -100,10 +100,20 @@ GIF's run screen now works the same way (`session_prompt.go`):
 
 ### Leader chords (`ctrl+x`)
 
-Press `ctrl+x`, then: `n` new session view, `l` sessions, `m` models (both
-open the palette), `b` toggle sidebar, `a` toggle plan mode, `h` help,
-`x` clear queued tasks (the old plain `ctrl+x`), `q` quit. Any other key
-cancels the leader.
+Press `ctrl+x`, then: `n` new session view · `l` sessions dialog · `m` models ·
+`t` themes · `s` status dialog · `p` MCP & tools dialog · `g` timeline (jump to
+a task/tool milestone) · `f` find in transcript · `c` compact history at the
+start of the next task · `x` export transcript to `.gif/exports/*.md` ·
+`d` full-screen diff viewer (j/k, ctrl+d/u, g/G, n/p between files) ·
+`w` close session tab · `b` toggle sidebar · `a` plan mode · `h` help ·
+`u` clear queued tasks · `q` quit. Any other key cancels the leader.
+
+Also: `ctrl+o` opens the recent-sessions menu; picking a session opens it in
+its own read-only **session tab** beside `● live` (`alt+↓/↑` or `ctrl+tab`
+switch, `ctrl+x w` close) and resumes it as context for the next task. A fresh
+session shows a centred **home screen** (logo, rotating prompt suggestions)
+until the first task. `c` sets a one-shot flag (`commands.RequestCompact`)
+that makes the harness compact the next run's history regardless of budget.
 
 `ctrl+x t` opens a theme picker (also Spotlight: type `theme`). Seven built-in
 palettes (`opencode`, `tokyonight`, `nord`, `dracula`, `gruvbox`, `catppuccin`,

@@ -522,7 +522,7 @@ func TestLeaderXClearsQueue(t *testing.T) {
 	m.pendingQ = []string{"a", "b"}
 	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlX})
 	m = out.(Model)
-	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
 	m = out.(Model)
 	if len(m.pendingQ) != 0 {
 		t.Fatalf("queue = %v", m.pendingQ)
@@ -654,5 +654,168 @@ func TestThemeSwitchRebuildsStyles(t *testing.T) {
 	m = out.(Model)
 	if activeTheme != "dracula" || LoadPrefs().Theme != "dracula" {
 		t.Fatalf("theme not applied/persisted: %s %q", activeTheme, LoadPrefs().Theme)
+	}
+}
+
+func chord(t *testing.T, m Model, r rune) Model {
+	t.Helper()
+	out, _ := m.Update(key(tea.KeyCtrlX))
+	m = out.(Model)
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	return out.(Model)
+}
+
+func newSessionModel(t *testing.T) Model {
+	t.Helper()
+	dir := t.TempDir()
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Provider: "ollama", Model: "qwen", Workspace: dir}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	return out.(Model)
+}
+
+func TestHomeScreenThenTranscript(t *testing.T) {
+	m := newSessionModel(t)
+	if !m.isHome() {
+		t.Fatal("a fresh session should show the home screen")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Go Intelligent Fixer") {
+		t.Fatalf("home view missing logo subtitle:\n%s", ansi.Strip(m.View()))
+	}
+	out, _ := m.Update(placeholderTickMsg{})
+	m = out.(Model)
+	if m.placeholderIdx != 1 || m.prompt.Placeholder != homePlaceholders[1] {
+		t.Fatalf("placeholder did not rotate: %d %q", m.placeholderIdx, m.prompt.Placeholder)
+	}
+	m.transcript.Append("› hello")
+	if m.isHome() {
+		t.Fatal("home screen must disappear once the transcript has content")
+	}
+}
+
+func TestStatusAndMCPDialogs(t *testing.T) {
+	m := newSessionModel(t)
+	m = chord(t, m, 's')
+	if m.dlg == nil || m.dlg.title != "Status" || !strings.Contains(ansi.Strip(m.View()), "provider") {
+		t.Fatal("leader+s should open the status dialog")
+	}
+	out, _ := m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if m.dlg != nil {
+		t.Fatal("esc should close the dialog")
+	}
+	m = chord(t, m, 'p')
+	if m.dlg == nil || m.dlg.title != "MCP & tools" {
+		t.Fatal("leader+p should open the MCP dialog")
+	}
+}
+
+func TestCompactChordRequestsCompaction(t *testing.T) {
+	commands.TakeCompact()
+	m := newSessionModel(t)
+	chord(t, m, 'c')
+	if !commands.TakeCompact() {
+		t.Fatal("leader+c should request compaction")
+	}
+}
+
+func TestFindChordStartsSearch(t *testing.T) {
+	m := newSessionModel(t)
+	m = chord(t, m, 'f')
+	if !m.searching {
+		t.Fatal("leader+f should start find")
+	}
+}
+
+func TestTimelineJumpsTranscript(t *testing.T) {
+	m := newSessionModel(t)
+	m.transcript.Append("› fix the bug")
+	for i := 0; i < 40; i++ {
+		m.transcript.Append("filler line")
+	}
+	m.transcript.Append("⚙ edit_file main.go")
+	m = chord(t, m, 'g')
+	if !m.pickMode || m.pickKind != "timeline" {
+		t.Fatal("leader+g should open the timeline picker")
+	}
+	out, _ := m.Update(key(tea.KeyEnter))
+	m = out.(Model)
+	if m.pickMode {
+		t.Fatal("enter should close the timeline picker")
+	}
+}
+
+func TestExportWritesMarkdown(t *testing.T) {
+	m := newSessionModel(t)
+	m.transcript.Append("› hello export")
+	path, err := m.exportTranscript()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "hello export") {
+		t.Fatalf("export missing content: %v %q", err, data)
+	}
+}
+
+func TestDiffViewerOpensAndCloses(t *testing.T) {
+	m := newSessionModel(t)
+	m = chord(t, m, 'd')
+	if m.diffV != nil {
+		t.Fatal("diff viewer must not open with no changes")
+	}
+	m.changes.Append("+++ b/a.go\n+x")
+	m = chord(t, m, 'd')
+	if m.diffV == nil {
+		t.Fatal("leader+d should open the diff viewer when changes exist")
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Diff viewer") {
+		t.Fatal("diff viewer not rendered")
+	}
+	out, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	m = out.(Model)
+	out, _ = m.Update(key(tea.KeyEsc))
+	m = out.(Model)
+	if m.diffV != nil {
+		t.Fatal("esc should close the diff viewer")
+	}
+}
+
+func TestSessionTabsOpenCycleClose(t *testing.T) {
+	m := newSessionModel(t)
+	m.openSessionTab("run-a", []string{"line a"})
+	m.openSessionTab("run-b", []string{"line b"})
+	if len(m.sessTabs) != 2 || m.sessTab != 2 {
+		t.Fatalf("tabs=%d active=%d", len(m.sessTabs), m.sessTab)
+	}
+	m.openSessionTab("run-a", nil) // reopening focuses the existing tab
+	if len(m.sessTabs) != 2 || m.sessTab != 1 {
+		t.Fatalf("reopen should reuse tab: tabs=%d active=%d", len(m.sessTabs), m.sessTab)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "run-a") || !strings.Contains(ansi.Strip(m.View()), "live") {
+		t.Fatal("tab rail should list live and opened sessions")
+	}
+	m.cycleSessionTab(1)
+	if m.sessTab != 2 {
+		t.Fatalf("cycle next: %d", m.sessTab)
+	}
+	m.cycleSessionTab(1)
+	if m.sessTab != 0 {
+		t.Fatalf("cycle should wrap to live: %d", m.sessTab)
+	}
+	m.sessTab = 2
+	m.closeSessionTab()
+	if len(m.sessTabs) != 1 || m.sessTab != 1 {
+		t.Fatalf("close: tabs=%d active=%d", len(m.sessTabs), m.sessTab)
+	}
+}
+
+func TestSessionsDialogNeedsRuns(t *testing.T) {
+	m := newSessionModel(t)
+	if cmd := m.openSessionsDialog(); cmd == nil {
+		t.Fatal("empty workspace should toast, not open an empty dialog")
+	}
+	if m.pickMode {
+		t.Fatal("no picker expected without sessions")
 	}
 }

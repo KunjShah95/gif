@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/store"
@@ -102,5 +103,20 @@ func TestGatedUsesApprovalCallback(t *testing.T) {
 func TestContainsID(t *testing.T) {
 	if !containsID("a, b ,c", "b") || containsID("a,b", "c") || containsID("", "a") {
 		t.Fatal("containsID mismatch")
+	}
+}
+
+func TestDoctorProfileReportTrustModel(t *testing.T) {
+	p := config.Config{Provider: "ollama", Model: "m", MaxTurns: 5, Checker: "make test", MCPServers: []config.MCPServer{{Name: "x", Command: "y"}}, Approve: true}
+	applied, ignored := profileReport(p, false)
+	if strings.Join(applied, ",") != "provider,model,max_turns" {
+		t.Fatalf("harmless fields must apply without trust: %v", applied)
+	}
+	if len(ignored) != 3 || !strings.Contains(strings.Join(ignored, "|"), "checker — untrusted") || !strings.Contains(strings.Join(ignored, "|"), "mcp_servers") {
+		t.Fatalf("%v", ignored)
+	}
+	applied, ignored = profileReport(p, true)
+	if len(ignored) != 0 || len(applied) != 6 {
+		t.Fatalf("trusted: %v %v", applied, ignored)
 	}
 }

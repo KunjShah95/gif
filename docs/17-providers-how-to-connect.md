@@ -111,3 +111,22 @@ Any endpoint: `$env:GIF_LLM_BASE_URL = "https://your-gateway/v1"` + `-provider c
 | `WARN checker … pass -checker` | not a Go workspace | pass your real test command |
 
 Full check list: `gif doctor -provider <name> -model <id>` exits non-zero on any FAIL.
+
+## gif.yaml trust model
+
+`gif.yaml` lives in the repository, so whoever wrote the repo controls it. GIF therefore splits its fields:
+
+| Applies without trust | Needs `-trust-config` (or `GIF_TRUST_WORKSPACE_CONFIG=1`) |
+|---|---|
+| `provider`, `model`, `max_turns`, `context_tokens`, `websearch` | `checker` (runs a command), `base_url` (could redirect your API key), `mcp_servers` (spawns processes), `system_append` (prompt injection), `approve` (weakens approvals) |
+
+The same rule covers `.gif/hooks.json` in a workspace: user-level `~/.gif/hooks.json` always loads, workspace hooks only when trusted.
+
+`gif doctor` shows the outcome so a missing effect is never a mystery:
+
+```
+[PASS] gif.yaml                 applied: provider, model
+[WARN] gif.yaml untrusted       ignored: checker — untrusted (pass -trust-config), mcp_servers — untrusted (pass -trust-config)
+```
+
+Run `gif doctor -trust-config` to preview what trust would enable.

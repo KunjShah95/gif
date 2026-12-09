@@ -40,6 +40,7 @@ func cmdDoctor(args []string) error {
 	providerF := fs.String("provider", "", "provider to check (default GIF_PROVIDER/openai)")
 	modelF := fs.String("model", "", "model to check exists (default GIF_LLM_MODEL)")
 	ws := fs.String("workspace", ".", "workspace to check")
+	trustF := fs.Bool("trust-config", false, "evaluate gif.yaml as if -trust-config were passed to `gif run`")
 	_ = fs.Parse(args)
 
 	var checks []doctorCheck
@@ -206,6 +207,19 @@ func cmdDoctor(args []string) error {
 		}
 	}
 
+	// gif.yaml trust model (docs/17, docs/23): report what applies and what
+	// is ignored, so a missing effect is never a mystery.
+	if _, err := os.Stat(filepath.Join(*ws, config.FileName)); err == nil && profErr == nil {
+		trusted := *trustF || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != ""
+		applied, ignored := profileReport(prof, trusted)
+		if len(applied) > 0 {
+			pass("gif.yaml", "applied: "+strings.Join(applied, ", "))
+		}
+		if len(ignored) > 0 {
+			warn("gif.yaml untrusted", "ignored: "+strings.Join(ignored, ", "), "these fields run commands or redirect traffic, so they need trust: pass -trust-config (or set GIF_TRUST_WORKSPACE_CONFIG=1) after reviewing the file")
+		}
+	}
+
 	fails, warns := 0, 0
 	for _, c := range checks {
 		line := fmt.Sprintf("[%-4s] %-24s %s", c.status, c.name, c.detail)
@@ -232,4 +246,38 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+// profileReport splits a gif.yaml profile into fields that apply without
+// trust (provider, model, max_turns, context_tokens, websearch) and fields
+// that execute code, redirect API traffic, inject prompts or weaken approvals
+// (checker, base_url, mcp_servers, system_append, approve), which are
+// ignored until the workspace is trusted.
+func profileReport(p config.Config, trusted bool) (applied, ignored []string) {
+	harmless := []struct {
+		name string
+		set  bool
+	}{{"provider", p.Provider != ""}, {"model", p.Model != ""}, {"max_turns", p.MaxTurns != 0},
+		{"context_tokens", p.ContextTokens != 0}, {"websearch", p.Websearch != ""}}
+	for _, h := range harmless {
+		if h.set {
+			applied = append(applied, h.name)
+		}
+	}
+	risky := []struct {
+		name string
+		set  bool
+	}{{"checker", p.Checker != ""}, {"base_url", p.BaseURL != ""}, {"mcp_servers", len(p.MCPServers) > 0},
+		{"system_append", p.SystemAppend != ""}, {"approve", p.Approve}}
+	for _, r := range risky {
+		if !r.set {
+			continue
+		}
+		if trusted {
+			applied = append(applied, r.name+" (trusted)")
+		} else {
+			ignored = append(ignored, r.name+" — untrusted (pass -trust-config)")
+		}
+	}
+	return
 }

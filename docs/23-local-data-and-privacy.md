@@ -91,3 +91,7 @@ approve: false
 ```
 
 Keys are deliberately not supported in the file.
+
+## Workspace trust
+
+Anything in a cloned repository that can run code or redirect traffic (`gif.yaml` executable fields, `.gif/hooks.json`) is ignored until you pass `-trust-config`. See "gif.yaml trust model" in [17-providers-how-to-connect.md](17-providers-how-to-connect.md); `gif doctor` lists what was ignored.

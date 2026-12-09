@@ -5,6 +5,7 @@ import { Reveal } from "./Reveal";
 import { SectionHead } from "./SectionHead";
 
 const SHOTS: [string, string][] = [
+  ["gif-tui-home.png", "Home: command palette, leader chords, quick-start prompt"],
   ["gif-tui-session.png", "Session: transcript, highlighted file views, run panel"],
   ["gif-tui-dialog.png", "Concurrent sessions, one in an isolated git worktree"],
   ["gif-tui-changes.png", "Changes tab: per-run diff review"],
@@ -40,7 +41,7 @@ export function Demo() {
               />
             </div>
             <figcaption className="shell-note">
-              <span>gif 0.11 · Bubble Tea TUI</span>
+              <span>Bubble Tea TUI · OpenCode-style layout</span>
               <span>compose, run, session</span>
             </figcaption>
           </figure>

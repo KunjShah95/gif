@@ -1,0 +1,5 @@
+goal: Fix Intersect in setops.go: it returns duplicates when the inputs contain duplicates; the result must be unique and sorted.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

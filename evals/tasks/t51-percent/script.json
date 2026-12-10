@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing percent.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "percent.go",
+     "content": "package pkg\n\nimport (\n\t\"math\"\n)\n\nfunc Percent(part, total int) float64 {\n\tif total == 0 {\n\t\treturn 0\n\t}\n\treturn math.Round(float64(part)/float64(total)*1000) / 10\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,5 @@
+goal: Fix Counter in counter.go: concurrent Inc calls race and lose updates (the test runs with many goroutines; use a mutex or atomic).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

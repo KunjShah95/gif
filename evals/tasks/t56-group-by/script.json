@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing group.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "group.go",
+     "content": "package pkg\n\nfunc GroupBy(xs []string, key func(string) string) map[string][]string {\n\tm := map[string][]string{}\n\tfor _, x := range xs {\n\t\tk := key(x)\n\t\tm[k] = append(m[k], x)\n\t}\n\treturn m\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

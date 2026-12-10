@@ -1,0 +1,5 @@
+goal: Fix Transpose in transpose.go: it assumes a square matrix and panics on non-square input.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

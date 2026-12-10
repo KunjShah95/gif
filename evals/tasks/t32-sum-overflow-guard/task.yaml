@@ -1,0 +1,5 @@
+goal: Fix SafeAdd in safeadd.go: it must report overflow (ok=false) when a+b overflows int64 instead of wrapping.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

@@ -1,0 +1,5 @@
+goal: Fix Dedupe in dedupe.go: it must keep the FIRST occurrence and preserve input order, but it iterates a map so the order is random.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

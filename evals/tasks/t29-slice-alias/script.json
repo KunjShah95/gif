@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing prepend.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "prepend.go",
+     "content": "package pkg\n\nfunc Prepend(xs []int, v int) []int {\n\tout := make([]int, 0, len(xs)+1)\n\tout = append(out, v)\n\treturn append(out, xs...)\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

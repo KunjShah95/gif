@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing expand.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "expand.go",
+     "content": "package pkg\n\nimport (\n\t\"os\"\n)\n\nfunc Expand(s string, vars map[string]string) string {\n\treturn os.Expand(s, func(k string) string { return vars[k] })\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

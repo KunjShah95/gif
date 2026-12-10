@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing number.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "number.go",
+     "content": "package pkg\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc Number(s string) string {\n\ttrail := strings.HasSuffix(s, \"\\n\")\n\tlines := strings.Split(strings.TrimSuffix(s, \"\\n\"), \"\\n\")\n\tfor i := range lines {\n\t\tlines[i] = fmt.Sprintf(\"%d\\t%s\", i+1, lines[i])\n\t}\n\tout := strings.Join(lines, \"\\n\")\n\tif trail {\n\t\tout += \"\\n\"\n\t}\n\treturn out\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

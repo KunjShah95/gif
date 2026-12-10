@@ -1,0 +1,5 @@
+goal: Fix DigitSum in digits.go: negative numbers must be treated by absolute value, currently it returns a negative or wrong result.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

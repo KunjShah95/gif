@@ -1,0 +1,5 @@
+goal: Fix Number in number.go: it must prefix each line with its 1-based number and a tab, and handle a trailing newline without producing an extra numbered empty line.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

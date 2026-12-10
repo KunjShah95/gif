@@ -40,6 +40,7 @@ type evalOptions struct {
 
 type evalResult struct {
 	ID          string  `json:"id"`
+	Split       string  `json:"split,omitempty"`
 	Pass        bool    `json:"pass"`
 	Status      string  `json:"status"`
 	Turns       int     `json:"turns"`
@@ -97,6 +98,12 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	root, _ := absRoot(work)
 	origin := opts.originRoot
 	st := opts.st
+	res.Split = meta["split"]
+	if meta["split"] == "heldout" {
+		// Held-out cards never touch the origin store, so sleep consolidation
+		// cannot learn lessons from them and no lessons are injected.
+		st = nil
+	}
 	if st == nil {
 		st, err = store.Open(root)
 		if err != nil {

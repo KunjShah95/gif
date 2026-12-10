@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing median.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "median.go",
+     "content": "package pkg\n\nimport (\n\t\"sort\"\n)\n\nfunc Median(xs []float64) float64 {\n\tif len(xs) == 0 {\n\t\treturn 0\n\t}\n\tc := append([]float64(nil), xs...)\n\tsort.Float64s(c)\n\tn := len(c)\n\tif n%2 == 1 {\n\t\treturn c[n/2]\n\t}\n\treturn (c[n/2-1] + c[n/2]) / 2\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

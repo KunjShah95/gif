@@ -1,0 +1,5 @@
+goal: Fix Join in urljoin.go: joining a base and a path must produce exactly one slash between them regardless of trailing/leading slashes.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

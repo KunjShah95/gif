@@ -1,0 +1,5 @@
+goal: Fix Expand in expand.go: $VAR and ${VAR} must be replaced from the map and unknown variables replaced with the empty string; currently unknown ones are left in place and ${VAR} is unsupported.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

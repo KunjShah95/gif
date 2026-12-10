@@ -1608,6 +1608,10 @@ func cmdEval(args []string) error {
 	margin := fs.Float64("margin", 0.05, "with -matrix: non-inferiority margin in absolute pass-rate points (0.05 = 5pp)")
 	gateF := fs.Bool("gate", false, "with -matrix: exit non-zero if a mechanism (tool_search, ptc, compaction, coord) fails the non-inferiority gate")
 	bloat := fs.Int("bloat", 0, "inject N synthetic extension tools so Tool Search has something to defer (the tool_search ablation is a null without this)")
+	splitF := fs.String("split", "all", "run only cards of this split: dev | heldout | all (held-out cards never feed lesson learning)")
+	repeatF := fs.Int("repeat", 1, "run every card k times and report pass@1, pass@k and flaky cards")
+	failFlaky := fs.Bool("fail-flaky", false, "with -repeat: exit non-zero when a card passes some runs and fails others")
+	inclQ := fs.Bool("include-quarantined", false, "also run cards listed in evals/quarantine.txt")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
 	_ = fs.Parse(args)
@@ -1622,8 +1626,12 @@ func cmdEval(args []string) error {
 		}
 	}
 	sort.Strings(ids)
+	ids, quarantined := filterCards(ids, *tasksDir, *splitF, *inclQ)
+	if len(quarantined) > 0 {
+		fmt.Printf("eval: %d quarantined card(s) skipped: %s\n", len(quarantined), strings.Join(quarantined, ", "))
+	}
 	if len(ids) == 0 {
-		return fmt.Errorf("no tasks under %s", *tasksDir)
+		return fmt.Errorf("no tasks under %s (split=%s)", *tasksDir, *splitF)
 	}
 	originRoot, _ := absRoot(".")
 	stEval, err := store.Open(originRoot)
@@ -1687,6 +1695,23 @@ func cmdEval(args []string) error {
 		return passed, totalIn, totalOut, totalCost, results
 	}
 	passed, totalIn, totalOut, totalCost, results := runPass()
+	if *repeatF > 1 {
+		runs := map[string][]evalResult{}
+		for _, r := range results {
+			runs[r.ID] = append(runs[r.ID], r)
+		}
+		for i := 1; i < *repeatF; i++ {
+			_, _, _, _, more := runPass()
+			for _, r := range more {
+				runs[r.ID] = append(runs[r.ID], r)
+			}
+		}
+		rs := summarizeRepeats(runs)
+		fmt.Println(rs)
+		if *failFlaky && len(rs.Flaky) > 0 {
+			return fmt.Errorf("%d flaky card(s): %s", len(rs.Flaky), strings.Join(rs.Flaky, ", "))
+		}
+	}
 	fmt.Printf("eval: %d/%d passed · tokens=%d · est. cost=$%.4f\n", passed, len(ids)-skipped, totalIn+totalOut, totalCost)
 	if skipped > 0 {
 		fmt.Printf("eval: %d card(s) skipped (sandbox unavailable on this host)\n", skipped)

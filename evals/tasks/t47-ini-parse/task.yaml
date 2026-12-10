@@ -1,0 +1,5 @@
+goal: Fix Parse in ini.go: lines starting with # or ; are comments, blank lines are skipped, and values may contain '='. Currently comments become keys and values are cut at the second '='.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

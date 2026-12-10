@@ -4,7 +4,11 @@ import (
 	"context"
 	"fmt"
 	"github.com/KunjShah95/gif/internal/guard"
+	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/store"
+	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -129,5 +133,80 @@ func TestToolSearchAblationChangesWhatTheModelSees(t *testing.T) {
 	}
 	if len(off) <= len(on) {
 		t.Fatal("ablation must increase the declared tool count")
+	}
+}
+
+func TestFilterCardsSplitAndQuarantine(t *testing.T) {
+	dir := t.TempDir()
+	tasks := filepath.Join(dir, "tasks")
+	for id, split := range map[string]string{"a": "dev", "b": "heldout", "c": "", "d": "heldout"} {
+		_ = os.MkdirAll(filepath.Join(tasks, id), 0o755)
+		y := "goal: x\n"
+		if split != "" {
+			y += "split: " + split + "\n"
+		}
+		_ = os.WriteFile(filepath.Join(tasks, id, "task.yaml"), []byte(y), 0o644)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "quarantine.txt"), []byte("# flaky\nd  # sometimes times out\n"), 0o644)
+	all := []string{"a", "b", "c", "d"}
+	kept, q := filterCards(all, tasks, "heldout", false)
+	if strings.Join(kept, ",") != "b" || strings.Join(q, ",") != "d" {
+		t.Fatalf("heldout: kept=%v quarantined=%v", kept, q)
+	}
+	kept, _ = filterCards(all, tasks, "dev", false)
+	if strings.Join(kept, ",") != "a,c" {
+		t.Fatalf("cards without a split are dev: %v", kept)
+	}
+	kept, _ = filterCards(all, tasks, "all", true)
+	if len(kept) != 4 {
+		t.Fatalf("include-quarantined: %v", kept)
+	}
+}
+
+func TestRepeatStatsPassAtKAndFlaky(t *testing.T) {
+	r := func(pass bool) evalResult { return evalResult{Pass: pass} }
+	st := summarizeRepeats(map[string][]evalResult{
+		"stable":  {r(true), r(true), r(true)},
+		"flaky":   {r(true), r(false), r(true)},
+		"broken":  {r(false), r(false), r(false)},
+		"skipped": {{Skip: "no sandbox"}, {Skip: "no sandbox"}, {Skip: "no sandbox"}},
+	})
+	if st.Cards != 3 || st.K != 3 {
+		t.Fatalf("%+v", st)
+	}
+	if math.Abs(st.PassAt1-(1+2.0/3)/3) > 1e-9 || math.Abs(st.PassAtK-2.0/3) > 1e-9 {
+		t.Fatalf("pass@1=%v pass@k=%v", st.PassAt1, st.PassAtK)
+	}
+	if len(st.Flaky) != 1 || st.Flaky[0] != "flaky" || len(st.AlwaysFail) != 1 || st.AlwaysFail[0] != "broken" {
+		t.Fatalf("%+v", st)
+	}
+	if !strings.Contains(st.String(), "quarantine") {
+		t.Fatal(st.String())
+	}
+}
+
+func TestHeldOutCardsNeverReachTheOriginStore(t *testing.T) {
+	origin := t.TempDir()
+	st, _ := store.Open(origin)
+	card := filepath.Join(t.TempDir(), "heldout-card")
+	_ = os.MkdirAll(filepath.Join(card, "repo"), 0o755)
+	_ = os.WriteFile(filepath.Join(card, "repo", "go.mod"), []byte("module x\n\ngo 1.22\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(card, "task.yaml"), []byte("goal: nothing\nchecker: true\nsplit: heldout\nmax_turns: 2\n"), 0o644)
+	before, _ := os.ReadDir(filepath.Join(origin, ".gif", "runs"))
+	r := evalOneFull("heldout-card", card, evalOptions{fake: true, realEval: false, originRoot: origin, st: st,
+		client: &llm.Fake{Script: []llm.Response{{Text: "done"}}}})
+	if r.Split != "heldout" {
+		t.Fatalf("split not recorded: %+v", r)
+	}
+	after, _ := os.ReadDir(filepath.Join(origin, ".gif", "runs"))
+	if len(after) != len(before) {
+		t.Fatalf("a held-out run was written to the origin store (%d -> %d runs)", len(before), len(after))
+	}
+	// control: the same card as a dev card does land in the origin store
+	_ = os.WriteFile(filepath.Join(card, "task.yaml"), []byte("goal: nothing\nchecker: true\nsplit: dev\nmax_turns: 2\n"), 0o644)
+	evalOneFull("heldout-card", card, evalOptions{fake: true, originRoot: origin, st: st,
+		client: &llm.Fake{Script: []llm.Response{{Text: "done"}}}})
+	if now, _ := os.ReadDir(filepath.Join(origin, ".gif", "runs")); len(now) != len(after)+1 {
+		t.Fatalf("control failed: a dev card should add one run (%d -> %d)", len(after), len(now))
 	}
 }

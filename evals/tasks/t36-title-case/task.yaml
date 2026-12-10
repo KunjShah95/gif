@@ -1,0 +1,5 @@
+goal: Fix Title in title.go: it must capitalise the first letter of every space-separated word and lowercase the rest.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

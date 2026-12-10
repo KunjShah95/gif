@@ -1,0 +1,5 @@
+goal: Fix Truncate in truncate.go: when s is longer than n it must cut to n runes and append '…' (total n runes including the ellipsis); shorter strings are unchanged.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

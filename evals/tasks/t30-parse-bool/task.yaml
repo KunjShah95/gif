@@ -1,0 +1,5 @@
+goal: Fix ParseBool in boolparse.go: accept 'true','yes','1','on' and 'false','no','0','off' case-insensitively with surrounding whitespace; anything else is an error.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing ring.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "ring.go",
+     "content": "package pkg\n\ntype Ring struct {\n\tcap  int\n\tdata []int\n}\n\nfunc NewRing(n int) *Ring { return &Ring{cap: n} }\n\nfunc (r *Ring) Add(v int) {\n\tif len(r.data) == r.cap {\n\t\tr.data = r.data[1:]\n\t}\n\tr.data = append(r.data, v)\n}\n\nfunc (r *Ring) Values() []int { return append([]int(nil), r.data...) }\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

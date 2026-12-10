@@ -323,3 +323,105 @@ func renderGate(rows []gateRow) string {
 	}
 	return b.String()
 }
+
+// filterCards applies -split (dev|heldout|all) and the quarantine list
+// (evals/quarantine.txt: one card id per line, # comments). Quarantined cards
+// are flaky and excluded unless include is set.
+func filterCards(ids []string, tasksDir, split string, includeQuarantined bool) (kept, quarantined []string) {
+	q := map[string]bool{}
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(tasksDir), "quarantine.txt")); err == nil {
+		for _, ln := range strings.Split(string(data), "\n") {
+			if i := strings.Index(ln, "#"); i >= 0 {
+				ln = ln[:i]
+			}
+			if ln = strings.TrimSpace(ln); ln != "" {
+				q[ln] = true
+			}
+		}
+	}
+	for _, id := range ids {
+		if q[id] && !includeQuarantined {
+			quarantined = append(quarantined, id)
+			continue
+		}
+		if split != "" && split != "all" {
+			sp := parseTaskYAML(filepath.Join(tasksDir, id, "task.yaml"))["split"]
+			if sp == "" {
+				sp = "dev"
+			}
+			if sp != split {
+				continue
+			}
+		}
+		kept = append(kept, id)
+	}
+	return kept, quarantined
+}
+
+// repeatStats summarises k repeated runs per card: pass@1 (mean single-run
+// pass rate), pass@k (any run passed) and the cards that both passed and
+// failed (flaky), which should be quarantined rather than trusted.
+type repeatStats struct {
+	K          int
+	Cards      int
+	PassAt1    float64
+	PassAtK    float64
+	Flaky      []string
+	AlwaysFail []string
+}
+
+func summarizeRepeats(runs map[string][]evalResult) repeatStats {
+	var st repeatStats
+	var ids []string
+	for id := range runs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	sum1, anyPass := 0.0, 0
+	for _, id := range ids {
+		rs := runs[id]
+		n, pass := 0, 0
+		for _, r := range rs {
+			if r.Skip != "" {
+				continue
+			}
+			n++
+			if r.Pass {
+				pass++
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		st.Cards++
+		if n > st.K {
+			st.K = n
+		}
+		sum1 += float64(pass) / float64(n)
+		if pass > 0 {
+			anyPass++
+		}
+		switch {
+		case pass == 0:
+			st.AlwaysFail = append(st.AlwaysFail, id)
+		case pass < n:
+			st.Flaky = append(st.Flaky, id)
+		}
+	}
+	if st.Cards > 0 {
+		st.PassAt1 = sum1 / float64(st.Cards)
+		st.PassAtK = float64(anyPass) / float64(st.Cards)
+	}
+	return st
+}
+
+func (s repeatStats) String() string {
+	out := fmt.Sprintf("repeat: %d cards × k=%d · pass@1=%.3f · pass@%d=%.3f", s.Cards, s.K, s.PassAt1, s.K, s.PassAtK)
+	if len(s.Flaky) > 0 {
+		out += "\nflaky (passed some runs, failed others — add to evals/quarantine.txt): " + strings.Join(s.Flaky, ", ")
+	}
+	if len(s.AlwaysFail) > 0 {
+		out += "\nalways failed: " + strings.Join(s.AlwaysFail, ", ")
+	}
+	return out
+}

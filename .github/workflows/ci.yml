@@ -27,6 +27,20 @@ jobs:
       - name: Golden-task eval suite
         run: go run ./cmd/gif eval -tasks evals/tasks
 
+  eval-gate:
+    name: eval gate (scripted)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Flake detection (3 runs per card)
+        run: go run ./cmd/gif eval -tasks evals/tasks -repeat 3 -fail-flaky
+      - name: Mechanism non-inferiority gate
+        run: go run ./cmd/gif eval -tasks evals/tasks -bloat 70 -matrix "$RUNNER_TEMP/matrix" -matrix-configs 'baseline;tool_search;ptc;compaction;coord' -gate
+
   race:
     name: race detector
     runs-on: ubuntu-latest

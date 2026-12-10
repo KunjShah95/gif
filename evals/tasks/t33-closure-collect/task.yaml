@@ -1,0 +1,5 @@
+goal: Fix Funcs in funcs.go: the returned closures must each return their own index, but all return the same value.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

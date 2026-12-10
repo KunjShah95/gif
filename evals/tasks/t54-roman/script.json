@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing roman.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "roman.go",
+     "content": "package pkg\n\nimport (\n\t\"strings\"\n)\n\nfunc Roman(n int) string {\n\tvals := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}\n\tsyms := []string{\"M\", \"CM\", \"D\", \"CD\", \"C\", \"XC\", \"L\", \"XL\", \"X\", \"IX\", \"V\", \"IV\", \"I\"}\n\tvar b strings.Builder\n\tfor i, v := range vals {\n\t\tfor n >= v {\n\t\t\tb.WriteString(syms[i])\n\t\t\tn -= v\n\t\t}\n\t}\n\treturn b.String()\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

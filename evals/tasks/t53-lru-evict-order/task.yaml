@@ -1,0 +1,5 @@
+goal: Fix Cache in cache.go: Get must mark the key as most recently used so eviction removes the least recently USED key, not the oldest inserted.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

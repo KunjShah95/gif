@@ -6,6 +6,7 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 ## Unreleased
 
 ### Added
+- **Eval suite:** 36 new cards (t21–t56; 60 total), a `split: heldout|dev` field (held-out cards never write to the origin store, so lessons cannot be learned from them), `gif eval -split`, `-repeat k` with pass@1/pass@k and flaky-card detection (`-fail-flaky`), `evals/quarantine.txt`, and a CI `eval gate` job (flake detection + mechanism non-inferiority gate).
 - **Persisted permission rules** (`settings.json` allow/ask/deny, `/permissions`, always-allow in the approval dialog) and **named subagents** (`.gif/agents/*.md`).
 - **Coordinator worktree isolation:** `isolate: true` tasks run in their own git worktree, return a patch, and merge with `task_apply` (clean merge, conflict report, overlap warnings).
 - **Task progress + steering:** live turn/last-tool/checker state in the ledger and TUI, `task_message` to steer one running task.

@@ -1,0 +1,5 @@
+goal: Fix Percent in percent.go: dividing by zero must return 0, and the result must be rounded to one decimal place.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

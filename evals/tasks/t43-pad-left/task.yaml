@@ -1,0 +1,5 @@
+goal: Fix PadLeft in pad.go: it must left-pad to width using the given rune and must not truncate strings longer than width.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

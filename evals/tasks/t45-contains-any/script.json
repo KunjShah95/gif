@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing any.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "any.go",
+     "content": "package pkg\n\nimport (\n\t\"strings\"\n)\n\nfunc ContainsAny(s string, needles []string) bool {\n\tls := strings.ToLower(s)\n\tfor _, n := range needles {\n\t\tif n != \"\" && strings.Contains(ls, strings.ToLower(n)) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,5 @@
+goal: Fix Ring in ring.go: Add must overwrite the oldest value once full and Values must return oldest-to-newest; currently it grows without bound.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

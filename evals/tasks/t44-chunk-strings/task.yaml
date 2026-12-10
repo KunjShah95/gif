@@ -1,0 +1,5 @@
+goal: Fix Batches in batches.go: the last partial batch is dropped and size<=0 loops forever. size<=0 must return nil.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

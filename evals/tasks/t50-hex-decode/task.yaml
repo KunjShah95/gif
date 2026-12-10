@@ -1,0 +1,5 @@
+goal: Fix IsHex in hex.go: it must accept only [0-9a-fA-F]+ (non-empty); currently it accepts 'g'-'z' and the empty string.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

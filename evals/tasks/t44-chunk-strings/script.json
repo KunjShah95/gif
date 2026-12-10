@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing batches.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "batches.go",
+     "content": "package pkg\n\nfunc Batches(xs []string, size int) [][]string {\n\tif size <= 0 {\n\t\treturn nil\n\t}\n\tvar out [][]string\n\tfor i := 0; i < len(xs); i += size {\n\t\tend := i + size\n\t\tif end > len(xs) {\n\t\t\tend = len(xs)\n\t\t}\n\t\tout = append(out, xs[i:end])\n\t}\n\treturn out\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,5 @@
+goal: Fix ContainsAny in any.go: matching must be case-insensitive and an empty needle list must return false.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

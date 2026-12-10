@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing truncate.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "truncate.go",
+     "content": "package pkg\n\nfunc Truncate(s string, n int) string {\n\tr := []rune(s)\n\tif len(r) <= n {\n\t\treturn s\n\t}\n\tif n <= 0 {\n\t\treturn \"\"\n\t}\n\treturn string(r[:n-1]) + \"\u2026\"\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,5 @@
+goal: Fix Clamp in clamp.go: it must return lo when v<lo and hi when v>hi, otherwise v.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

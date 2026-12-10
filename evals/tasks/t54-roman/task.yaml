@@ -1,0 +1,5 @@
+goal: Fix Roman in roman.go: it must convert 1..3999 to Roman numerals including subtractive forms (4=IV, 9=IX, 40=XL, 90=XC, 400=CD, 900=CM).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

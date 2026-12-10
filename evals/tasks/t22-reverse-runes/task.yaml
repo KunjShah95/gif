@@ -1,0 +1,5 @@
+goal: Fix Reverse in reverse.go: it corrupts multi-byte characters. It must reverse by runes.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

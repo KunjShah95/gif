@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing cache.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "cache.go",
+     "content": "package pkg\n\ntype Cache struct {\n\tcap   int\n\tkeys  []string\n\tvalue map[string]int\n}\n\nfunc New(cap int) *Cache { return &Cache{cap: cap, value: map[string]int{}} }\n\nfunc (c *Cache) touch(k string) {\n\tfor i, x := range c.keys {\n\t\tif x == k {\n\t\t\tc.keys = append(c.keys[:i], c.keys[i+1:]...)\n\t\t\tbreak\n\t\t}\n\t}\n\tc.keys = append(c.keys, k)\n}\n\nfunc (c *Cache) Get(k string) (int, bool) {\n\tv, ok := c.value[k]\n\tif ok {\n\t\tc.touch(k)\n\t}\n\treturn v, ok\n}\n\nfunc (c *Cache) Put(k string, v int) {\n\tif _, ok := c.value[k]; !ok && len(c.keys) == c.cap {\n\t\tdelete(c.value, c.keys[0])\n\t\tc.keys = c.keys[1:]\n\t}\n\tc.value[k] = v\n\tc.touch(k)\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing setops.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "setops.go",
+     "content": "package pkg\n\nimport (\n\t\"sort\"\n)\n\nfunc Intersect(a, b []int) []int {\n\tin := map[int]bool{}\n\tfor _, x := range b {\n\t\tin[x] = true\n\t}\n\tseen := map[int]bool{}\n\tvar out []int\n\tfor _, x := range a {\n\t\tif in[x] && !seen[x] {\n\t\t\tseen[x] = true\n\t\t\tout = append(out, x)\n\t\t}\n\t}\n\tsort.Ints(out)\n\treturn out\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

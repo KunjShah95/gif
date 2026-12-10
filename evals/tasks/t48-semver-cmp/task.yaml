@@ -1,0 +1,5 @@
+goal: Fix Compare in semver.go: versions must compare numerically per component (1.10.0 > 1.9.0), not lexicographically.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

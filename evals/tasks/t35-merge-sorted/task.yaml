@@ -1,0 +1,5 @@
+goal: Fix Merge in merge.go: merging two sorted slices drops the tail of the longer one.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

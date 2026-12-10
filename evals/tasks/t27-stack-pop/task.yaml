@@ -1,0 +1,5 @@
+goal: Fix Stack.Pop in stack.go: popping an empty stack panics; it must return (0, false).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: heldout

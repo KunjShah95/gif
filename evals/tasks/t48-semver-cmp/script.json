@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing semver.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "semver.go",
+     "content": "package pkg\n\nimport (\n\t\"strconv\"\n\t\"strings\"\n)\n\nfunc Compare(a, b string) int {\n\tpa, pb := strings.Split(a, \".\"), strings.Split(b, \".\")\n\tfor i := 0; i < 3; i++ {\n\t\tvar x, y int\n\t\tif i < len(pa) {\n\t\t\tx, _ = strconv.Atoi(pa[i])\n\t\t}\n\t\tif i < len(pb) {\n\t\t\ty, _ = strconv.Atoi(pb[i])\n\t\t}\n\t\tif x < y {\n\t\t\treturn -1\n\t\t}\n\t\tif x > y {\n\t\t\treturn 1\n\t\t}\n\t}\n\treturn 0\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

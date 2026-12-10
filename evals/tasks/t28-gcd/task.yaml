@@ -1,0 +1,5 @@
+goal: Fix GCD in gcd.go: it returns a negative result for negative inputs. It must return the non-negative gcd and GCD(0,0)=0.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

@@ -1,0 +1,5 @@
+goal: Fix Prepend in prepend.go: it must not modify the caller's backing array (the returned slice shares memory with the input).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

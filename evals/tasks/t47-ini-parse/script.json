@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing ini.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "ini.go",
+     "content": "package pkg\n\nimport (\n\t\"strings\"\n)\n\nfunc Parse(s string) map[string]string {\n\tm := map[string]string{}\n\tfor _, ln := range strings.Split(s, \"\\n\") {\n\t\tln = strings.TrimSpace(ln)\n\t\tif ln == \"\" || ln[0] == '#' || ln[0] == ';' {\n\t\t\tcontinue\n\t\t}\n\t\tk, v, ok := strings.Cut(ln, \"=\")\n\t\tif ok {\n\t\t\tm[strings.TrimSpace(k)] = strings.TrimSpace(v)\n\t\t}\n\t}\n\treturn m\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

@@ -1,0 +1,5 @@
+goal: Fix ToF in temp.go: the Celsius to Fahrenheit conversion uses integer division and loses precision (must be c*9/5+32 as float64).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

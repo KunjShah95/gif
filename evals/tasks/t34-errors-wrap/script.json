@@ -1,0 +1,17 @@
+[
+ {
+  "Text": "Fixing load.",
+  "ToolCalls": [
+   {
+    "Name": "write_file",
+    "Args": {
+     "path": "load.go",
+     "content": "package pkg\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n)\n\nvar ErrNotFound = errors.New(\"not found\")\n\nfunc Load(key string, db map[string]string) (string, error) {\n\tv, ok := db[key]\n\tif !ok {\n\t\treturn \"\", fmt.Errorf(\"load %q: %w\", key, ErrNotFound)\n\t}\n\treturn v, nil\n}\n"
+    }
+   }
+  ]
+ },
+ {
+  "Text": "Fixed."
+ }
+]

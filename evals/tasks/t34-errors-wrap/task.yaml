@@ -1,0 +1,5 @@
+goal: Fix Load in load.go: it must wrap the underlying error with %w so errors.Is(err, ErrNotFound) works.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

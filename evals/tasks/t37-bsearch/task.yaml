@@ -1,0 +1,5 @@
+goal: Fix Search in bsearch.go: binary search returns -1 for the last element and loops incorrectly on single-element input.
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

@@ -1,0 +1,5 @@
+goal: Fix Median in median.go: it sorts the caller's slice in place, mutating the input, and returns the wrong value for even-length input (must average the two middle values).
+checker: go test ./...
+script: script.json
+max_turns: 10
+split: dev

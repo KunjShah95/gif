@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -180,5 +183,123 @@ func TestPruneOldToolOutputs(t *testing.T) {
 	small := []llm.Message{{Role: "tool", Content: "a"}, {Role: "tool", Content: "b"}}
 	if got := pruneOldToolOutputs(small, Options{PruneProtectTokens: 1}, 1); got[0].Content != "a" {
 		t.Fatal("tiny savings must not trigger pruning")
+	}
+}
+
+// parallelTurnScript drives one turn with n tool calls, then a verified stop.
+func parallelTurnScript(n int) []llm.Response {
+	calls := make([]llm.ToolCall, n)
+	for i := range calls {
+		calls[i] = llm.ToolCall{Name: fmt.Sprintf("read_%d", i), Args: []byte(fmt.Sprintf(`{"i":%d}`, i))}
+	}
+	return []llm.Response{{ToolCalls: calls}, {Text: "done"}}
+}
+
+func TestParallelReadOnlyToolsRunConcurrently(t *testing.T) {
+	var cur, peak int32
+	tool := func(_ context.Context, call llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "out:" + call.Name, nil
+	}
+	var toolOrder []string
+	res, _ := RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(4)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:         tool,
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(llm.ToolCall) bool { return true },
+		OnEvent: func(kind string, p map[string]any) {
+			if kind == "tool" {
+				name, _ := p["tool"].(string)
+				result, _ := p["result"].(string)
+				if result != "out:"+name {
+					t.Errorf("tool %s got result %q (results crossed between calls)", name, result)
+				}
+				toolOrder = append(toolOrder, name)
+			}
+		},
+	})
+	if res.Status != StatusDone {
+		t.Fatalf("res=%+v want done", res)
+	}
+	if got := atomic.LoadInt32(&peak); got < 2 {
+		t.Fatalf("peak concurrency = %d, want >= 2 (calls did not overlap)", got)
+	}
+	// Results must be recorded in the model's original call order.
+	want := []string{"read_0", "read_1", "read_2", "read_3"}
+	if strings.Join(toolOrder, ",") != strings.Join(want, ",") {
+		t.Fatalf("tool order = %v, want %v", toolOrder, want)
+	}
+}
+
+func TestSequentialWhenParallelNotAllowed(t *testing.T) {
+	var cur, peak int32
+	tool := func(context.Context, llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		if n > atomic.LoadInt32(&peak) {
+			atomic.StoreInt32(&peak, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "ok", nil
+	}
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:   tool,
+		Verify: func(context.Context) bool { return true },
+		// ParallelSafe nil: strict sequential execution.
+	})
+	if got := atomic.LoadInt32(&peak); got != 1 {
+		t.Fatalf("peak concurrency = %d, want 1 without ParallelSafe", got)
+	}
+}
+
+func TestOneUnsafeCallKeepsTurnSequential(t *testing.T) {
+	var cur, peak int32
+	tool := func(context.Context, llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		if n > atomic.LoadInt32(&peak) {
+			atomic.StoreInt32(&peak, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "ok", nil
+	}
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:         tool,
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(c llm.ToolCall) bool { return c.Name != "read_1" },
+	})
+	if got := atomic.LoadInt32(&peak); got != 1 {
+		t.Fatalf("peak concurrency = %d, want 1 when any call is unsafe", got)
+	}
+}
+
+func TestParallelPreservesToolEventOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool: func(_ context.Context, c llm.ToolCall) (string, error) {
+			// Later calls finish sooner; order must still follow the request.
+			time.Sleep(time.Duration(30-len(c.Name)) * time.Millisecond)
+			return c.Name, nil
+		},
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(llm.ToolCall) bool { return true },
+		OnEvent: func(kind string, p map[string]any) {
+			if kind == "tool" {
+				mu.Lock()
+				order = append(order, p["tool"].(string))
+				mu.Unlock()
+			}
+		},
+	})
+	if strings.Join(order, ",") != "read_0,read_1,read_2" {
+		t.Fatalf("event order = %v, want request order", order)
 	}
 }

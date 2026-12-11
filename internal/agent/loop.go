@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -17,6 +18,9 @@ import (
 // ToolFunc executes one already-gated tool call (policy + checkpoint wiring
 // lives in the caller, see cmd/gif gatedTool).
 type ToolFunc func(ctx context.Context, call llm.ToolCall) (string, error)
+
+// maxParallelTools bounds concurrent read-only tool calls in one turn.
+const maxParallelTools = 8
 
 type Budget struct {
 	MaxTurns   int
@@ -83,6 +87,13 @@ type Options struct {
 	// Inbox, when set, is polled before every model call; each returned string
 	// is appended as a user message (a coordinator steering a running task).
 	Inbox func() []string
+	// ParallelSafe reports whether a tool call may run concurrently with the
+	// other calls of the same model turn. Return true only for side-effect
+	// free (read-only) calls that need no approval prompt, hooks with shared
+	// state, or checkpoint: the loop runs a turn's calls in parallel only when
+	// every call in it is safe, and always appends results in the model's
+	// original order. nil keeps execution strictly sequential.
+	ParallelSafe func(call llm.ToolCall) bool
 }
 
 func (o Options) emit(kind string, p map[string]any) {
@@ -123,6 +134,9 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		return false, ""
 	}
 	opts.emit("system", map[string]any{"task": task, "max_turns": budget.MaxTurns, "system_append": opts.SystemAppend})
+	// The system prompt and tool declarations are fixed for the whole run, so
+	// the cache-relevant prefix fingerprint is hashed once, not every turn.
+	prefix := prefixHash(system, opts.Tools)
 	var lastHash string
 	consec := 0
 	emptyStreak := 0
@@ -148,7 +162,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		opts.emit("llm", map[string]any{"turn": turn, "text": resp.Text, "tool_calls": toolNames,
 			"tokens_in": resp.Usage.TokensIn, "tokens_out": resp.Usage.TokensOut,
 			"cost_usd": resp.Usage.CostUSD, "usage_known": resp.Usage.Known,
-			"cached_in": resp.Usage.CachedIn, "tau": resp.Usage.Weighted(), "prefix": prefixHash(system, opts.Tools)})
+			"cached_in": resp.Usage.CachedIn, "tau": resp.Usage.Weighted(), "prefix": prefix})
 		cumCostUSD += resp.Usage.CostUSD
 		if budget.MaxCostUSD > 0 && !resp.Usage.Known && !costWarned {
 			costWarned = true
@@ -186,48 +200,93 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			msgs = append(msgs, llm.Message{Role: "tool", Content: content})
 			continue
 		}
-		for _, call := range resp.ToolCalls {
+		// Decide what to do with each call first (the healing state machine is
+		// sequential and deterministic), then execute: a turn whose calls are
+		// all read-only can run them concurrently, but results are always
+		// appended in the model's original order.
+		type callAction struct {
+			run bool
+			out string
+		}
+		actions := make([]callAction, len(resp.ToolCalls))
+		var toRun []int
+		for i, call := range resp.ToolCalls {
 			h := hashCall(call)
-			var out string
 			// Escalating loop healing (doc 06, L1->L2): warn once on an
 			// identical repeat, then temporarily BLOCK that exact call so
 			// a looping model is forced to a different action (live-verified
 			// need: local coder models re-read the same file forever).
 			if until, isBlocked := blocked[h]; isBlocked && turn <= until {
-				out = fmt.Sprintf("tool %s temporarily blocked: you already called it identically several times with no progress. Call a DIFFERENT tool now (e.g. write_file with the corrected content) or finish.", call.Name)
+				actions[i].out = fmt.Sprintf("tool %s temporarily blocked: you already called it identically several times with no progress. Call a DIFFERENT tool now (e.g. write_file with the corrected content) or finish.", call.Name)
 				opts.emit("heal", map[string]any{"turn": turn, "action": "loop_blocked", "tool": call.Name})
 			} else if h == lastHash && opts.NoLoopBlock {
 				// Ablation: warn only, still execute (measures loop-block value).
 				opts.emit("heal", map[string]any{"turn": turn, "action": "loop_detected_noheal", "tool": call.Name})
-				if opts.Tool != nil {
-					out, err = opts.Tool(ctx, call)
-					if err != nil {
-						out = fmt.Sprintf("tool error (%s): %v", call.Name, err)
-					}
-				} else {
-					out = "no tool executor wired"
-				}
+				actions[i].run = true
+				toRun = append(toRun, i)
 			} else if h == lastHash {
 				consec++
 				if consec >= 2 {
 					blocked[h] = turn + 2
 					consec = 0
-					out = fmt.Sprintf("loop escalated: identical %s calls are now BLOCKED for 2 turns. Do something different now: write the fix, run tests, or finish.", call.Name)
+					actions[i].out = fmt.Sprintf("loop escalated: identical %s calls are now BLOCKED for 2 turns. Do something different now: write the fix, run tests, or finish.", call.Name)
 					opts.emit("heal", map[string]any{"turn": turn, "action": "loop_blocked_set", "tool": call.Name})
 				} else {
-					out = fmt.Sprintf("loop detected: you repeated the identical call to %s. Change approach: read different files, search, or revise the plan.", call.Name)
+					actions[i].out = fmt.Sprintf("loop detected: you repeated the identical call to %s. Change approach: read different files, search, or revise the plan.", call.Name)
 					opts.emit("heal", map[string]any{"turn": turn, "action": "loop_detected", "tool": call.Name})
 				}
 			} else if opts.Tool != nil {
 				consec = 0
-				out, err = opts.Tool(ctx, call)
-				if err != nil {
-					out = fmt.Sprintf("tool error (%s): %v", call.Name, err)
-				}
+				actions[i].run = true
+				toRun = append(toRun, i)
 			} else {
-				out = "no tool executor wired"
+				actions[i].out = "no tool executor wired"
 			}
 			lastHash = h
+		}
+		runCall := func(call llm.ToolCall) string {
+			if opts.Tool == nil {
+				return "no tool executor wired"
+			}
+			out, err := opts.Tool(ctx, call)
+			if err != nil {
+				return fmt.Sprintf("tool error (%s): %v", call.Name, err)
+			}
+			return out
+		}
+		parallel := len(toRun) > 1 && opts.ParallelSafe != nil
+		if parallel {
+			for _, i := range toRun {
+				if !opts.ParallelSafe(resp.ToolCalls[i]) {
+					parallel = false
+					break
+				}
+			}
+		}
+		if parallel {
+			outs := make([]string, len(resp.ToolCalls))
+			sem := make(chan struct{}, maxParallelTools)
+			var wg sync.WaitGroup
+			for _, i := range toRun {
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(i int) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					outs[i] = runCall(resp.ToolCalls[i])
+				}(i)
+			}
+			wg.Wait()
+			for _, i := range toRun {
+				actions[i].out = outs[i]
+			}
+			opts.emit("heal", map[string]any{"turn": turn, "action": "parallel_tools", "calls": len(toRun)})
+		}
+		for i, call := range resp.ToolCalls {
+			out := actions[i].out
+			if actions[i].run && !parallel {
+				out = runCall(call)
+			}
 			if len(out) > 10000 {
 				out = out[:10000] + "...[truncated]"
 			}

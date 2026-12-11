@@ -235,6 +235,13 @@ func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
 	for _, w := range warns {
 		fmt.Fprintln(os.Stderr, "[hooks]", w)
 	}
+	return hookedWith(cfg, hk, next)
+}
+
+// hookedWith is hooked with already-loaded hooks, so a caller that needs to
+// know whether hooks are active (e.g. to enable parallel read-only calls) can
+// load them once.
+func hookedWith(cfg runConfig, hk project.Hooks, next agent.ToolFunc) agent.ToolFunc {
 	if hk.Empty() && cfg.rules.Empty() {
 		return next
 	}
@@ -834,6 +841,12 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	home, _ := os.UserHomeDir()
+	// Load hooks once: they gate tool calls and decide whether a turn's calls
+	// may run in parallel (hook scripts may share external state).
+	hk, hookWarns := project.LoadHooks(cfg.root, home, cfg.trustHooks)
+	for _, w := range hookWarns {
+		fmt.Fprintln(os.Stderr, "[hooks]", w)
+	}
 	if ins := project.Instructions(cfg.root, home); ins != "" {
 		if sysApp != "" {
 			sysApp += "\n\n"
@@ -895,9 +908,20 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Inbox:            cfg.inbox,
-		Tool:             hooked(cfg, home, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
-		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
-		CheckAfterTurns:  hasChecker(cfg.root, cfg.checker),
+		Tool:             hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
+		// Independent read-only calls in one turn run concurrently: only when
+		// no hook script can observe them, the tool is in the known read-only
+		// set, and the policy allows it outright (so no approval prompt and no
+		// checkpoint can race).
+		ParallelSafe: func(call llm.ToolCall) bool {
+			if !hk.Empty() || !ptcReadOnly(call.Name) {
+				return false
+			}
+			dec, _ := pol.Check(call.Name, call.Args)
+			return dec == guard.Allow
+		},
+		VerifyDetail:    verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
+		CheckAfterTurns: hasChecker(cfg.root, cfg.checker),
 		OnEvent: func(kind string, p map[string]any) {
 			_ = cfg.st.Event(cfg.runID, kind, p)
 			if cfg.eventHook != nil {

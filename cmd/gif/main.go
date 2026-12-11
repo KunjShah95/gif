@@ -53,7 +53,7 @@ import (
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-const version = "gif 0.11.0"
+const version = "gif 0.12.0"
 
 var stdinReader = bufio.NewReader(os.Stdin)
 

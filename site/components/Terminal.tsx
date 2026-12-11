@@ -36,7 +36,7 @@ const bootLines: OutLine[] = [
 ];
 
 const helpLines: OutLine[] = [
-  { kind: "output", text: "GIF 0.11.0 · Go Intelligent Fixer", tone: "ok" },
+  { kind: "output", text: "GIF 0.12.0 · Go Intelligent Fixer", tone: "ok" },
   { kind: "output", text: "", tone: "dim" },
   { kind: "output", text: "  gif run -tui     start an interactive session", tone: "base" },
   { kind: "output", text: "  gif doctor       check provider, model, checker, TTY", tone: "base" },
@@ -57,7 +57,7 @@ const doctorLines: OutLine[] = [
   { kind: "output", text: "  checker    go test ./...            ✓ go.mod found" },
   { kind: "output", text: "  tty        interactive             ✓" },
   { kind: "output", text: "  workspace  C:\\RELAYOPS              ✓ writable" },
-  { kind: "output", text: "  binary     gif 0.11.0               ✓ current" },
+  { kind: "output", text: "  binary     gif 0.12.0               ✓ current" },
   { kind: "output", text: "all checks passed", tone: "ok" },
 ];
 
@@ -229,7 +229,7 @@ export function Terminal() {
       if (key === "gif privacy") return play(privacyLines, 45);
       if (key === "gif sleep") return play(sleepLines, 45);
       if (key === "gif --version" || key === "gif -v") {
-        return play([{ kind: "output", text: "gif 0.11.0 · go1.24.2 windows/amd64", tone: "ok" }]);
+        return play([{ kind: "output", text: "gif 0.12.0 · go1.27.4 windows/amd64", tone: "ok" }]);
       }
 
       if (key === "help" || key === "gif" || key === "gif --help") return play(helpLines, 30);

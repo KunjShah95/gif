@@ -97,24 +97,36 @@ A GIF demo lives at [docs/assets/gif-demo.gif](docs/assets/gif-demo.gif)
 
 ## Benchmarks
 
-First real-model pass on local Ollama models (RTX 4060 Laptop 8 GB, i7-14650HX,
-16 GB RAM): five checker-verified cards, one run each. Pass means the card's
-checker exited 0; τ is the cache-aware weighted token count (the cost proxy,
-since local models report no USD price).
+Five checker-verified cards, one run each, on this machine (RTX 4060 Laptop
+8 GB, i7-14650HX, 16 GB RAM) with Ollama. Pass means the card's checker exited
+0; τ is the cache-aware weighted token count (`uncached + 0.2×cached +
+4×output`), the cost proxy since local models report no USD price.
 
-| Model | Pass | Turns | Tokens | τ | Wall |
-|---|---|---|---|---|---|
-| `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | **5/5** | 29 | 126,700 | 269,518 | 18m 18s |
-| `qwen3.5-coder:latest` | **5/5** | 13 | 42,362 | 54,848 | 7m 58s |
-| `bonsai-2:9b` | **5/5** | 23 | 76,594 | 92,716 | 2m 19s |
-| `ornith-1.5:9b` | **5/5** | 30 | 98,349 | 109,920 | 4m 21s |
-| `inkling-2-mini:q2` | **0/5** | 37 | 125,412 | 133,443 | 9m 47s |
-| `qwen2.5:0.5b` | **0/5** | 36 | 133,944 | 168,366 | 25m 19s |
+### Which local model should I pick?
 
-The subset saturates for the capable models, so it measures efficiency rather
-than capability - and parameter count predicts neither: the 1.7B was slower
-than every 9B, while the 9B q2 model failed all five cards. With five cards and
-one repeat the intervals are wide - smoke-level numbers, not a ranking.
+Ranked by pass rate, then wall time. Parameters and quantization are what
+Ollama reports for each tag (`ollama show`).
+
+| # | Model | Params | Quant | Pass | Turns | τ | Wall |
+|---|---|---|---|---|---|---|---|
+| 1 | `bonsai-2:9b` | 9.0B | Q2_0 | **5/5** | 23 | 92,716 | 2m 19s |
+| 2 | `ornith-1.5:9b` | 9.0B | Q4_K_M | **5/5** | 30 | 109,920 | 4m 21s |
+| 3 | `qwen3.5-coder:latest` | 9.7B | Q4_K_M | **5/5** | 13 | 54,848 | 7m 58s |
+| 4 | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | 1.73B | Q4_K_M | **5/5** | 29 | 269,518 | 18m 18s |
+| 5 | `inkling-2-mini:q2` | 26.1B | Q2_K | **0/5** | 37 | 133,443 | 9m 47s |
+| 6 | `qwen2.5:0.5b` | 494M | Q4_K_M | **0/5** | 36 | 168,366 | 25m 19s |
+
+- **1st, fastest and the default pick on 8 GB:** `bonsai-2:9b` - all five cards in 2m 19s.
+- **2nd, best quality/size balance:** `ornith-1.5:9b` - same 5/5 at a higher-precision Q4 quant.
+- **3rd, most token-efficient:** `qwen3.5-coder` - 13 turns and τ 55k, less than half of any other passer; use it when context cost matters.
+- **4th, smallest that still passes:** LFM3-1.7B - 1.73B parameters (~1.1 GB), but the slowest passer.
+- **5th, not recommended yet:** `inkling-2-mini:q2` - the largest model (26.1B) squeezed to Q2_K, and it failed every card. Its transcripts show it exploring (`list_dir`/`read_file` loops) until the turn budget ran out without ever making the edit.
+- **6th, not usable as an agent:** `qwen2.5:0.5b` - 494M parameters; it often replies with no tool call at all, and two cards hit the 600 s cap. Fine for smoke tests only.
+
+Places are within this five-card subset, and with one repeat the intervals are
+wide (Wilson 95%: ~57-100% for 5/5, 0-43% for 0/5) - read them as guidance,
+not a definitive ranking. One earlier `ornith` run scored 0/5 because the
+Ollama server was down (0 tokens, 0.1 s per card); it was rerun and excluded.
 Reproduce with:
 
 ```bash

@@ -12,7 +12,7 @@ are smoke-level numbers, not a leaderboard: five cards, one run each.
   file creation, bug fixing and multi-turn debugging.
 - **Pass** = the card's checker exited 0. One run per card (`-repeat 1`), no
   `-learn`, default turn budget.
-- Reports: [`docs/reports/local-models/`](reports/local-models/).
+- Reports are written under `docs/reports/local-models/` (local, git-ignored).
 
 ## Results
 
@@ -21,6 +21,8 @@ are smoke-level numbers, not a leaderboard: five cards, one run each.
 | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | Liquid AI LFM3, 1.7B Q4 | **5/5** | 29 | 126,700 | 269,518 | 18m 18s |
 | `qwen3.5-coder:latest` | Qwen 3.5 Coder | **5/5** | 13 | 42,362 | 54,848 | 7m 58s |
 | `bonsai-2:9b` | Bonsai, 9B | **5/5** | 23 | 76,594 | 92,716 | 2m 19s |
+| `ornith-1.5:9b` | Ornith, 9B | **5/5** | 30 | 98,349 | 109,920 | 4m 21s |
+| `inkling-2-mini:q2` | Inkling, 9B class, Q2 | **0/5** | 37 | 125,412 | 133,443 | 9m 47s |
 | `qwen2.5:0.5b` | Qwen 2.5, 0.5B | **0/5** | 36 | 133,944 | 168,366 | 25m 19s |
 
 τ is GIF's cache-aware weighted token count (`uncached + 0.2×cached +
@@ -29,12 +31,14 @@ price.
 
 ## Reading it honestly
 
-- **The subset saturates for the capable models.** LFM3-1.7B, Qwen 3.5 Coder
-  and Bonsai-2:9b all pass everything, so the interesting difference is
-  efficiency, and parameter count does not predict it: the 1.7B LFM was the
-  slowest and most token-hungry of the three (18m 18s, τ 269k), while
-  Bonsai-2:9b was the fastest (2m 19s) and Qwen 3.5 Coder the most
-  token-efficient (13 turns, τ 55k).
+- **The subset saturates for the capable models.** LFM3-1.7B, Qwen 3.5 Coder,
+  Bonsai-2:9b and Ornith-1.5:9b all pass everything, so the interesting
+  difference is efficiency - and parameter count predicts neither cost nor
+  capability: the 1.7B LFM was slower than every 9B (18m 18s, τ 269k), Bonsai
+  was the fastest (2m 19s), Qwen 3.5 Coder the most token-efficient (13 turns,
+  τ 55k), and `inkling-2-mini:q2` - a 9B-class model at Q2 - failed all five
+  cards (9m 47s, 37 turns). Quantization and tool-calling ability matter more
+  than the parameter count on this subset.
 - **`qwen2.5:0.5b` is below the capability floor.** It kept calling tools
   without converging; two of its cards hit the 600 s per-task cap (the turns
   and τ above include those timeouts). This matches the earlier 0/7 result in

@@ -107,12 +107,15 @@ since local models report no USD price).
 | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | **5/5** | 29 | 126,700 | 269,518 | 18m 18s |
 | `qwen3.5-coder:latest` | **5/5** | 13 | 42,362 | 54,848 | 7m 58s |
 | `bonsai-2:9b` | **5/5** | 23 | 76,594 | 92,716 | 2m 19s |
+| `ornith-1.5:9b` | **5/5** | 30 | 98,349 | 109,920 | 4m 21s |
+| `inkling-2-mini:q2` | **0/5** | 37 | 125,412 | 133,443 | 9m 47s |
 | `qwen2.5:0.5b` | **0/5** | 36 | 133,944 | 168,366 | 25m 19s |
 
 The subset saturates for the capable models, so it measures efficiency rather
-than capability (and parameter count does not predict cost: the 1.7B was the
-slowest, the 9B the fastest). With five cards and one repeat the intervals are
-wide - smoke-level numbers, not a ranking. Reproduce with:
+than capability - and parameter count predicts neither: the 1.7B was slower
+than every 9B, while the 9B q2 model failed all five cards. With five cards and
+one repeat the intervals are wide - smoke-level numbers, not a ranking.
+Reproduce with:
 
 ```bash
 gif eval -real -provider ollama -model qwen3.5-coder:latest \

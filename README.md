@@ -74,9 +74,30 @@ export WebM/PNG, or copy the generated agent prompt/SKILL.md. Run
 | 31 | [docs/31-image-paste.md](docs/31-image-paste.md) | Clipboard image paste, drops, `/paste`, normalisation |
 | 32 | [docs/32-token-attention-leverage-parity.md](docs/32-token-attention-leverage-parity.md) | MiniMax-style token/attention/leverage layers (tool search, `run_code`, coordinator tasks, plugin packages) and Claude Code parity (CLAUDE.md, hooks, custom commands, headless) |
 | 33 | [docs/33-ide-integration.md](docs/33-ide-integration.md) | Editor integration: `gif acp` (Agent Client Protocol subset over stdio) with streamed updates, diffs, permission requests and a reference client |
+| 34 | [docs/34-local-model-benchmarks.md](docs/34-local-model-benchmarks.md) | First real-model benchmark pass on local Ollama models (LFM3, Qwen, Bonsai): pass rate, turns, tokens, τ and wall time |
 | 26 | [docs/26-opencode-tui-refinement.md](docs/26-opencode-tui-refinement.md) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
 | 27 | [docs/27-opencode-tui-parity.md](docs/27-opencode-tui-parity.md) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
 | 28 | [docs/28-staging-spotlight-queue.md](docs/28-staging-spotlight-queue.md) | Prompt coordination: staging area for multiple files, Ctrl+K Spotlight (commands/files/models/sessions), queued sends while running |
+
+## Local model benchmarks
+
+First real-model pass on local Ollama models (RTX 4060 Laptop 8 GB, i7-14650HX,
+16 GB RAM), five checker-verified cards, one run each. Pass is the card's
+checker exiting 0; τ is the cache-aware weighted token count (the cost proxy,
+since local models report no USD price).
+
+| Model | Pass | Turns | Tokens | τ | Wall |
+|---|---|---|---|---|---|
+| `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | **5/5** | 29 | 126,700 | 269,518 | 18m 18s |
+| `qwen3.5-coder:latest` | **5/5** | 13 | 42,362 | 54,848 | 7m 58s |
+| `bonsai-2:9b` | **5/5** | 23 | 76,594 | 92,716 | 2m 19s |
+| `qwen2.5:0.5b` | **0/5** | 36 | 133,944 | 168,366 | 25m 19s |
+
+The subset saturates for the capable models, so it measures efficiency rather
+than capability (and parameter count does not predict cost: the 1.7B was the
+slowest, the 9B the fastest). With five cards and one repeat the intervals are
+wide - smoke-level numbers, not a ranking. Full write-up, JSON reports and
+reproduce commands: [docs/34-local-model-benchmarks.md](docs/34-local-model-benchmarks.md).
 
 ## Repo layout (target — see 04-lld.md §2)
 

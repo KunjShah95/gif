@@ -9,21 +9,90 @@
 
 ![GIF - the coding agent that heals itself](docs/assets/og-image.png)
 
-GIF is a terminal coding agent: give it a task, it plans, calls tools, runs your
-checker and keeps going until the work is *verifiably* done. A task counts as
-solved only when its checker exits 0 - the model's own claim is never the
-metric.
+## Why GIF
 
-What makes it different is what happens when things go wrong. Failed checks and
-tool errors feed back into the loop, the workspace can be checkpointed and
-restored, transient provider errors are retried without spending a model turn,
-and a run that hits a ceiling ends with a partial handoff instead of dying
-silently. Lessons from failures are consolidated between runs and injected into
-future ones.
+Most coding agents stop when the model says it is done. On a real repository
+that is exactly where the trouble starts: a plausible-looking edit, a test that
+still fails, a provider timeout, a context window full of tool output - and a
+run that dies without saying what it left behind.
 
-It runs against 28 cloud providers or a local Ollama model, ships an
-OpenCode-style TUI, speaks MCP both ways, and keeps everything on your machine:
-no account, no telemetry, no cloud sync.
+GIF is built on the opposite assumption: the model's claim is a hypothesis and
+the checker is the truth. A task counts as solved only when its checker exits
+0, so GIF keeps working until the work is *verifiably* done, recovers from the
+failures in between, and hands back an explicit partial result when a budget
+runs out instead of failing silently.
+
+## What GIF is
+
+A terminal coding agent in a single Go binary. You give it a task; it plans,
+calls tools, runs your checker, and iterates in the same loop until the checker
+passes or a budget is exhausted.
+
+What you get:
+
+- **Verifiable agent loop** - ReAct with turn and cost budgets, a
+  checker-driven stop condition, context compaction, and a bounded ledger of
+  your constraints that survives compaction.
+- **Self-healing** - retries with backoff at the harness layer, structured
+  tool errors the model can correct, checkpoint/restore of the workspace, loop
+  detection, and graceful partial handoffs.
+- **Self-improving** - sleep-time consolidation turns failures into scored
+  lessons; skills, memory, and a gated recursive `gif improve` loop.
+- **Token-efficient** - Tool Search defers extension schemas behind
+  `tool_search`, `run_code` batches calls programmatically, and usage is
+  reported in cache-aware weighted tokens (τ).
+- **Attention-efficient** - `task` delegates to isolated sub-agents with fresh
+  context; with `-coord`, background tasks get a FIFO queue, ledger,
+  per-task budgets, retry/resume, worktree isolation and patch apply.
+- **MCP-native** - both client and server; native tools share the same
+  interface, and plugin packages add more.
+- **28 providers + local** - OpenAI, Anthropic, Gemini, DeepSeek, Qwen, GLM,
+  Kimi, Mistral, Sarvam, OpenRouter, Groq, xAI, Azure, GitHub Models, Hugging
+  Face, Ollama, vLLM, llama.cpp, LM Studio and more (`gif providers`).
+- **OpenCode-style TUI** - session rail, model picker, `@file` mentions with
+  frecency, staging area, Ctrl+K Spotlight, queued sends, diff stats.
+- **ACP editor integration** - `gif acp` serves an editor over JSON-RPC with
+  streamed updates, diffs and permission requests.
+- **Local-first** - every run, checkpoint, index and lesson stays under
+  `.gif/` in your workspace; `gif privacy` shows exactly what leaves the device.
+
+## When to use it
+
+Good fit:
+
+- **Repository work with a real check** - bug fixes, features, refactors and
+  test additions where `go test`, `pytest`, `make check` or any command can
+  decide success.
+- **Long or uncertain tasks** - runs that need many turns, recovery from
+  failures, or a clear partial handoff when they hit a ceiling.
+- **Private or offline work** - local Ollama/vLLM models keep prompts and
+  files on your machine.
+- **Parallel exploration** - background task sessions with isolated
+  worktrees and patch merging (`-coord`).
+- **Editor-driven workflows** - any ACP-capable editor via `gif acp`.
+
+Not the right tool:
+
+- You want an autocomplete or an in-IDE chat panel; use an editor extension.
+- There is no way to check the work. GIF still runs, but it can then only stop
+  on the model's own claim - it warns you about this.
+- You need a hosted, always-on service; GIF is a local CLI you drive.
+
+## How it works
+
+Each turn: the model reasons, GIF gates every tool call through policy and
+approvals, executes it, feeds the observation back, and checks the workspace.
+The loop ends on a verifiable stop or a ceiling. Around that core:
+
+| Concern | Mechanism |
+|---|---|
+| Wrong answer, still plausible | external checker is the only success signal |
+| Transient provider errors | harness-level retries; no model turn is spent |
+| Repeated mistakes | tool errors returned with hints, loop detection, checkpoint restore |
+| Context growth | soft compaction plus an archived transcript you can search |
+| Too many tools | Tool Search defers schemas; the model discovers them on demand |
+| Too much work for one context | `task` sub-agents with fresh contexts and bounded reports |
+| Running out of budget | partial handoff with the reason written into the transcript |
 
 ## Quick start
 
@@ -60,40 +129,6 @@ Cloud models work the same way after setting the provider key
 export DEEPSEEK_API_KEY="..."
 gif run -provider deepseek -model deepseek-chat -task "Fix the failing tests"
 ```
-
-## Features
-
-- **Verifiable agent loop** - ReAct with budgets, a checker-driven stop
-  condition, compaction, and a bounded ledger of user constraints across turns.
-- **Self-healing** - retries with backoff at the harness layer, structured tool
-  errors the model can correct, checkpoint/restore of the workspace, loop
-  detection, and graceful partial handoffs.
-- **Self-improving** - sleep-time consolidation turns failures into scored
-  lessons; skills, memory and a gated recursive `gif improve` loop.
-- **Token-efficient** - Tool Search defers extension schemas behind
-  `tool_search`, `run_code` batches tool calls programmatically, and usage is
-  reported in cache-aware weighted tokens (τ).
-- **Attention-efficient** - `task` delegates to isolated sub-agents with fresh
-  context; with `-coord`, background tasks get a FIFO queue, ledger, budgets,
-  retry/resume, worktree isolation and patch apply.
-- **MCP-native** - both client and server; native tools sit behind the same
-  interface, and plugin packages add more.
-- **28 providers + local** - OpenAI, Anthropic, Gemini, DeepSeek, Qwen, GLM,
-  Kimi, Mistral, Sarvam, OpenRouter, Groq, xAI, Azure, GitHub Models, Hugging
-  Face, Ollama, vLLM, llama.cpp, LM Studio and more (`gif providers`).
-- **OpenCode-style TUI** - session rail, model picker, `@file` mentions with
-  frecency, staging area, Ctrl+K Spotlight, queued sends, diff stats.
-- **ACP editor integration** - `gif acp` serves an editor over JSON-RPC with
-  streamed updates, diffs and permission requests.
-- **Local-first** - every run, checkpoint, index and lesson stays under
-  `.gif/` in your workspace; `gif privacy` shows exactly what leaves the device.
-
-## Screenshots
-
-![Compose welcome](docs/assets/gif-compose.png) ![Run transcript](docs/assets/gif-run.png) ![Session panel](docs/assets/gif-session.png) ![gif doctor](docs/assets/gif-doctor.png)
-
-A GIF demo lives at [docs/assets/gif-demo.gif](docs/assets/gif-demo.gif)
-([MP4](docs/assets/gif-demo.mp4)).
 
 ## Benchmarks
 
@@ -133,6 +168,13 @@ Reproduce with:
 gif eval -real -provider ollama -model qwen3.5-coder:latest \
   -only demo-add-file,demo-fixsub,t01-pagination,t02-nilconfig,t07-lru
 ```
+
+## Screenshots
+
+![Compose welcome](docs/assets/gif-compose.png) ![Run transcript](docs/assets/gif-run.png) ![Session panel](docs/assets/gif-session.png) ![gif doctor](docs/assets/gif-doctor.png)
+
+A GIF demo lives at [docs/assets/gif-demo.gif](docs/assets/gif-demo.gif)
+([MP4](docs/assets/gif-demo.mp4)).
 
 ## Documentation
 

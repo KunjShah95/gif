@@ -1,4 +1,5 @@
 .gif/
 *.exe
 *.exe~
+# Planning/design docs stay local (published at https://gif.kunjshah.in/docs).
 docs/

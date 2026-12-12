@@ -1,201 +1,228 @@
-# GIF
+# GIF — Go Intelligent Fixer
 
-**GIF (Go Intelligent Fixer): Design and Evaluation of a Self-Healing, MCP-Native Multi-Agent Coding System in Go**
+**A self-healing, MCP-native coding agent for your terminal, written in Go.**
 
-> Naming: one-word codename in the Gemini/Jules/AlphaCode style. **GIF = Go
-> Intelligent Fixer** (pronounced “jiff”) — Go-based, and a *fixer*: healing,
-> checkpoint-rollback, and sleep-time consolidation are the product. This
-> replaces the former working title “RelayOps” (the `C:\RELAYOPS` folder name
-> is a legacy path only; the project and binary are `gif`, module
-> `github.com/KunjShah95/gif`).
+[![CI](https://github.com/KunjShah95/gif/actions/workflows/ci.yml/badge.svg)](https://github.com/KunjShah95/gif/actions/workflows/ci.yml)
+[![Go](https://img.shields.io/badge/go-1.27+-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Release](https://img.shields.io/github/v/release/KunjShah95/gif)](https://github.com/KunjShah95/gif/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A final-year project that builds a coding agent **from scratch in Go** — no Python
-LangChain wrapper — implementing, in prioritised depth:
+![GIF - the coding agent that heals itself](assets/og-image.png)
 
-MCP (Model Context Protocol) · A2A (Agent2Agent, lite) · multi-agent orchestration ·
-context engineering · guardrails & Responsible AI (RAI) · ReAct / plan-execute /
-reflection patterns · RAG / GraphRAG-lite · evaluations & observability ·
-self-healing ( incl. a *sleep-time consolidation* cycle) · self-improvement
-(scaffold-level) · efficiency (token/cost/latency budgets).
+## Why GIF
 
-> **One-line pitch for your supervisor:** *How can we build coding agents that are
-> reliable, safer, and cheaper — by implementing the agent loop, tool protocol,
-> recovery, and evaluation harness ourselves in Go, and measuring what actually helps?*
+Most coding agents stop when the model says it is done. On a real repository
+that is exactly where the trouble starts: a plausible-looking edit, a test that
+still fails, a provider timeout, a context window full of tool output - and a
+run that dies without saying what it left behind.
 
-![GIF — the coding agent that heals itself](assets/og-image.png)
+GIF is built on the opposite assumption: the model's claim is a hypothesis and
+the checker is the truth. A task counts as solved only when its checker exits
+0, so GIF keeps working until the work is *verifiably* done, recovers from the
+failures in between, and hands back an explicit partial result when a budget
+runs out instead of failing silently.
+
+## What GIF is
+
+A terminal coding agent in a single Go binary. You give it a task; it plans,
+calls tools, runs your checker, and iterates in the same loop until the checker
+passes or a budget is exhausted.
+
+What you get:
+
+- **Verifiable agent loop** - ReAct with turn and cost budgets, a
+  checker-driven stop condition, context compaction, and a bounded ledger of
+  your constraints that survives compaction.
+- **Self-healing** - retries with backoff at the harness layer, structured
+  tool errors the model can correct, checkpoint/restore of the workspace, loop
+  detection, and graceful partial handoffs.
+- **Self-improving** - sleep-time consolidation turns failures into scored
+  lessons; skills, memory, and a gated recursive `gif improve` loop.
+- **Token-efficient** - Tool Search defers extension schemas behind
+  `tool_search`, `run_code` batches calls programmatically, and usage is
+  reported in cache-aware weighted tokens (τ).
+- **Attention-efficient** - `task` delegates to isolated sub-agents with fresh
+  context; with `-coord`, background tasks get a FIFO queue, ledger,
+  per-task budgets, retry/resume, worktree isolation and patch apply.
+- **MCP-native** - both client and server; native tools share the same
+  interface, and plugin packages add more.
+- **28 providers + local** - OpenAI, Anthropic, Gemini, DeepSeek, Qwen, GLM,
+  Kimi, Mistral, Sarvam, OpenRouter, Groq, xAI, Azure, GitHub Models, Hugging
+  Face, Ollama, vLLM, llama.cpp, LM Studio and more (`gif providers`).
+- **OpenCode-style TUI** - session rail, model picker, `@file` mentions with
+  frecency, staging area, Ctrl+K Spotlight, queued sends, diff stats.
+- **ACP editor integration** - `gif acp` serves an editor over JSON-RPC with
+  streamed updates, diffs and permission requests.
+- **Local-first** - every run, checkpoint, index and lesson stays under
+  `.gif/` in your workspace; `gif privacy` shows exactly what leaves the device.
+
+## When to use it
+
+Good fit:
+
+- **Repository work with a real check** - bug fixes, features, refactors and
+  test additions where `go test`, `pytest`, `make check` or any command can
+  decide success.
+- **Long or uncertain tasks** - runs that need many turns, recovery from
+  failures, or a clear partial handoff when they hit a ceiling.
+- **Private or offline work** - local Ollama/vLLM models keep prompts and
+  files on your machine.
+- **Parallel exploration** - background task sessions with isolated
+  worktrees and patch merging (`-coord`).
+- **Editor-driven workflows** - any ACP-capable editor via `gif acp`.
+
+Not the right tool:
+
+- You want an autocomplete or an in-IDE chat panel; use an editor extension.
+- There is no way to check the work. GIF still runs, but it can then only stop
+  on the model's own claim - it warns you about this.
+- You need a hosted, always-on service; GIF is a local CLI you drive.
+
+## How it works
+
+Each turn: the model reasons, GIF gates every tool call through policy and
+approvals, executes it, feeds the observation back, and checks the workspace.
+The loop ends on a verifiable stop or a ceiling. Around that core:
+
+| Concern | Mechanism |
+|---|---|
+| Wrong answer, still plausible | external checker is the only success signal |
+| Transient provider errors | harness-level retries; no model turn is spent |
+| Repeated mistakes | tool errors returned with hints, loop detection, checkpoint restore |
+| Context growth | soft compaction plus an archived transcript you can search |
+| Too many tools | Tool Search defers schemas; the model discovers them on demand |
+| Too much work for one context | `task` sub-agents with fresh contexts and bounded reports |
+| Running out of budget | partial handoff with the reason written into the transcript |
+
+## Quick start
+
+**End users (no Go needed):** download the archive for your OS from
+[Releases](https://github.com/KunjShah95/gif/releases), unzip, and put `gif`
+(`gif.exe` on Windows) on your `PATH`.
+
+**Go users:**
+
+```bash
+go install github.com/KunjShah95/gif/cmd/gif@latest
+```
+
+**From source:**
+
+```bash
+git clone https://github.com/KunjShah95/gif
+cd gif && go build -o gif ./cmd/gif
+```
+
+Then, with a local model (free, offline):
+
+```bash
+ollama pull qwen3.5-coder:latest
+gif doctor -provider ollama -model qwen3.5-coder:latest   # verify connection first
+cd /path/to/your-repo
+gif run -tui -provider ollama -model qwen3.5-coder:latest # type task -> Enter -> next task
+```
+
+Cloud models work the same way after setting the provider key
+(`gif providers` lists the variables):
+
+```bash
+export DEEPSEEK_API_KEY="..."
+gif run -provider deepseek -model deepseek-chat -task "Fix the failing tests"
+```
+
+## Benchmarks
+
+Five checker-verified cards, one run each, on this machine (RTX 4060 Laptop
+8 GB, i7-14650HX, 16 GB RAM) with Ollama. Pass means the card's checker exited
+0; τ is the cache-aware weighted token count (`uncached + 0.2×cached +
+4×output`), the cost proxy since local models report no USD price.
+
+### Which local model should I pick?
+
+Ranked by pass rate, then wall time. Parameters and quantization are what
+Ollama reports for each tag (`ollama show`).
+
+| # | Model | Params | Quant | Pass | Turns | τ | Wall |
+|---|---|---|---|---|---|---|---|
+| 1 | `bonsai-2:9b` | 9.0B | Q2_0 | **5/5** | 23 | 92,716 | 2m 19s |
+| 2 | `ornith-1.5:9b` | 9.0B | Q4_K_M | **5/5** | 30 | 109,920 | 4m 21s |
+| 3 | `qwen3.5-coder:latest` | 9.7B | Q4_K_M | **5/5** | 13 | 54,848 | 7m 58s |
+| 4 | `hf.co/LiquidAI/LFM3-1.7B-GGUF:Q4_K_M` | 1.73B | Q4_K_M | **5/5** | 29 | 269,518 | 18m 18s |
+| 5 | `inkling-2-mini:q2` | 26.1B | Q2_K | **0/5** | 37 | 133,443 | 9m 47s |
+| 6 | `qwen2.5:0.5b` | 494M | Q4_K_M | **0/5** | 36 | 168,366 | 25m 19s |
+
+- **1st, fastest and the default pick on 8 GB:** `bonsai-2:9b` - all five cards in 2m 19s.
+- **2nd, best quality/size balance:** `ornith-1.5:9b` - same 5/5 at a higher-precision Q4 quant.
+- **3rd, most token-efficient:** `qwen3.5-coder` - 13 turns and τ 55k, less than half of any other passer; use it when context cost matters.
+- **4th, smallest that still passes:** LFM3-1.7B - 1.73B parameters (~1.1 GB), but the slowest passer.
+- **5th, not recommended yet:** `inkling-2-mini:q2` - the largest model (26.1B) squeezed to Q2_K, and it failed every card. Its transcripts show it exploring (`list_dir`/`read_file` loops) until the turn budget ran out without ever making the edit.
+- **6th, not usable as an agent:** `qwen2.5:0.5b` - 494M parameters; it often replies with no tool call at all, and two cards hit the 600 s cap. Fine for smoke tests only.
+
+Places are within this five-card subset, and with one repeat the intervals are
+wide (Wilson 95%: ~57-100% for 5/5, 0-43% for 0/5) - read them as guidance,
+not a definitive ranking. One earlier `ornith` run scored 0/5 because the
+Ollama server was down (0 tokens, 0.1 s per card); it was rerun and excluded.
+Reproduce with:
+
+```bash
+gif eval -real -provider ollama -model qwen3.5-coder:latest \
+  -only demo-add-file,demo-fixsub,t01-pagination,t02-nilconfig,t07-lru
+```
 
 ## Screenshots
 
-![GIF session demo — type a task, watch it run in the transcript, session panel alongside](assets/gif-demo.gif)
+![Compose welcome](assets/gif-compose.png) ![Run transcript](assets/gif-run.png) ![Session panel](assets/gif-session.png) ![gif doctor](assets/gif-doctor.png)
 
-**[⬇ Download the GIF demo as .MP4](assets/gif-demo.mp4)** · Make your own in the [MotionLaunch studio](launchvideo/index.html) (Download .MP4 button)
+A GIF demo lives at [assets/gif-demo.gif](assets/gif-demo.gif)
+([MP4](assets/gif-demo.mp4)).
 
-| Compose | Run transcript | Session panel | Doctor |
-|---|---|---|---|
-| ![Compose welcome](assets/gif-compose.png) | ![Run transcript with tools, code block and checker](assets/gif-run.png) | ![Session panel: TODO + FILES](assets/gif-session.png) | ![gif doctor checks](assets/gif-doctor.png) |
+## Documentation
 
-**MotionLaunch** (`launchvideo/`): make your own launch film for GIF (or any
-product) — browse prompt cards, fill a template's fields, preview on canvas,
-export WebM/PNG, or copy the generated agent prompt/SKILL.md. Run
-`launchvideo/index.html` or serve the folder (see docs/22).
+The documentation set is published at **[gif.kunjshah.in/docs](https://gif.kunjshah.in/docs)**.
+The design and planning docs are kept locally under `docs/` (git-ignored) and are
+not part of the repository.
 
----
-
-## Read in this order
-
-The design docs are published at [gif.kunjshah.in/docs](https://gif.kunjshah.in/docs); the table links there. The `docs/` source directory is intentionally not tracked in git.
-
-| # | Doc | What it answers |
-|---|-----|-----------------|
-| 1 | [docs/01-ideation-and-proposal.md](https://gif.kunjshah.in/docs/01-ideation-and-proposal) | Title, problem, objectives, scope in/out, novelty, why Go |
-| 2 | [docs/02-requirements-srs.md](https://gif.kunjshah.in/docs/02-requirements-srs) | Functional / non-functional requirements, use cases |
-| 3 | [docs/03-hld.md](https://gif.kunjshah.in/docs/03-hld) | High-level architecture, containers, protocols, tech choices |
-| 4 | [docs/04-lld.md](https://gif.kunjshah.in/docs/04-lld) | Low-level design: packages, Go interfaces, state machines, schemas |
-| 5 | [docs/05-agent-loop-and-patterns.md](https://gif.kunjshah.in/docs/05-agent-loop-and-patterns) | ReAct loop, stop conditions, context engineering, orchestration patterns |
-| 6 | [docs/06-self-healing-improving-efficiency.md](https://gif.kunjshah.in/docs/06-self-healing-improving-efficiency) | Retries, checkpoints, sleep-time healing, lessons memory, efficiency levers |
-| 7 | [docs/07-rai-guardrails-security.md](https://gif.kunjshah.in/docs/07-rai-guardrails-security) | Sandbox, permissions, prompt-injection defence, audit, HITL |
-| 8 | [docs/08-rag-and-graphrag.md](https://gif.kunjshah.in/docs/08-rag-and-graphrag) | Codebase index, retrieval, GraphRAG-lite |
-| 9 | [docs/09-evaluation-and-observability.md](https://gif.kunjshah.in/docs/09-evaluation-and-observability) | Golden tasks, metrics, ablations, tracing |
-| 10 | [docs/10-roadmap-risks-timeline.md](https://gif.kunjshah.in/docs/10-roadmap-risks-timeline) | Phased build plan, milestones, risks, fallback scopes A/B/C |
-| 11 | [docs/11-golden-tasks.md](https://gif.kunjshah.in/docs/11-golden-tasks) | The evaluation task suite (v1) |
-| 12 | [docs/12-landscape-positioning.md](https://gif.kunjshah.in/docs/12-landscape-positioning) | 2026 landscape (Freebuff, Claude Code, OpenCode, Codex, Command Code, China/US/EU models) & where GIF stands |
-| 13 | [docs/13-terminal-agents-survey.md](https://gif.kunjshah.in/docs/13-terminal-agents-survey) | Terminal agents checked on this machine + GitHub (OpenCode, Crush, Codex, Gemini/Qwen CLI, Aider, Goose…) |
-| 14 | [docs/14-providers-voice-vision.md](https://gif.kunjshah.in/docs/14-providers-voice-vision) | Multi-provider registry (OpenRouter/Gemini/Grok/Mistral/China/Sarvam…), TTS/STT voice, image attach, Bubble Tea TUI |
-| 15 | [docs/15-opentui-slash-ollama.md](https://gif.kunjshah.in/docs/15-opentui-slash-ollama) | OpenTUI patterns mapped to GIF's TUI, slash commands (REPL/TUI/palette), Ollama support |
-| 16 | [docs/16-rag-sleep-a2a-plan.md](https://gif.kunjshah.in/docs/16-rag-sleep-a2a-plan) | RAG-lite `code_context`, sleep lessons, plan-and-execute (`-plan`), A2A-lite (`serve-a2a`/`delegate`) |
-| 17 | [docs/17-providers-how-to-connect.md](https://gif.kunjshah.in/docs/17-providers-how-to-connect) | Step-by-step provider connection (env keys per provider, Ollama, custom endpoints, troubleshooting) + `gif doctor` |
-| 18 | [docs/18-opencode-ui-inspirations.md](https://gif.kunjshah.in/docs/18-opencode-ui-inspirations) | OpenCode GitHub TUI anatomy (packages/tui) → GIF equivalents: tabs, sidebar TODO/FILES, prompt autocomplete/history, dialogs→pickers, theme |
-| 19 | [docs/19-liquid-model-tests.md](https://gif.kunjshah.in/docs/19-liquid-model-tests) | Live head-to-head: GIF vs OpenCode with Liquid LFM3-1.7B on demo-fixadd; `edit_file` adoption |
-| 20 | [docs/20-roadmap-improvements.md](https://gif.kunjshah.in/docs/20-roadmap-improvements) | 0.7.0 hardening batch + prioritized roadmap (approvals UI, streaming, git checkpoints, full eval suite…) |
-| 21 | [docs/21-install-and-run.md](https://gif.kunjshah.in/docs/21-install-and-run) | Install & run: release binary / `go install` / from source, first-run checklist, config env, updates |
-| 22 | [docs/22-motionlaunch.md](https://gif.kunjshah.in/docs/22-motionlaunch) | MotionLaunch launch-video platform (modeled on motionvideo.xyz): gallery, templates, studio, skill/MCP — in `launchvideo/` |
-| 23 | [docs/23-local-data-and-privacy.md](https://gif.kunjshah.in/docs/23-local-data-and-privacy) | Where data lives (all local), what leaves the device, sessions/resume, `gif.yaml` profiles |
-| 24 | [docs/24-multi-provider.md](https://gif.kunjshah.in/docs/24-multi-provider) | Multi-provider at OpenCode grade: 28-provider registry, auth store (`gif auth`), model catalog (context/caps/cost), key precedence |
-| 25 | [docs/25-harness-evals-selflearning.md](https://gif.kunjshah.in/docs/25-harness-evals-selflearning) | Eval harness v2 (real-mode, ablations, metrics, cost budgets) and the self-learning loop: track outcomes → reinforce/decay lessons → inject |
-| 30 | [docs/30-self-improvement.md](https://gif.kunjshah.in/docs/30-self-improvement) | Skills, curated memory, session search, reflection, and the gated recursive `gif improve` loop |
-| 31 | [docs/31-image-paste.md](https://gif.kunjshah.in/docs/31-image-paste) | Clipboard image paste, drops, `/paste`, normalisation |
-| 32 | [docs/32-token-attention-leverage-parity.md](https://gif.kunjshah.in/docs/32-token-attention-leverage-parity) | MiniMax-style token/attention/leverage layers (tool search, `run_code`, coordinator tasks, plugin packages) and Claude Code parity (CLAUDE.md, hooks, custom commands, headless) |
-| 33 | [docs/33-ide-integration.md](https://gif.kunjshah.in/docs/33-ide-integration) | Editor integration: `gif acp` (Agent Client Protocol subset over stdio) with streamed updates, diffs, permission requests and a reference client |
-| 26 | [docs/26-opencode-tui-refinement.md](https://gif.kunjshah.in/docs/26-opencode-tui-refinement) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
-| 27 | [docs/27-opencode-tui-parity.md](https://gif.kunjshah.in/docs/27-opencode-tui-parity) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
-| 28 | [docs/28-staging-spotlight-queue.md](https://gif.kunjshah.in/docs/28-staging-spotlight-queue) | Prompt coordination: staging area for multiple files, Ctrl+K Spotlight (commands/files/models/sessions), queued sends while running |
-
-## Repo layout (target — see 04-lld.md §2)
+## Architecture
 
 ```
-cmd/GIF/          CLI entrypoint (run agent, serve MCP, eval, sleep-cycle)
+cmd/gif/               CLI entrypoint (run agent, serve MCP, eval, sleep, acp)
 internal/
-  agent/               loop, patterns (ReAct/plan-execute/reflect), orchestration
+  agent/               ReAct loop, plan/execute/reflect patterns, budgets
   llm/                 provider clients + fake LLM for offline tests
   mcp/                 MCP client + coding-tools MCP server
   a2a/                 Agent Card + delegation (lite)
-  tools/               native coding tools (behind the same interface as MCP)
-  context/             memory, compaction, scratchpad files
-  config/              gif.yaml per-repository profiles
-  rag/                 indexer, retriever, code graph
+  tools/               native coding tools (same interface as MCP)
+  config/              gif.yaml per-repository profiles, auth store
+  rag/                 indexer, retriever, embeddings
   guard/               policy engine, sandbox, approvals, secret redaction
-  heal/                checkpointing, retry policy, sleep-time consolidation
-  eval/                golden-task runner, metrics, ablation flags
-  obs/                 structured logging, tracing, run store
-  store/               SQLite persistence (runs, traces, lessons)
+  heal/                checkpointing, retry policy, sleep consolidation
+  learn/               lessons, scoring, memory
+  store/               append-only run store (transcripts, audit, usage)
+  coord/               background task manager (queue, budgets, resume)
+  tui/                 Bubble Tea screens (compose, run, session)
 evals/tasks/           golden coding tasks with verifiable checks
-docs/                  this documentation set (local-only; published on the site)
+site/                  the project website (Next.js)
 ```
 
-## Status
+## Development
 
-- [x] Ideation, proposal, SRS, HLD, LLD, roadmap (this docs set)
-- [x] Walking skeleton: interfaces + fake-LLM loop that compiles (`go build ./...`)
-- [x] **Phase 1 EOD release (gif 0.1.0):** working agent — ReAct loop with budgets +
-  verifiable stop, policy-gated native tools, checkpoint/restore, JSONL run
-  transcripts/audit, OpenAI-compatible real-LLM client + scripted FakeLLM,
-  MCP stdio client+server, `eval` harness passing `demo-fixadd` (native **and** MCP)
-- [x] **gif 0.2.0:** multi-provider registry (OpenAI/OpenRouter/Claude/Gemini/Grok/
-  Groq/Mistral-France/DeepSeek/Qwen/GLM/Kimi/Sarvam-India/local — `gif providers`),
-  Bubble Tea TUI (`-tui`, OpenCode/Crush stack: compose + live run screens),
-  voice in/out (`-voice` dictation STT, `-speak`/Ctrl+T TTS; OpenAI-compat or
-  Sarvam), vision attach (`-image`, TUI drop/paste/Ctrl+V, `:attach`)
-- [x] **gif 0.3.0:** OpenTUI-pattern TUI (flex sidebar, sticky ScrollBox, Textarea,
-  Select pickers, diff coloring, Ctrl+P palette), slash commands everywhere
-  (`/help /provider /model /models /attach /speak /voice /run /exit`… in TUI,
-  palette, and plain `gif run` REPL), Ollama-first-class (`gif models`, native
-  `/api/tags`, `OLLAMA_HOST`, `/v1` chat — verified live)
-- [x] **gif 0.4.0:** RAG-lite `code_context` tool + `gif index`, sleep-time
-  consolidation (`gif sleep` → lessons injected into future runs), plan-and-execute
-  (`gif run -plan`), A2A-lite (`gif serve-a2a` / `gif delegate` / `gif a2a-card`),
-  checker-output feedback + loop-block escalation + verify-after-turn (all
-  live-verified against local Ollama models)
-- [x] **gif 0.4.1:** `gif doctor` connection/environment diagnostics (key presence,
-  endpoint+model verification, embedding-model guard, stale-binary, ffmpeg, TTY,
-  workspace/checker) + docs/17 provider connection guide
-- [x] **gif 0.5.0:** OpenCode-style TUI refinement — Transcript/Changes/Session tabs,
-  ScrollBox follow/paused, search (`/`, ctrl+f), debug console (`` ` ``), prompt
-  autocomplete + history + model picker, welcome logo, toasts, Session sidebar with
-  TODO (plan steps) + FILES (changed files) panels (docs/18)
-- [x] **gif 0.6.0:** persistent session prompt — the Task box stays docked in the
-  run screen across submits (queue-while-running, focus returns after Done,
-  multi-task sessions with conversation history), replacing compose→run programs
-- [x] **gif 0.6.1:** `edit_file` surgical-edit tool (native + MCP, checkpointed);
-  live-verified Liquid LFM3-1.7B head-to-head vs OpenCode on demo-fixadd (docs/19)
-- [x] **gif 0.11.0:** staging area (multiple files sent with next task), Ctrl+K Spotlight palette, queued sends while a run is active (docs/28)
-- [x] **gif 0.10.0:** OpenCode TUI parity — session rail, model/provider picker dialogs in the session screen, `@file` mentions with frecency, `?` keybinds help (docs/27)
-- [x] **gif 0.9.1:** TUI refinement toward OpenCode — centered welcome prompt with provider·model footer, full-width user message blocks, cwd footer chip, sidebar diff stats (+/−) (docs/26)
-- [x] **gif 0.9.0:** harness/evals + self-learning — eval v2 (real-model mode, ablations, per-task tokens/cost/time metrics, JSON reports, `-learn`), golden suite at 7 scripted cards, lesson outcome scoring (reinforce/decay/prune), cost budgets (`-max-usd`) (docs/25)
-- [x] **gif 0.8.0:** multi-provider upgrade — 28-provider registry (incl. Azure/GitHub/HF/local servers), `gif auth` key store, model catalog with context/capabilities/pricing in `gif models`, doctor key-source detection (docs/24)
-- [x] **gif 0.7.0:** hardening batch — `-tui` idle-start fix, symlink-safe sandbox,
-  transcript secret redaction, transient LLM retry, empty-response guard, context
-  compaction (`GIF_CONTEXT_TOKENS`), recorder cleanup, no-checker warning, RAG cap;
-  remaining roadmap in docs/20
-- [x] **post-0.7.0 batch (unreleased):** provider registry expanded (Azure/Together/
-  Fireworks/Cerebras/Perplexity/Cohere/GitHub Models/Hugging Face/vLLM/llama.cpp/
-  LiteLLM + xAI host fix), SSE streaming into the TUI transcript, `gif sessions`
-  + `gif run -resume`, optional `gif.yaml` repo profiles, `gif privacy` (docs/23),
-  interactive TUI approvals for policy `Ask`, `/plan` in the session screen, and
-  a 4-task golden eval suite (see [CHANGELOG.md](CHANGELOG.md))
-- [x] **post-0.7.0 batch 2 (unreleased):** git-backed checkpoints, hybrid
-  embeddings + gopls context for `code_context`, MCP streamable HTTP and A2A SSE
-  streaming, external MCP plugin servers via `gif.yaml`, worktree-isolated
-  delegated agents, `gif update -check` and cosign-signed releases
-- [ ] Phases 2–7 (healing L2/L4 experiments, RAG, supervisor/A2A-lite, sleep cycle,
-  full ablations) — see docs/10-roadmap-risks-timeline.md
+Requires Go ≥ 1.27.
 
-## Install & run
-
-**End users (no Go needed):** download the archive for your OS from
-[Releases](https://github.com/KunjShah95/gif/releases), unzip, put `gif`
-(`gif.exe` on Windows) on your PATH. **Go users:**
-`go install github.com/KunjShah95/gif/cmd/gif@latest`. **From source:**
-`git clone` → `go build -o gif ./cmd/gif`. Full guide: [docs/21](https://gif.kunjshah.in/docs/21-install-and-run).
-
-```powershell
-# First run with a local model (free, offline):
-ollama pull qwen3.5-coder:latest
-gif doctor -provider ollama -model qwen3.5-coder:latest   # verify connection/models first
-cd C:\path\to\your-repo
-gif run -tui -provider ollama -model qwen3.5-coder:latest # type task -> Enter -> type next task -> Enter
-# Cloud models: set the provider key env first (docs/17), e.g.
-# $env:DEEPSEEK_API_KEY="..."; gif run -provider deepseek -model deepseek-chat -task "Fix the failing tests"
-```
-
-### Developer quick check
-
-```powershell
+```bash
 go build ./... && go vet ./... && go test ./...
-gif eval -tasks evals/tasks        # demo-fixadd PASS (add -mcp for MCP subprocess)
-gif providers                      # provider registry (US/China/EU/India/local)
-gif sessions                       # past runs in this workspace (resume with -resume)
-gif privacy                        # where data lives + what leaves the device
-gif update -check                  # compare with the latest GitHub release
+gif eval -tasks evals/tasks        # scripted suite; add -mcp for MCP subprocess
 ```
 
-## Verify the skeleton
+No API key is needed for tests or the scripted evals - they run against a
+deterministic fake LLM, so CI is free and offline. For real runs use
+`-provider NAME -model NAME` or the provider env variables.
 
-```powershell
-go build ./...
-go vet ./...
-go test ./...
-```
+## Privacy
 
-Requires Go ≥ 1.27 (Bubble Tea deps). No API key needed for tests/evals —
-they run against a deterministic fake LLM so CI is free and offline.
-Real runs: `gif providers`, then `-provider NAME -model NAME` or env vars.
+No account, no telemetry, no analytics SDK, no crash upload and no cloud sync.
+Runs, checkpoints, indexes and lessons stay in `.gif/` in your workspace; only
+the provider you choose receives your prompts. `gif privacy` prints the details.
+
+## License
+
+[MIT](LICENSE) © 2026 Kunj Shah

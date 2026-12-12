@@ -35,6 +35,34 @@ func (m Model) extraKey(k string) (Model, tea.Cmd, bool) {
 		}
 		m.activeBox().Reveal(m.matches[m.matchIdx])
 		return m, nil, true
+	case "{", "}":
+		if m.tabs.Index == tabSession {
+			return m, nil, false
+		}
+		d := 1
+		if k == "{" {
+			d = -1
+		}
+		if _, ok := m.activeBox().SelectFold(d); ok {
+			return m, nil, true
+		}
+		return m, nil, false
+	case "z":
+		if m.tabs.Index != tabSession && m.activeBox().ToggleSelectedFold() {
+			return m, nil, true
+		}
+		return m, nil, false
+	case "e", "w":
+		if m.tabs.Index != tabSession {
+			if n := m.activeBox().SetAllFolds(k == "w"); n > 0 {
+				verb := "expanded"
+				if k == "w" {
+					verb = "collapsed"
+				}
+				return m, m.showToast(fmt.Sprintf("%s %d block(s)", verb, n), false), true
+			}
+		}
+		return m, nil, false
 	case "esc":
 		if len(m.matches) > 0 { // first esc clears search results
 			m.matches, m.query = nil, ""
@@ -113,7 +141,12 @@ func (m Model) onMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if i := m.tabs.IndexAt(msg.X, mainW); i >= 0 {
 				m.tabs.Index = i
 				m.focus = focusContent
+				return m, nil
 			}
+		}
+		// Click a foldable block (run_code trace, task progress) to toggle it.
+		if row, ok := m.foldRowAt(msg.X, msg.Y, mainW); ok {
+			m.activeBox().ToggleFoldAt(row)
 		}
 	}
 	return m, nil

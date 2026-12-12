@@ -9,12 +9,12 @@ import { SITE_URL } from "@/lib/site";
 export const metadata: Metadata = {
   title: "Docs: architecture, agent loop, self-healing and evals",
   description:
-    "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap. Copy any doc straight into your LLM.",
+    "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, evaluation, providers, self-improvement, editor integration and roadmap. Copy any doc straight into your LLM.",
   alternates: { canonical: "/docs" },
   openGraph: {
     title: "GIF Docs: architecture, agent loop, self-healing and evals",
     description:
-      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap.",
+      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, evaluation, providers, self-improvement, editor integration and roadmap.",
     url: "/docs",
     images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: "GIF documentation" }],
   },
@@ -22,7 +22,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "GIF Docs: architecture, agent loop, self-healing and evals",
     description:
-      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap.",
+      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, evaluation, providers, self-improvement, editor integration and roadmap.",
     images: ["/opengraph-image"],
   },
 };

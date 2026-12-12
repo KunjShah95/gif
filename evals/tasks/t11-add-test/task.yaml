@@ -1,4 +1,4 @@
 goal: validate.go has an untested branch. Add tests in validate_test.go so every statement in validate.go is covered. Do not change validate.go.
-checker: sh check.sh
+checker: go run ./checker
 script: script.json
 max_turns: 10

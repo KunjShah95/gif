@@ -5,6 +5,22 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-12
+
+### Added
+- `gif update` now installs the latest release: it downloads the archive for the current OS/arch, verifies its sha256 against the release `checksums.txt`, and replaces the running binary (`-check` only reports, `-y` skips the prompt, `-force` reinstalls). The same flow is exposed as `/update` in the TUI and REPL.
+- **Collapsible TUI blocks:** `run_code` traces and `task_progress` events render as foldable transcript blocks (`{`/`}` select, `z` toggle, `e`/`w` expand/collapse all, or click); the expanded trace lists every inner call with args, duration and error instead of counting the tail away.
+
+- **Self-improvement loop:** `gif improve` now mines real usage into a bounded *needs* brief (`-needs`) that steers both proposals and its own instruction rewrite; grows the eval suite from recurring failures and repeated passes (`-mine`, `-mine-passing`); explores archived earlier states every Nth round (`-explore`) while always ending on the global best; tries several candidates per round (`-beam`); re-confirms marginal one-task gains before keeping them (`-stable`); runs each card k times as independent trials (`-repeat`); and reports its state with `-status`. It never optimizes against held-out or quarantined cards (`-split`, default dev).
+- **Auto-learn:** after each run, `auto_learn: true` in `gif.yaml` (or `GIF_AUTO_LEARN=1`) consolidates sleep lessons and mines golden cards locally, with no model calls; the gated, model-spending improver stays scheduled (`gif improve -real -mine -if-due 24h`).
+- **Sandbox container fallback:** when no OS sandbox primitive exists (e.g. Windows), a running docker/podman is used with the work dir as the only mount, the network off and a read-only root filesystem; the self-test now proves the sandbox both runs a command and blocks an outside write.
+- **Eval portability:** every card checker is now Go or a cross-platform command (no POSIX `sh`), so the suite runs on Windows, macOS and Linux; `gif eval -repeat k -quarantine-flaky` appends flaky cards to `quarantine.txt`, and `gif evaltable` shows seconds per task.
+
+### Fixed
+- Sleep consolidation no longer counts the same run again on every pass: `Uses` is backed by a per-run `sources` ledger, so the prune threshold reflects distinct runs.
+- `gif improve` no longer trains on held-out cards, which leaked the only clean measurement into the improvement signal.
+- The learning-loop end-to-end test used a POSIX-only checker and burned its turn budget on Windows.
+
 ## 0.12.0 - 2026-12-11
 
 ### Added

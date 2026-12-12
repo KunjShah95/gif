@@ -28,6 +28,7 @@ type tableRow struct {
 	Config, Mode              string
 	Tasks, Pass               int
 	Turns, Tokens, Tau        float64
+	Secs                      float64 // mean wall-clock seconds per task
 	CostUSD                   float64
 	Recovered, Failed         int
 	CostPerSuccess, PassRatio float64
@@ -69,6 +70,7 @@ func summarize(r evalReport) tableRow {
 		row.Turns += float64(x.Turns)
 		row.Tokens += float64(x.TokensIn + x.TokensOut)
 		row.Tau += x.Tau
+		row.Secs += x.DurationSec
 		row.Cached += float64(x.CachedIn)
 		row.CostUSD += x.CostUSD
 		if x.Pass {
@@ -82,6 +84,7 @@ func summarize(r evalReport) tableRow {
 		row.PassRatio = float64(row.Pass) / float64(row.Tasks)
 		row.Lo, row.Hi = wilson(row.Pass, row.Tasks)
 		row.Turns /= float64(row.Tasks)
+		row.Secs /= float64(row.Tasks)
 	}
 	if row.Pass > 0 {
 		row.CostPerSuccess = row.CostUSD / float64(row.Pass)
@@ -111,8 +114,8 @@ func renderTable(reports []evalReport) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | Δ pass vs baseline |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | s/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | Δ pass vs baseline |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range rows {
 		delta := "—"
 		if bs, ok := base[r.Mode]; ok && r.Config != "baseline" {
@@ -128,8 +131,8 @@ func renderTable(reports []evalReport) string {
 		if r.Pass > 0 && r.CostUSD > 0 {
 			cps = fmt.Sprintf("$%.4f", r.CostPerSuccess)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
-			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, delta)
+		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
+			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Secs, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, delta)
 	}
 	for _, r := range rows {
 		if r.Tasks > 0 && r.Tasks < 20 {
@@ -324,6 +327,35 @@ func renderGate(rows []gateRow) string {
 	return b.String()
 }
 
+// appendQuarantine adds ids to the quarantine file (one per line, deduped,
+// keeping existing comments and entries). filterCards reads the same format.
+func appendQuarantine(path string, ids []string) error {
+	existing := map[string]bool{}
+	var b strings.Builder
+	if data, err := os.ReadFile(path); err == nil {
+		b.Write(data)
+		if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+			b.WriteString("\n")
+		}
+		for _, ln := range strings.Split(string(data), "\n") {
+			if i := strings.Index(ln, "#"); i >= 0 {
+				ln = ln[:i]
+			}
+			if ln = strings.TrimSpace(ln); ln != "" {
+				existing[ln] = true
+			}
+		}
+	}
+	for _, id := range ids {
+		if existing[id] {
+			continue
+		}
+		fmt.Fprintf(&b, "%s  # flaky (auto-quarantined)\n", id)
+		existing[id] = true
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
+}
+
 // filterCards applies -split (dev|heldout|all) and the quarantine list
 // (evals/quarantine.txt: one card id per line, # comments). Quarantined cards
 // are flaky and excluded unless include is set.
@@ -366,6 +398,7 @@ type repeatStats struct {
 	Cards      int
 	PassAt1    float64
 	PassAtK    float64
+	PassSE     float64 // cluster-robust standard error of pass@1 across cards
 	Flaky      []string
 	AlwaysFail []string
 }
@@ -378,6 +411,7 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 	}
 	sort.Strings(ids)
 	sum1, anyPass := 0.0, 0
+	var rates []float64
 	for _, id := range ids {
 		rs := runs[id]
 		n, pass := 0, 0
@@ -397,7 +431,9 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 		if n > st.K {
 			st.K = n
 		}
-		sum1 += float64(pass) / float64(n)
+		rate := float64(pass) / float64(n)
+		rates = append(rates, rate)
+		sum1 += rate
 		if pass > 0 {
 			anyPass++
 		}
@@ -411,12 +447,33 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 	if st.Cards > 0 {
 		st.PassAt1 = sum1 / float64(st.Cards)
 		st.PassAtK = float64(anyPass) / float64(st.Cards)
+		// Spread: cards are the independent unit, so the standard error of
+		// pass@1 is the between-card standard deviation over sqrt(cards).
+		if st.Cards > 1 {
+			var sq float64
+			for _, r := range rates {
+				d := r - st.PassAt1
+				sq += d * d
+			}
+			st.PassSE = math.Sqrt(sq/float64(st.Cards-1)) / math.Sqrt(float64(st.Cards))
+		}
 	}
 	return st
 }
 
 func (s repeatStats) String() string {
-	out := fmt.Sprintf("repeat: %d cards × k=%d · pass@1=%.3f · pass@%d=%.3f", s.Cards, s.K, s.PassAt1, s.K, s.PassAtK)
+	out := fmt.Sprintf("repeat: %d cards × k=%d · pass@1=%.3f", s.Cards, s.K, s.PassAt1)
+	if s.PassSE > 0 {
+		lo, hi := s.PassAt1-1.96*s.PassSE, s.PassAt1+1.96*s.PassSE
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > 1 {
+			hi = 1
+		}
+		out += fmt.Sprintf(" ±%.3f (95%% CI %.3f–%.3f)", 1.96*s.PassSE, lo, hi)
+	}
+	out += fmt.Sprintf(" · pass@%d=%.3f", s.K, s.PassAtK)
 	if len(s.Flaky) > 0 {
 		out += "\nflaky (passed some runs, failed others — add to evals/quarantine.txt): " + strings.Join(s.Flaky, ", ")
 	}

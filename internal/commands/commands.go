@@ -1,8 +1,8 @@
 // Package commands implements GIF's slash-command system (OpenTUI
 // command-palette pattern): /help /provider /providers /model /models
 // /attach /image /speak /tts /voice /tools /status /clear /plan /sessions
-// /run /exit. One registry drives the TUI compose screen, the Ctrl+P palette,
-// and the plain-terminal REPL, so behaviour is identical everywhere.
+// /run /update /exit. One registry drives the TUI compose screen, the Ctrl+P
+// palette, and the plain-terminal REPL, so behaviour is identical everywhere.
 package commands
 
 import (
@@ -53,6 +53,9 @@ type Callbacks struct {
 	Restore func(runID string, seq int, apply bool) (string, error)
 	// Cost reports this session's real token/cost totals.
 	Cost func() string
+	// Update checks for and installs a newer gif release, returning a
+	// human-readable summary.
+	Update func() (string, error)
 	// Permissions lists or edits persisted tool rules (args: "" | "allow RULE" | ...).
 	Permissions func(args string) (string, error)
 }
@@ -96,6 +99,7 @@ var All = []Command{
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
 	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
 	{"cost", "explain where to see token/cost totals", "/cost"},
+	{"update", "check for and install the latest gif release", "/update"},
 	{"exit", "quit", "/exit"},
 }
 
@@ -402,6 +406,15 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: cb.Cost()}, nil
 		}
 		return Result{Output: "totals for past runs: gif stats"}, nil
+	case "update":
+		if cb.Update == nil {
+			return Result{Output: "update is not available here; run `gif update` in a terminal"}, nil
+		}
+		out, err := cb.Update()
+		if err != nil {
+			return Result{Output: "update error: " + err.Error()}, nil
+		}
+		return Result{Output: out}, nil
 	default:
 		home, _ := os.UserHomeDir()
 		if c, ok := project.FindCommand(project.LoadCommands(st.Workspace, home), name); ok {

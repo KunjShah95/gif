@@ -278,7 +278,8 @@ func (m *ComposeModel) slashExecute(line string) tea.Cmd {
 			}
 			return "tools: " + strings.Join(names, ", ") + " (native + MCP)"
 		},
-		Clear: func() { m.output.Clear(); m.layout() },
+		Clear:  func() { m.output.Clear(); m.layout() },
+		Update: UpdateHandler,
 	}
 	m.output.Append(headerStyle.Render("› ") + fg(theme.Accent).Render(line))
 	m.layout() // first output leaves the welcome state: widen the Task box

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+
 	"github.com/KunjShah95/gif/internal/plugins"
 	"strings"
 	"testing"
@@ -13,6 +16,55 @@ import (
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/store"
 )
+
+func TestAutoLearnOnPrecedence(t *testing.T) {
+	t.Setenv("GIF_AUTO_LEARN", "0")
+	if autoLearnOn(true) {
+		t.Fatal("env off must win over the profile")
+	}
+	t.Setenv("GIF_AUTO_LEARN", "1")
+	if !autoLearnOn(false) {
+		t.Fatal("env on must win over the profile")
+	}
+	t.Setenv("GIF_AUTO_LEARN", "")
+	if !autoLearnOn(true) || autoLearnOn(false) {
+		t.Fatal("the profile decides when the env is unset")
+	}
+}
+
+func TestAutoLearnMinesLessonsAndCards(t *testing.T) {
+	root := t.TempDir()
+	mkRun := func(id string) {
+		dir := filepath.Join(root, ".gif", "runs", id)
+		ck := filepath.Join(dir, "checkpoints", "001")
+		if err := os.MkdirAll(ck, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		meta := `{"run_id":"` + id + `","task":"Fix Add in add.go"}`
+		if err := os.WriteFile(filepath.Join(dir, "meta.json"), []byte(meta), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ev := `{"kind":"checker","payload":{"command":"go test ./...","pass":false,"output":"--- FAIL: TestAdd"}}`
+		if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(ev+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ck, "add.go"), []byte("package mined\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkRun("20260101-000001-a")
+	mkRun("20260101-000002-b")
+
+	autoLearn(root)
+
+	if _, err := os.Stat(filepath.Join(root, ".gif", "lessons.json")); err != nil {
+		t.Fatalf("lessons were not consolidated: %v", err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(root, ".gif", "mined-cards"))
+	if len(ents) != 1 {
+		t.Fatalf("want one mined card from the recurring failure, got %d", len(ents))
+	}
+}
 
 // stubModel is a real-looking (non-Fake) client: the learning loop is off
 // for *llm.Fake by design, so this exercises the real path.
@@ -43,6 +95,28 @@ func TestLearningLoopEndToEnd(t *testing.T) {
 	if err := learn.CreateSkill(ws, learn.Skill{Name: "fix-go-tests", Description: "fix failing go tests", Body: "1. run go test"}); err != nil {
 		t.Fatal(err)
 	}
+	// A portable checker: `test -s` is POSIX-only and silently fails on
+	// Windows, which used to burn the whole turn budget.
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module check\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := `package check
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSkillSaved(t *testing.T) {
+	b, err := os.ReadFile(".gif/skills/add-table-test/SKILL.md")
+	if err != nil || len(b) == 0 {
+		t.Fatalf("skill not saved: %v", err)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(ws, "checker_test.go"), []byte(check), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	args := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	call := func(name string, v any) llm.Response {
 		return llm.Response{ToolCalls: []llm.ToolCall{{Name: name, Args: args(v)}}}
@@ -58,7 +132,7 @@ func TestLearningLoopEndToEnd(t *testing.T) {
 		{Text: `{"memory":[{"action":"add","scope":"project","text":"run go vet before tests"}],"skills":[],"notes":"x"}`}, // reflection
 	}}
 	res, err := runAgent(context.Background(), runConfig{
-		root: ws, st: st, runID: runID, policy: guard.Policy{Root: ws}, maxTurns: 12, checker: "test -s .gif/skills/add-table-test/SKILL.md",
+		root: ws, st: st, runID: runID, policy: guard.Policy{Root: ws}, maxTurns: 12, checker: "go test ./...",
 	}, model, "fix the failing tests in the calculator")
 	if err != nil {
 		t.Fatal(err)

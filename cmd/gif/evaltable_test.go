@@ -17,13 +17,13 @@ func TestRenderTableLabelsModesAndNullResults(t *testing.T) {
 	mk := func(ablate string, fake bool, pass int) evalReport {
 		r := evalReport{Ablate: ablate, Fake: fake, Model: "m"}
 		for i := 0; i < 4; i++ {
-			r.Results = append(r.Results, evalResult{ID: "t", Pass: i < pass, Turns: 2, TokensIn: 100, TokensOut: 10, Tau: 150, CostUSD: 0.01})
+			r.Results = append(r.Results, evalResult{ID: "t", Pass: i < pass, Turns: 2, TokensIn: 100, TokensOut: 10, Tau: 150, CostUSD: 0.01, DurationSec: 2.5})
 		}
 		r.Results = append(r.Results, evalResult{ID: "skipped", Skip: "no sandbox"})
 		return r
 	}
 	tbl := renderTable([]evalReport{mk("heal", true, 4), mk("", true, 4), mk("", false, 4), mk("heal", false, 2)})
-	for _, want := range []string{"| scripted | baseline | 4/4 |", "| scripted | −heal | 4/4 |", "0 (null)", "| real: m | −heal | 2/4 |", "-2", "$0.0100"} {
+	for _, want := range []string{"| scripted | baseline | 4/4 |", "| scripted | −heal | 4/4 |", "0 (null)", "| real: m | −heal | 2/4 |", "-2", "$0.0100", "2.5"} {
 		if !strings.Contains(tbl, want) {
 			t.Fatalf("missing %q in\n%s", want, tbl)
 		}
@@ -136,6 +136,31 @@ func TestToolSearchAblationChangesWhatTheModelSees(t *testing.T) {
 	}
 }
 
+func TestAppendQuarantineDedupes(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "quarantine.txt")
+	if err := os.WriteFile(p, []byte("# flaky cards\na  # sometimes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendQuarantine(p, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(p)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("a must not be duplicated and the comment kept:\n%s", data)
+	}
+	if !strings.Contains(string(data), "b  # flaky") || !strings.Contains(string(data), "# flaky cards") {
+		t.Fatalf("unexpected file:\n%s", data)
+	}
+	// Idempotent: appending b again changes nothing.
+	if err := appendQuarantine(p, []string{"b"}); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.ReadFile(p); string(again) != string(data) {
+		t.Fatalf("second append changed the file:\n%s", again)
+	}
+}
+
 func TestFilterCardsSplitAndQuarantine(t *testing.T) {
 	dir := t.TempDir()
 	tasks := filepath.Join(dir, "tasks")
@@ -176,6 +201,13 @@ func TestRepeatStatsPassAtKAndFlaky(t *testing.T) {
 	}
 	if math.Abs(st.PassAt1-(1+2.0/3)/3) > 1e-9 || math.Abs(st.PassAtK-2.0/3) > 1e-9 {
 		t.Fatalf("pass@1=%v pass@k=%v", st.PassAt1, st.PassAtK)
+	}
+	// Cluster-robust spread: per-card rates [1, 2/3, 0] → SE ≈ 0.294.
+	if math.Abs(st.PassSE-0.294) > 0.01 {
+		t.Fatalf("pass SE = %v, want ≈0.294", st.PassSE)
+	}
+	if s := st.String(); !strings.Contains(s, "±") || !strings.Contains(s, "95% CI") {
+		t.Fatalf("spread missing from summary: %s", s)
 	}
 	if len(st.Flaky) != 1 || st.Flaky[0] != "flaky" || len(st.AlwaysFail) != 1 || st.AlwaysFail[0] != "broken" {
 		t.Fatalf("%+v", st)

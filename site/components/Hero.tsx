@@ -50,7 +50,7 @@ function Session() {
         <div className="budget-bar">
           <i style={{ width: "28%" }} />
         </div>
-        <p className="session-meta">14.2k of 50k tok · $0.03</p>
+        <p className="session-meta">within the turn budget</p>
       </div>
     </aside>
   );
@@ -98,11 +98,6 @@ export function Hero() {
         >
           <div className="window">
             <div className="window-bar" aria-hidden="true">
-              <span className="dots">
-                <i />
-                <i />
-                <i />
-              </span>
               <span className="window-title">~/gif · interactive session</span>
               <span className="window-model">ollama · qwen3.5-coder</span>
             </div>
@@ -125,7 +120,7 @@ export function Hero() {
             <b>28</b> model providers
           </li>
           <li>
-            <b>6</b> levels of recovery
+            <b>60</b> golden evals
           </li>
           <li>
             <b>0</b> telemetry

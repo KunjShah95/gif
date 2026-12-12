@@ -60,7 +60,7 @@ export function Install() {
               One binary, <em>no runtime.</em>
             </>
           }
-          lede="No Node, no Python, no virtualenv. Grab a release for Windows, macOS or Linux, or build it with Go 1.24+."
+          lede="No Node, no Python, no virtualenv. Grab a release for Windows, macOS or Linux, or build it with Go 1.27+."
         />
 
         <Reveal delay={0.08} className="shell install-shell">

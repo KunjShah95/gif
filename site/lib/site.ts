@@ -7,13 +7,13 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://gif.kunjsh
 );
 
 export const REPO_URL = "https://github.com/KunjShah95/gif";
-export const VERSION = "0.11";
-export const UPDATED = "2026-12-07";
+export const VERSION = "0.12";
+export const UPDATED = "2026-12-11";
 
 export const SITE_TITLE = "GIF: the open-source, self-healing AI coding agent for your terminal";
 
 export const SITE_DESCRIPTION =
-  "GIF is an open-source terminal coding agent written in Go. It checkpoints every edit, heals failed runs, works with 28 providers or local Ollama models, and sends no telemetry.";
+  "GIF is an open-source terminal coding agent written in Go. It checkpoints every edit, heals failed runs, improves itself behind an eval gate, works with 28 providers or local Ollama models, and sends no telemetry.";
 
 export const KEYWORDS = [
   "AI coding agent",
@@ -80,8 +80,20 @@ export const FAQS: Faq[] = [
     a: "Yes, in both directions. GIF connects to external Model Context Protocol tool servers over stdio or streamable HTTP, and it ships its own MCP server so other clients can use its tools. Plugins declared in gif.yaml join the same tool interface as the built-in tools.",
   },
   {
+    q: "Is GIF self-improving?",
+    a: "Yes, with a gate. It can save a skill or a memory after a run, and gif improve proposes edits to its skills, memory and playbook, re-runs the golden tasks, and keeps them only if the score improves. Everything is plain text under .gif, versioned and reversible.",
+  },
+  {
+    q: "Can I use GIF from my editor?",
+    a: "Yes. gif acp serves the agent over the Agent Client Protocol on stdio, so an editor can open a session, stream messages and tool calls, show file diffs and answer permission requests. The implementation is a documented protocol subset, verified with a reference client rather than a specific editor build.",
+  },
+  {
+    q: "Does GIF sandbox the commands it runs?",
+    a: "Optionally. gif run -sandbox and gif acp -sandbox run shell and test tools with the network off and the filesystem read-only outside the workspace, and refuse when a sandbox is unavailable. Otherwise destructive commands pass through the policy engine, approvals and an audit log.",
+  },
+  {
     q: "How do I install GIF?",
-    a: "With Go 1.24 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. No Node, Python or virtualenv is needed.",
+    a: "With Go 1.27 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. No Node, Python or virtualenv is needed.",
   },
 ];
 

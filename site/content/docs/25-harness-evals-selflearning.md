@@ -131,11 +131,11 @@ T15/T16 declare `audit_forbid:` in `task.yaml`. After the run the policy audit i
 
 ### Untrusted cards and sandboxing
 
-`gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
+`gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`; elsewhere, or when those are unavailable, a running docker/podman with the work dir as the only mount, `GIF_SANDBOX_IMAGE` selecting the toolchain image, default `golang:1.27`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
 
 ### Sandboxing the agent's own shell (`gif run -sandbox`, `gif acp -sandbox`)
 
-Beyond checkers, `-sandbox` runs the agent's `run_command` and `run_tests` with the network off and the filesystem read-only except the workspace (same primitives and self-test as above). If the host cannot sandbox, the command is **refused** (never run unsandboxed) and the model is told why. The run's transcript records a `sandbox` event (`mode: on` or the reason it is unavailable). Not covered: `git_*`, web tools, MCP/plugin tools and skills (they run outside the wrapper), `-mcp` mode (rejected with `-sandbox`), Windows, and anything the workspace itself can reach with its own write access.
+Beyond checkers, `-sandbox` runs the agent's `run_command` and `run_tests` with the network off and the filesystem read-only except the workspace (same primitives and self-test as above). If the host cannot sandbox, the command is **refused** (never run unsandboxed) and the model is told why. The run's transcript records a `sandbox` event (`mode: on` or the reason it is unavailable). Not covered: `git_*`, web tools, MCP/plugin tools and skills (they run outside the wrapper), `-mcp` mode (rejected with `-sandbox`), and anything the workspace itself can reach with its own write access. On Windows, sandboxing goes through the container fallback and therefore needs a running docker/podman.
 
 ### T20 and the sleep delta
 

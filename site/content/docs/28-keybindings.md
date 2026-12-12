@@ -11,6 +11,9 @@ then one more key (any unknown key cancels). `?` opens the same list in-app.
 | `tab` / `shift+tab` | cycle focus: content → tabs → prompt |
 | `[` `]` | switch Transcript / Changes / Session tab |
 | `/` | find in transcript (`n`/`N` next/prev) |
+| `{` `}` | select a collapsible block (run_code trace, task progress) |
+| `z` | toggle the selected block (or click it) |
+| `e` / `w` | expand / collapse all blocks |
 | `ctrl+p` or `ctrl+k` | command palette: commands, files, models, sessions, themes |
 | `ctrl+o` | open menu: recent sessions |
 | `alt+↑/↓` or `ctrl+tab` | switch session tab (live sessions, then past runs) |

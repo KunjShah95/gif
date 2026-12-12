@@ -58,6 +58,7 @@ type ProposeInput struct {
 	Meta     string
 	Failures []Failure
 	Journal  []Entry
+	Needs    string // usage-mined brief of recurring real problems (see MineNeeds)
 }
 
 // Improver is the gated, recursive self-improvement loop. Level 1: propose
@@ -76,7 +77,16 @@ type Improver struct {
 	Review      func(ctx context.Context, diff string) bool
 	Rounds      int
 	EvolveAfter int // consecutive rejections before the meta prompt is rewritten (default 2)
-	Out         io.Writer
+	// Confirm re-evaluates a marginal gain (a single extra pass) before
+	// accepting it, so a flaky task cannot drive a permanent self-edit.
+	Confirm bool
+	// Beam is how many candidate proposals are tried per round; the best
+	// scoring one is kept and the rest are rolled back (default 1).
+	Beam int
+	// ExploreEvery, when > 0, branches from an archived earlier state every
+	// Nth round instead of hill-climbing from the best one (default 0 = off).
+	ExploreEvery int
+	Out          io.Writer
 }
 
 // DefaultMeta is the proposer's starting instruction set.
@@ -217,8 +227,25 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 		return nil, fmt.Errorf("baseline eval: %w", err)
 	}
 	im.logf("baseline: %s", base)
+	var arc *stateArchive
+	if im.ExploreEvery > 0 {
+		arc, err = newArchive(im.WS)
+		if err != nil {
+			return nil, err
+		}
+		if err := arc.seed(im.WS, base, fails); err != nil {
+			return nil, err
+		}
+		// Whatever path the search takes, the workspace ends on the best
+		// state ever seen.
+		defer func() {
+			if arc.best >= 0 {
+				_ = arc.load(im.WS, arc.best)
+			}
+		}()
+	}
 	var session []Entry
-	consec := 0
+	consec, explores := 0, 0
 	for r := 1; r <= im.Rounds; r++ {
 		if ctx.Err() != nil {
 			return session, ctx.Err()
@@ -226,42 +253,136 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 		if base.Total > 0 && base.Passed == base.Total && len(fails) == 0 && r > 1 {
 			im.logf("all tasks pass; further gains must come from cost — continuing")
 		}
-		mv := meta.Current
-		e := Entry{Round: len(ReadJournal(im.WS)) + 1, MetaVersion: mv, Before: base, Time: time.Now().UTC().Format(time.RFC3339)}
-		restore := snapshot(im.WS)
-		prop, perr := im.Propose(ctx, ProposeInput{Round: r, Meta: meta.Versions[mv].Text, Failures: fails, Journal: ReadJournal(im.WS)})
-		switch {
-		case perr != nil:
-			e.Reason = "proposer error: " + perr.Error()
-		case prop.Empty():
-			e.Reason, e.Notes = "no proposal", prop.Notes
-		case !im.approved(ctx, prop):
-			e.Notes, e.Reason = prop.Notes, "declined at review"
-		default:
-			e.Notes = prop.Notes
-			e.Applied, e.Refused = Apply(im.WS, prop)
-			if len(e.Applied) == 0 {
-				e.Reason = "nothing applied"
-			}
-		}
-		if e.Reason == "" {
-			after, f2, eerr := im.Eval(ctx)
-			if eerr != nil {
-				e.Reason = "eval error: " + eerr.Error()
-			} else {
-				e.After = after
-				if after.Better(base) {
-					e.Accepted, e.Reason = true, "improved: "+after.String()
-					base, fails = after, f2
-				} else {
-					e.Reason = fmt.Sprintf("no improvement (%s vs %s)", after, base)
+		// roundBase is what this round must beat: the global best normally,
+		// or the archived parent on an exploration round.
+		roundBase, roundFails := base, fails
+		parentID := -1
+		if arc != nil {
+			parentID = arc.items[arc.best].ID
+			if r%im.ExploreEvery == 0 && len(arc.items) > 1 {
+				p := nextParent(arc, explores)
+				explores++
+				if p != parentID {
+					if err := arc.load(im.WS, p); err != nil {
+						return session, err
+					}
+					roundBase, roundFails = arc.items[p].Score, arc.items[p].Failures
+					parentID = p
+					im.logf("round %d: branching from archive #%d (%s) instead of best #%d (%s)", r, p, roundBase, arc.best, base)
 				}
 			}
 		}
-		if !e.Accepted {
-			if err := restore(); err != nil {
-				return session, fmt.Errorf("rollback failed: %w", err)
+		mv := meta.Current
+		e := Entry{Round: len(ReadJournal(im.WS)) + 1, MetaVersion: mv, Before: roundBase, Time: time.Now().UTC().Format(time.RFC3339)}
+		restore := snapshot(im.WS)
+		// One attempt = propose → apply → evaluate → confirm. Attempts always
+		// start from the round's opening state, so Beam can explore several
+		// candidates without them contaminating each other.
+		type attempt struct {
+			e     Entry
+			prop  Proposal
+			after Score
+			fails []Failure
+			keep  bool
+		}
+		runAttempt := func() attempt {
+			a := attempt{e: Entry{Round: e.Round, MetaVersion: mv, Before: roundBase, Time: e.Time}}
+			prop, perr := im.Propose(ctx, ProposeInput{Round: r, Meta: meta.Versions[mv].Text, Failures: roundFails, Journal: ReadJournal(im.WS)})
+			switch {
+			case perr != nil:
+				a.e.Reason = "proposer error: " + perr.Error()
+			case prop.Empty():
+				a.e.Reason, a.e.Notes = "no proposal", prop.Notes
+			case !im.approved(ctx, prop):
+				a.e.Notes, a.e.Reason = prop.Notes, "declined at review"
+			default:
+				a.e.Notes = prop.Notes
+				a.e.Applied, a.e.Refused = Apply(im.WS, prop)
+				if len(a.e.Applied) == 0 {
+					a.e.Reason = "nothing applied"
+				} else {
+					a.prop = prop
+				}
 			}
+			if a.e.Reason != "" {
+				return a
+			}
+			after, f2, eerr := im.Eval(ctx)
+			if eerr != nil {
+				a.e.Reason = "eval error: " + eerr.Error()
+				return a
+			}
+			a.e.After = after
+			// A one-task gain is indistinguishable from a flaky task:
+			// ask for a second opinion before making it permanent.
+			if after.Better(roundBase) && im.Confirm && marginalGain(roundBase, after) {
+				confirm, f3, cerr := im.Eval(ctx)
+				switch {
+				case cerr != nil:
+					a.e.Reason = "confirm eval error: " + cerr.Error()
+					return a
+				case !confirm.Better(roundBase):
+					a.e.After = confirm
+					a.e.Reason = fmt.Sprintf("unstable gain (%s then %s vs %s)", after, confirm, roundBase)
+					return a
+				default:
+					after, f2 = confirm, f3
+					a.e.After = confirm
+				}
+			}
+			if after.Better(roundBase) {
+				a.keep, a.after, a.fails = true, after, f2
+				a.e.Accepted, a.e.Reason = true, "improved: "+after.String()
+			} else {
+				a.e.Reason = fmt.Sprintf("no improvement (%s vs %s)", after, roundBase)
+			}
+			return a
+		}
+		beam := im.Beam
+		if beam <= 0 {
+			beam = 1
+		}
+		var best attempt
+		var seen []string
+		for i := 0; i < beam; i++ {
+			if i > 0 {
+				if err := restore(); err != nil {
+					return session, fmt.Errorf("rollback failed: %w", err)
+				}
+			}
+			a := runAttempt()
+			if a.keep {
+				seen = append(seen, a.after.String())
+				if !best.keep || a.after.Better(best.after) {
+					best = a
+				}
+			} else if a.e.Reason != "" {
+				seen = append(seen, a.e.Reason)
+			}
+			e = a.e
+		}
+		// Return to the round's opening state, then re-apply the winner so
+		// the kept edit is the only surviving change.
+		if err := restore(); err != nil {
+			return session, fmt.Errorf("rollback failed: %w", err)
+		}
+		if best.keep {
+			e = best.e
+			applied, refused := Apply(im.WS, best.prop)
+			if len(applied) == 0 {
+				e.Accepted, e.Reason = false, "winner could not be re-applied; rolled back"
+			} else {
+				e.Applied, e.Refused = applied, refused
+				if arc != nil {
+					if _, aerr := arc.add(im.WS, parentID, r, best.after, best.fails); aerr != nil {
+						return session, aerr
+					}
+				} else {
+					base, fails = best.after, best.fails
+				}
+			}
+		} else if beam > 1 {
+			e.Reason = fmt.Sprintf("no improvement in %d candidate(s): %s", beam, strings.Join(seen, "; "))
 		}
 		meta.Versions[mv].Tried++
 		if e.Accepted {
@@ -277,6 +398,14 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 			verdict = "ACCEPTED"
 		}
 		im.logf("round %d [meta v%d]: %s — %s", r, mv, verdict, e.Reason)
+
+		// Continue from the best state ever seen, whichever branch produced it.
+		if arc != nil {
+			if err := arc.load(im.WS, arc.best); err != nil {
+				return session, err
+			}
+			base, fails = arc.items[arc.best].Score, arc.items[arc.best].Failures
+		}
 
 		// Recursion: judge the current meta prompt, then maybe rewrite it.
 		if mv > 0 && meta.Versions[mv].Tried >= 2 && meta.Versions[mv].rate() < meta.Versions[mv-1].rate() {
@@ -295,6 +424,12 @@ func (im *Improver) Run(ctx context.Context) ([]Entry, error) {
 		saveMeta(im.WS, meta)
 	}
 	return session, nil
+}
+
+// marginalGain reports a gain small enough to be one flaky task rather than a
+// real improvement: a single extra pass.
+func marginalGain(before, after Score) bool {
+	return after.Passed-before.Passed == 1
 }
 
 // approved shows the proposal's diff to Review (if any).

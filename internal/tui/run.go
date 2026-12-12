@@ -59,6 +59,13 @@ type EventMsg struct {
 	TokensOut  int
 	Delta      bool           // a streamed fragment: update the previous entry, don't append
 	LLM        map[string]any // raw payload of a finished llm turn (usage accounting)
+	// Foldable blocks (run_code traces, task progress): Summary is the
+	// collapsed one-liner, Detail the expanded body. Text stays the summary
+	// for the log/console.
+	Fold      bool
+	Collapsed bool
+	Summary   string
+	Detail    string
 }
 
 // DoneMsg ends the run (status done|partial|error). The screen stays open
@@ -171,6 +178,7 @@ type Model struct {
 	sessionNo      int
 	mentionUses    map[string]int
 	mentionIdx     int
+	foldSeq        int    // ids for foldable transcript blocks
 	stream         string // accumulated text of the in-flight streamed reply
 	approval       *approvalState
 	approvalQ      []*approvalState // further approvals waiting behind the visible one
@@ -320,6 +328,30 @@ func (m *Model) activeBox() *ScrollBox {
 		return &m.sessTabs[m.sessTab-1].box
 	}
 	return &m.transcript
+}
+
+// boxTopRow is the screen row of the content Box's top border (header, rail,
+// session tabs, tab strip).
+func (m Model) boxTopRow() int {
+	top := 1 + m.railH()
+	if len(m.sessTabs) > 0 || len(m.live) > 1 {
+		top++
+	}
+	return top + m.tabs.Height()
+}
+
+// foldRowAt maps a mouse position to a content row of the active box, for
+// click-to-toggle on foldable blocks.
+func (m Model) foldRowAt(x, y, mainW int) (int, bool) {
+	if m.tabs.Index == tabSession || x < 1 || x >= mainW-1 {
+		return 0, false
+	}
+	sb := m.activeBox()
+	row := y - m.boxTopRow() - 1
+	if row < 0 || row >= sb.height {
+		return 0, false
+	}
+	return sb.Offset() + row, true
 }
 
 func (m Model) elapsed() time.Duration {
@@ -568,7 +600,15 @@ func (m *Model) onEvent(ev EventMsg) {
 		Logf(LevelDebug, "%s %s", ev.Kind, ansi.Strip(firstLine(ev.Text)))
 		return
 	}
-	if ev.Text != "" {
+	switch {
+	case ev.Fold:
+		m.foldSeq++
+		id := fmt.Sprintf("%s-%d", ev.Kind, m.foldSeq)
+		collapsed, summary, detail := ev.Collapsed, ev.Summary, ev.Detail
+		m.transcript.AppendFold(id, collapsed,
+			func(int) string { return summary },
+			func(int) string { return detail })
+	case ev.Text != "":
 		m.transcript.Append(colorizeDiff(ev.Text))
 	}
 	switch {
@@ -919,6 +959,11 @@ func (m Model) sessionText(w int, heading bool) string {
 	key("pgup/dn", "half page")
 	key("home/end", "top / follow")
 	key("/ ctrl+f", "find · n/N next")
+	if m.transcript.FoldCount() > 0 || m.changes.FoldCount() > 0 {
+		key("{ }", "select block")
+		key("z", "toggle block")
+		key("e/w", "expand/collapse all")
+	}
 	key("wheel", "scroll · click tabs")
 	if !m.running {
 		key("y", "copy final answer")

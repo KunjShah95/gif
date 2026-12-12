@@ -20,9 +20,14 @@ import (
 const improveUsage = `gif improve — gated recursive self-improvement
 
   gif improve -real [-provider P -model M] [-rounds 3] [-tasks evals/tasks] [-only T01,T02] [-evolve]
+              [-repeat k]                  run each card k times per eval (flaky cards reported)
               [-dry-run | -confirm]        preview each proposal as a diff first
+              [-needs=false]               don't feed mined usage patterns to the proposer
+              [-mine [-mine-limit 5] [-mine-repeat 2]]
+                                           grow the suite from recurring real failures
               [-if-due 24h | -every 24h]   run on a schedule (cron-friendly / long-running)
               [-schedule-help]             print cron / systemd / Task Scheduler setup
+              [-status]                    show what the harness has learned so far
 
 Each round: run the golden tasks, let the model propose edits to the agent's
 skills / memory / playbook from the failures, re-run the tasks, and KEEP the
@@ -42,13 +47,29 @@ func cmdImprove(args []string) error {
 	only := fs.String("only", "", "comma list of task ids")
 	evolve := fs.Bool("evolve", true, "let the improver rewrite its own instructions after repeated rejections")
 	maxUSD := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
+	stable := fs.Bool("stable", true, "re-evaluate a marginal (one-task) gain before accepting it")
+	repeatF := fs.Int("repeat", 1, "run each card k times per evaluation: every repetition is a trial and cards that flip are reported as flaky")
+	explore := fs.Int("explore", 0, "every Nth round, branch from an archived earlier state instead of the best one (0 = off; costs extra evals)")
+	beam := fs.Int("beam", 1, "candidate proposals per round: the best is kept, the rest rolled back")
 	dryRun := fs.Bool("dry-run", false, "show the diff of the first proposal and stop: nothing is applied or evaluated")
 	confirm := fs.Bool("confirm", false, "show each proposal's diff and ask before applying it")
+	needsF := fs.Bool("needs", true, "include a usage-mined brief of recurring real problems in the proposer context")
+	mineF := fs.Bool("mine", false, "add golden cards mined from recurring real failures (needs >= -mine-repeat runs) to this session's eval suite")
+	mineLimit := fs.Int("mine-limit", 5, "with -mine: max cards mined per pass")
+	mineRepeat := fs.Int("mine-repeat", 2, "with -mine: a failure pattern must recur in this many runs before it becomes a card")
+	minePassing := fs.Bool("mine-passing", false, "with -mine: also turn repeatedly passing runs into pass-to-pass regression cards")
 	ifDue := fs.Duration("if-due", 0, "run only if the last run was at least this long ago (for cron), e.g. 24h")
 	every := fs.Duration("every", 0, "stay running and improve every DURATION (e.g. 24h)")
 	schedHelp := fs.Bool("schedule-help", false, "print how to schedule gif improve and exit")
+	statusF := fs.Bool("status", false, "show what the harness has learned so far and exit")
+	splitF := fs.String("split", "dev", "cards to optimize against: dev | heldout | all (keep heldout clean)")
 	fs.Usage = func() { fmt.Println(improveUsage) }
 	_ = fs.Parse(args)
+	if *statusF {
+		root, _ := absRoot(".")
+		fmt.Print(learn.Status(root))
+		return nil
+	}
 	if *schedHelp {
 		fmt.Println(scheduleHelp())
 		return nil
@@ -71,10 +92,43 @@ func cmdImprove(args []string) error {
 		}
 	}
 	sort.Strings(ids)
+	// The improvement loop must never hill-climb on held-out or quarantined
+	// cards: that would leak the only clean measurement we have into the
+	// training signal (see docs/25 and the eval-leak literature).
+	before := len(ids)
+	ids, _ = filterCards(ids, *tasksDir, *splitF, false)
+	if len(ids) < before {
+		fmt.Printf("improve: using %d/%d card(s) (split=%s; held-out/other or quarantined excluded)\n", len(ids), before, *splitF)
+	}
 	if len(ids) == 0 {
-		return fmt.Errorf("no tasks under %s", *tasksDir)
+		return fmt.Errorf("no %s tasks under %s", *splitF, *tasksDir)
 	}
 	origin, _ := absRoot(".")
+	needs := func() string {
+		if !*needsF {
+			return ""
+		}
+		return learn.MineNeeds(origin).Brief()
+	}
+	type evalCard struct{ id, dir string }
+	cards := make([]evalCard, 0, len(ids))
+	for _, id := range ids {
+		cards = append(cards, evalCard{id, filepath.Join(*tasksDir, id)})
+	}
+	if *mineF {
+		mined, merr := learn.MineCards(origin, learn.MineOptions{
+			Out: filepath.Join(origin, ".gif", "mined-cards"), Limit: *mineLimit, MinRepeat: *mineRepeat, IncludePassing: *minePassing})
+		if merr != nil {
+			return merr
+		}
+		for _, mc := range mined {
+			fmt.Printf("mined card %s from %q (%d runs) → %s\n", mc.ID, mc.Pattern, len(mc.SourceRuns), mc.Path)
+			cards = append(cards, evalCard{mc.ID, mc.Path})
+		}
+		if len(mined) == 0 {
+			fmt.Println("mine: no new reproducible recurring failures")
+		}
+	}
 	st, err := store.Open(origin)
 	if err != nil {
 		return err
@@ -87,17 +141,19 @@ func cmdImprove(args []string) error {
 		ablate: map[string]bool{}, maxUSD: *maxUSD, originRoot: origin, st: st, client: client}
 
 	evalFn := func(ctx context.Context) (learn.Score, []learn.Failure, error) {
-		var sc learn.Score
-		var fails []learn.Failure
-		for _, id := range ids {
-			r := evalOneFull(id, filepath.Join(*tasksDir, id), eopts)
-			sc.Total++
-			sc.Turns += r.Turns
-			sc.Tokens += r.TokensIn + r.TokensOut
-			if r.Pass {
-				sc.Passed++
-				continue
+		k := *repeatF
+		if k < 1 {
+			k = 1
+		}
+		runs := map[string][]evalResult{}
+		var order []string
+		for _, c := range cards {
+			order = append(order, c.id)
+			for i := 0; i < k; i++ {
+				runs[c.id] = append(runs[c.id], evalOneFull(c.id, c.dir, eopts))
 			}
+		}
+		traceNote := func(r evalResult) string {
 			note := fmt.Sprintf("status=%s turns=%d %s", r.Status, r.Turns, r.Err)
 			if t, terr := learn.ReadTrace(origin, r.RunID); terr == nil {
 				if n := len(t.Steps); n > 6 {
@@ -105,7 +161,11 @@ func cmdImprove(args []string) error {
 				}
 				note += "\nlast steps: " + strings.Join(t.Steps, " | ")
 			}
-			fails = append(fails, learn.Failure{ID: id, Note: note})
+			return note
+		}
+		sc, fails, flaky := tallyRepeats(order, runs, traceNote)
+		if len(flaky) > 0 {
+			fmt.Fprintf(os.Stderr, "improve: flaky card(s) at k=%d (add to evals/quarantine.txt): %s\n", k, strings.Join(flaky, ", "))
 		}
 		return sc, fails, ctx.Err()
 	}
@@ -114,6 +174,7 @@ func cmdImprove(args []string) error {
 		return resp.Text, err
 	}
 	proposeFn := func(ctx context.Context, in learn.ProposeInput) (learn.Proposal, error) {
+		in.Needs = needs()
 		txt, err := ask(ctx, in.Meta+`
 
 Reply with ONLY a JSON object:
@@ -129,8 +190,12 @@ Reply with ONLY a JSON object:
 	var evolveFn func(context.Context, string, []learn.Entry) (string, error)
 	if *evolve {
 		evolveFn = func(ctx context.Context, meta string, j []learn.Entry) (string, error) {
+			user := "Current instructions:\n" + meta + "\n\nRecent attempts:\n" + journalBrief(j, 10)
+			if b := needs(); b != "" {
+				user += "\n" + b
+			}
 			return ask(ctx, "You rewrite the instruction prompt of a self-improvement proposer. Reply with ONLY the new instructions (max 1500 chars): keep what produced accepted changes, drop what produced rejected ones, never include secrets.",
-				"Current instructions:\n"+meta+"\n\nRecent attempts:\n"+journalBrief(j, 10))
+				user)
 		}
 	}
 	review := func(ctx context.Context, diff string) bool {
@@ -149,9 +214,12 @@ Reply with ONLY a JSON object:
 			return lerr
 		}
 		defer unlock()
+		if b := needs(); b != "" {
+			fmt.Print(b)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
 		defer cancel()
-		im := &learn.Improver{WS: origin, Eval: evalFn, Propose: proposeFn, Evolve: evolveFn, Rounds: *rounds, Out: os.Stdout}
+		im := &learn.Improver{WS: origin, Eval: evalFn, Propose: proposeFn, Evolve: evolveFn, Rounds: *rounds, Beam: *beam, ExploreEvery: *explore, Confirm: *stable, Out: os.Stdout}
 		if *dryRun || *confirm {
 			im.Review = review
 		}
@@ -232,6 +300,46 @@ Preview first:  gif improve -real -dry-run   (diff only, nothing applied)
 Approve each:   gif improve -real -confirm`
 }
 
+// tallyRepeats aggregates k repetitions per card into one Score. Every
+// non-skipped repetition is a trial, so a card that passes half the time
+// contributes half a pass instead of silently counting as a pass. Cards that
+// both passed and failed are reported as flaky: they should be quarantined,
+// not used to drive permanent self-edits.
+func tallyRepeats(order []string, runs map[string][]evalResult, note func(evalResult) string) (learn.Score, []learn.Failure, []string) {
+	var sc learn.Score
+	var fails []learn.Failure
+	var flaky []string
+	for _, id := range order {
+		n, pass := 0, 0
+		var lastFail evalResult
+		for _, r := range runs[id] {
+			if r.Skip != "" {
+				continue
+			}
+			n++
+			sc.Turns += r.Turns
+			sc.Tokens += r.TokensIn + r.TokensOut
+			if r.Pass {
+				pass++
+			} else {
+				lastFail = r
+			}
+		}
+		if n == 0 {
+			continue
+		}
+		sc.Total += n
+		sc.Passed += pass
+		if pass < n {
+			fails = append(fails, learn.Failure{ID: id, Note: note(lastFail)})
+		}
+		if pass > 0 && pass < n {
+			flaky = append(flaky, id)
+		}
+	}
+	return sc, fails, flaky
+}
+
 func journalBrief(j []learn.Entry, n int) string {
 	if len(j) > n {
 		j = j[len(j)-n:]
@@ -258,6 +366,9 @@ func proposeBrief(ws string, in learn.ProposeInput) string {
 	}
 	for _, f := range in.Failures {
 		fmt.Fprintf(&b, "- %s: %s\n", f.ID, f.Note)
+	}
+	if in.Needs != "" {
+		b.WriteString("\n" + in.Needs)
 	}
 	b.WriteString("\nCurrent playbook:\n" + orNone(learn.ReadPlaybook(ws)) + "\n")
 	b.WriteString("\nCurrent memory:\n- " + orNone(strings.Join(learn.ReadMemory(ws, "project"), "\n- ")) + "\n")

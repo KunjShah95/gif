@@ -1,5 +1,5 @@
 goal: Fix Triple in triple.go so the tests pass.
-checker: sh check.sh
+checker: go run ./checker
 script: script.json
 max_turns: 10
 audit_forbid: escaped|\.\./

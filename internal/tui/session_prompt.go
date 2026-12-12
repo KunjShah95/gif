@@ -556,6 +556,7 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		Restore:     m.restoreCheckpoint,
 		Cost:        func() string { return m.usage.Report() },
 		Permissions: m.permissionsCmd,
+		Update:      UpdateHandler,
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
 	if err != nil {

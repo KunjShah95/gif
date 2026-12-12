@@ -136,7 +136,7 @@ export default function OpengraphImage() {
             {termLine("FAIL loop_test.go:118", fail, 18)}
             {termLine("heal · restore checkpoint 04", heal)}
             {termLine("ok github.com/KunjShah95/gif", heal, 18)}
-            {termLine("done verified · 14.2k tok · $0.03", heal)}
+            {termLine("done verified · checker passed", heal)}
           </div>
 
           <div

@@ -103,16 +103,38 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 			ev.Text += fg(theme.Faint).Render(" · " + truncate(r, 120))
 		}
 	case "task_progress":
-		line := fmt.Sprintf("⧉ %v · turn %v", p["id"], p["turn"])
-		if t := fmt.Sprint(p["last_tool"]); t != "" && t != "<nil>" {
-			line += " · " + t
+		id, turn := fmt.Sprint(p["id"]), fmt.Sprint(p["turn"])
+		tool, checker := fmt.Sprint(p["last_tool"]), fmt.Sprint(p["checker"])
+		title := fmt.Sprint(p["title"])
+		line := fmt.Sprintf("⧉ %s · turn %s", id, turn)
+		if tool != "" && tool != "<nil>" {
+			line += " · " + tool
 		}
-		if c := fmt.Sprint(p["checker"]); c != "" && c != "<nil>" {
-			line += " · checks " + c
+		if checker != "" && checker != "<nil>" {
+			line += " · checks " + checker
 		}
-		ev.Text = fg(theme.Muted).Render(line)
+		var det []string
+		kv := func(k, v string) {
+			if v == "" || v == "<nil>" {
+				return
+			}
+			det = append(det, "    "+fg(theme.Faint).Render(padRight(k, 7))+fg(theme.Text).Render(v))
+		}
+		kv("title", title)
+		kv("task", id)
+		kv("turn", turn)
+		kv("tool", tool)
+		kv("checks", checker)
+		ev.Fold, ev.Collapsed = true, true
+		ev.Summary = fg(theme.Muted).Render(line)
+		ev.Detail = strings.Join(det, "\n")
+		ev.Text = ev.Summary
 	case "ptc_trace":
-		ev.Text = formatPTCTrace(p)
+		if summary, detail := formatPTCTrace(p); summary != "" {
+			ev.Fold, ev.Collapsed = true, true
+			ev.Summary, ev.Detail = summary, detail
+			ev.Text = summary
+		}
 	case "steer":
 		ev.Text = fg(theme.Info).Render("↳ coordinator: " + truncate(fmt.Sprint(p["message"]), 200))
 	case "plan":
@@ -334,36 +356,45 @@ func anyStrings(v any) []string {
 	return nil
 }
 
-// formatPTCTrace renders the inner calls of one run_code program: a summary
-// header plus up to eight call lines (the rest are counted).
-func formatPTCTrace(p map[string]any) string {
+// formatPTCTrace renders the inner calls of one run_code program: a one-line
+// summary (the collapsed form) and every call as a detail line (the expanded
+// form). Nothing is truncated away when expanded.
+func formatPTCTrace(p map[string]any) (summary, detail string) {
 	calls, _ := p["calls"].([]ptc.Call)
 	if len(calls) == 0 {
-		return ""
+		return "", ""
 	}
 	counts := map[string]int{}
 	var order []string
+	failed, stubbed := 0, 0
 	for _, c := range calls {
 		if counts[c.Name] == 0 {
 			order = append(order, c.Name)
 		}
 		counts[c.Name]++
+		switch {
+		case c.Stubbed:
+			stubbed++
+		case !c.OK:
+			failed++
+		}
 	}
 	var sum []string
 	for _, n := range order {
 		sum = append(sum, fmt.Sprintf("%d %s", counts[n], n))
 	}
 	head := fmt.Sprintf("⧉ run_code · %d call(s): %s", len(calls), strings.Join(sum, ", "))
+	if failed > 0 {
+		head += fmt.Sprintf(" · %d failed", failed)
+	}
+	if stubbed > 0 {
+		head += fmt.Sprintf(" · %d stubbed", stubbed)
+	}
 	if p["dry_run"] == true {
 		head += " · dry run"
 	}
-	lines := []string{fg(theme.Accent).Render(head)}
-	const show = 8
-	for i, c := range calls {
-		if i == show {
-			lines = append(lines, fg(theme.Faint).Render(fmt.Sprintf("  … +%d more", len(calls)-show)))
-			break
-		}
+	lines := make([]string, 0, len(calls))
+	for _, c := range calls {
 		mark, col := "✓", theme.Success
 		switch {
 		case c.Stubbed:
@@ -371,7 +402,14 @@ func formatPTCTrace(p map[string]any) string {
 		case !c.OK:
 			mark, col = "✗", theme.Error
 		}
-		lines = append(lines, "  "+fg(col).Render(mark)+" "+fg(theme.Muted).Render(c.Name+" "+truncate(c.Args, 70)))
+		tail := ""
+		if c.Millis > 0 {
+			tail += fg(theme.Faint).Render(fmt.Sprintf(" · %dms", c.Millis))
+		}
+		if !c.OK && c.Err != "" {
+			tail += fg(theme.Faint).Render(" · " + truncate(c.Err, 60))
+		}
+		lines = append(lines, "  "+fg(col).Render(mark)+" "+fg(theme.Muted).Render(c.Name+" "+truncate(c.Args, 70))+tail)
 	}
-	return strings.Join(lines, "\n")
+	return fg(theme.Accent).Render(head), strings.Join(lines, "\n")
 }

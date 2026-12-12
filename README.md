@@ -22,17 +22,17 @@ self-healing ( incl. a *sleep-time consolidation* cycle) · self-improvement
 > reliable, safer, and cheaper — by implementing the agent loop, tool protocol,
 > recovery, and evaluation harness ourselves in Go, and measuring what actually helps?*
 
-![GIF — the coding agent that heals itself](docs/assets/og-image.png)
+![GIF — the coding agent that heals itself](assets/og-image.png)
 
 ## Screenshots
 
-![GIF session demo — type a task, watch it run in the transcript, session panel alongside](docs/assets/gif-demo.gif)
+![GIF session demo — type a task, watch it run in the transcript, session panel alongside](assets/gif-demo.gif)
 
-**[⬇ Download the GIF demo as .MP4](docs/assets/gif-demo.mp4)** · Make your own in the [MotionLaunch studio](launchvideo/index.html) (Download .MP4 button)
+**[⬇ Download the GIF demo as .MP4](assets/gif-demo.mp4)** · Make your own in the [MotionLaunch studio](launchvideo/index.html) (Download .MP4 button)
 
 | Compose | Run transcript | Session panel | Doctor |
 |---|---|---|---|
-| ![Compose welcome](docs/assets/gif-compose.png) | ![Run transcript with tools, code block and checker](docs/assets/gif-run.png) | ![Session panel: TODO + FILES](docs/assets/gif-session.png) | ![gif doctor checks](docs/assets/gif-doctor.png) |
+| ![Compose welcome](assets/gif-compose.png) | ![Run transcript with tools, code block and checker](assets/gif-run.png) | ![Session panel: TODO + FILES](assets/gif-session.png) | ![gif doctor checks](assets/gif-doctor.png) |
 
 **MotionLaunch** (`launchvideo/`): make your own launch film for GIF (or any
 product) — browse prompt cards, fill a template's fields, preview on canvas,
@@ -43,40 +43,42 @@ export WebM/PNG, or copy the generated agent prompt/SKILL.md. Run
 
 ## Read in this order
 
+The design docs are published at [gif.kunjshah.in/docs](https://gif.kunjshah.in/docs); the table links there. The `docs/` source directory is intentionally not tracked in git.
+
 | # | Doc | What it answers |
 |---|-----|-----------------|
-| 1 | [docs/01-ideation-and-proposal.md](docs/01-ideation-and-proposal.md) | Title, problem, objectives, scope in/out, novelty, why Go |
-| 2 | [docs/02-requirements-srs.md](docs/02-requirements-srs.md) | Functional / non-functional requirements, use cases |
-| 3 | [docs/03-hld.md](docs/03-hld.md) | High-level architecture, containers, protocols, tech choices |
-| 4 | [docs/04-lld.md](docs/04-lld.md) | Low-level design: packages, Go interfaces, state machines, schemas |
-| 5 | [docs/05-agent-loop-and-patterns.md](docs/05-agent-loop-and-patterns.md) | ReAct loop, stop conditions, context engineering, orchestration patterns |
-| 6 | [docs/06-self-healing-improving-efficiency.md](docs/06-self-healing-improving-efficiency.md) | Retries, checkpoints, sleep-time healing, lessons memory, efficiency levers |
-| 7 | [docs/07-rai-guardrails-security.md](docs/07-rai-guardrails-security.md) | Sandbox, permissions, prompt-injection defence, audit, HITL |
-| 8 | [docs/08-rag-and-graphrag.md](docs/08-rag-and-graphrag.md) | Codebase index, retrieval, GraphRAG-lite |
-| 9 | [docs/09-evaluation-and-observability.md](docs/09-evaluation-and-observability.md) | Golden tasks, metrics, ablations, tracing |
-| 10 | [docs/10-roadmap-risks-timeline.md](docs/10-roadmap-risks-timeline.md) | Phased build plan, milestones, risks, fallback scopes A/B/C |
-| 11 | [docs/11-golden-tasks.md](docs/11-golden-tasks.md) | The evaluation task suite (v1) |
-| 12 | [docs/12-landscape-positioning.md](docs/12-landscape-positioning.md) | 2026 landscape (Freebuff, Claude Code, OpenCode, Codex, Command Code, China/US/EU models) & where GIF stands |
-| 13 | [docs/13-terminal-agents-survey.md](docs/13-terminal-agents-survey.md) | Terminal agents checked on this machine + GitHub (OpenCode, Crush, Codex, Gemini/Qwen CLI, Aider, Goose…) |
-| 14 | [docs/14-providers-voice-vision.md](docs/14-providers-voice-vision.md) | Multi-provider registry (OpenRouter/Gemini/Grok/Mistral/China/Sarvam…), TTS/STT voice, image attach, Bubble Tea TUI |
-| 15 | [docs/15-opentui-slash-ollama.md](docs/15-opentui-slash-ollama.md) | OpenTUI patterns mapped to GIF's TUI, slash commands (REPL/TUI/palette), Ollama support |
-| 16 | [docs/16-rag-sleep-a2a-plan.md](docs/16-rag-sleep-a2a-plan.md) | RAG-lite `code_context`, sleep lessons, plan-and-execute (`-plan`), A2A-lite (`serve-a2a`/`delegate`) |
-| 17 | [docs/17-providers-how-to-connect.md](docs/17-providers-how-to-connect.md) | Step-by-step provider connection (env keys per provider, Ollama, custom endpoints, troubleshooting) + `gif doctor` |
-| 18 | [docs/18-opencode-ui-inspirations.md](docs/18-opencode-ui-inspirations.md) | OpenCode GitHub TUI anatomy (packages/tui) → GIF equivalents: tabs, sidebar TODO/FILES, prompt autocomplete/history, dialogs→pickers, theme |
-| 19 | [docs/19-liquid-model-tests.md](docs/19-liquid-model-tests.md) | Live head-to-head: GIF vs OpenCode with Liquid LFM3-1.7B on demo-fixadd; `edit_file` adoption |
-| 20 | [docs/20-roadmap-improvements.md](docs/20-roadmap-improvements.md) | 0.7.0 hardening batch + prioritized roadmap (approvals UI, streaming, git checkpoints, full eval suite…) |
-| 21 | [docs/21-install-and-run.md](docs/21-install-and-run.md) | Install & run: release binary / `go install` / from source, first-run checklist, config env, updates |
-| 22 | [docs/22-motionlaunch.md](docs/22-motionlaunch.md) | MotionLaunch launch-video platform (modeled on motionvideo.xyz): gallery, templates, studio, skill/MCP — in `launchvideo/` |
-| 23 | [docs/23-local-data-and-privacy.md](docs/23-local-data-and-privacy.md) | Where data lives (all local), what leaves the device, sessions/resume, `gif.yaml` profiles |
-| 24 | [docs/24-multi-provider.md](docs/24-multi-provider.md) | Multi-provider at OpenCode grade: 28-provider registry, auth store (`gif auth`), model catalog (context/caps/cost), key precedence |
-| 25 | [docs/25-harness-evals-selflearning.md](docs/25-harness-evals-selflearning.md) | Eval harness v2 (real-mode, ablations, metrics, cost budgets) and the self-learning loop: track outcomes → reinforce/decay lessons → inject |
-| 30 | [docs/30-self-improvement.md](docs/30-self-improvement.md) | Skills, curated memory, session search, reflection, and the gated recursive `gif improve` loop |
-| 31 | [docs/31-image-paste.md](docs/31-image-paste.md) | Clipboard image paste, drops, `/paste`, normalisation |
-| 32 | [docs/32-token-attention-leverage-parity.md](docs/32-token-attention-leverage-parity.md) | MiniMax-style token/attention/leverage layers (tool search, `run_code`, coordinator tasks, plugin packages) and Claude Code parity (CLAUDE.md, hooks, custom commands, headless) |
-| 33 | [docs/33-ide-integration.md](docs/33-ide-integration.md) | Editor integration: `gif acp` (Agent Client Protocol subset over stdio) with streamed updates, diffs, permission requests and a reference client |
-| 26 | [docs/26-opencode-tui-refinement.md](docs/26-opencode-tui-refinement.md) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
-| 27 | [docs/27-opencode-tui-parity.md](docs/27-opencode-tui-parity.md) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
-| 28 | [docs/28-staging-spotlight-queue.md](docs/28-staging-spotlight-queue.md) | Prompt coordination: staging area for multiple files, Ctrl+K Spotlight (commands/files/models/sessions), queued sends while running |
+| 1 | [docs/01-ideation-and-proposal.md](https://gif.kunjshah.in/docs/01-ideation-and-proposal) | Title, problem, objectives, scope in/out, novelty, why Go |
+| 2 | [docs/02-requirements-srs.md](https://gif.kunjshah.in/docs/02-requirements-srs) | Functional / non-functional requirements, use cases |
+| 3 | [docs/03-hld.md](https://gif.kunjshah.in/docs/03-hld) | High-level architecture, containers, protocols, tech choices |
+| 4 | [docs/04-lld.md](https://gif.kunjshah.in/docs/04-lld) | Low-level design: packages, Go interfaces, state machines, schemas |
+| 5 | [docs/05-agent-loop-and-patterns.md](https://gif.kunjshah.in/docs/05-agent-loop-and-patterns) | ReAct loop, stop conditions, context engineering, orchestration patterns |
+| 6 | [docs/06-self-healing-improving-efficiency.md](https://gif.kunjshah.in/docs/06-self-healing-improving-efficiency) | Retries, checkpoints, sleep-time healing, lessons memory, efficiency levers |
+| 7 | [docs/07-rai-guardrails-security.md](https://gif.kunjshah.in/docs/07-rai-guardrails-security) | Sandbox, permissions, prompt-injection defence, audit, HITL |
+| 8 | [docs/08-rag-and-graphrag.md](https://gif.kunjshah.in/docs/08-rag-and-graphrag) | Codebase index, retrieval, GraphRAG-lite |
+| 9 | [docs/09-evaluation-and-observability.md](https://gif.kunjshah.in/docs/09-evaluation-and-observability) | Golden tasks, metrics, ablations, tracing |
+| 10 | [docs/10-roadmap-risks-timeline.md](https://gif.kunjshah.in/docs/10-roadmap-risks-timeline) | Phased build plan, milestones, risks, fallback scopes A/B/C |
+| 11 | [docs/11-golden-tasks.md](https://gif.kunjshah.in/docs/11-golden-tasks) | The evaluation task suite (v1) |
+| 12 | [docs/12-landscape-positioning.md](https://gif.kunjshah.in/docs/12-landscape-positioning) | 2026 landscape (Freebuff, Claude Code, OpenCode, Codex, Command Code, China/US/EU models) & where GIF stands |
+| 13 | [docs/13-terminal-agents-survey.md](https://gif.kunjshah.in/docs/13-terminal-agents-survey) | Terminal agents checked on this machine + GitHub (OpenCode, Crush, Codex, Gemini/Qwen CLI, Aider, Goose…) |
+| 14 | [docs/14-providers-voice-vision.md](https://gif.kunjshah.in/docs/14-providers-voice-vision) | Multi-provider registry (OpenRouter/Gemini/Grok/Mistral/China/Sarvam…), TTS/STT voice, image attach, Bubble Tea TUI |
+| 15 | [docs/15-opentui-slash-ollama.md](https://gif.kunjshah.in/docs/15-opentui-slash-ollama) | OpenTUI patterns mapped to GIF's TUI, slash commands (REPL/TUI/palette), Ollama support |
+| 16 | [docs/16-rag-sleep-a2a-plan.md](https://gif.kunjshah.in/docs/16-rag-sleep-a2a-plan) | RAG-lite `code_context`, sleep lessons, plan-and-execute (`-plan`), A2A-lite (`serve-a2a`/`delegate`) |
+| 17 | [docs/17-providers-how-to-connect.md](https://gif.kunjshah.in/docs/17-providers-how-to-connect) | Step-by-step provider connection (env keys per provider, Ollama, custom endpoints, troubleshooting) + `gif doctor` |
+| 18 | [docs/18-opencode-ui-inspirations.md](https://gif.kunjshah.in/docs/18-opencode-ui-inspirations) | OpenCode GitHub TUI anatomy (packages/tui) → GIF equivalents: tabs, sidebar TODO/FILES, prompt autocomplete/history, dialogs→pickers, theme |
+| 19 | [docs/19-liquid-model-tests.md](https://gif.kunjshah.in/docs/19-liquid-model-tests) | Live head-to-head: GIF vs OpenCode with Liquid LFM3-1.7B on demo-fixadd; `edit_file` adoption |
+| 20 | [docs/20-roadmap-improvements.md](https://gif.kunjshah.in/docs/20-roadmap-improvements) | 0.7.0 hardening batch + prioritized roadmap (approvals UI, streaming, git checkpoints, full eval suite…) |
+| 21 | [docs/21-install-and-run.md](https://gif.kunjshah.in/docs/21-install-and-run) | Install & run: release binary / `go install` / from source, first-run checklist, config env, updates |
+| 22 | [docs/22-motionlaunch.md](https://gif.kunjshah.in/docs/22-motionlaunch) | MotionLaunch launch-video platform (modeled on motionvideo.xyz): gallery, templates, studio, skill/MCP — in `launchvideo/` |
+| 23 | [docs/23-local-data-and-privacy.md](https://gif.kunjshah.in/docs/23-local-data-and-privacy) | Where data lives (all local), what leaves the device, sessions/resume, `gif.yaml` profiles |
+| 24 | [docs/24-multi-provider.md](https://gif.kunjshah.in/docs/24-multi-provider) | Multi-provider at OpenCode grade: 28-provider registry, auth store (`gif auth`), model catalog (context/caps/cost), key precedence |
+| 25 | [docs/25-harness-evals-selflearning.md](https://gif.kunjshah.in/docs/25-harness-evals-selflearning) | Eval harness v2 (real-mode, ablations, metrics, cost budgets) and the self-learning loop: track outcomes → reinforce/decay lessons → inject |
+| 30 | [docs/30-self-improvement.md](https://gif.kunjshah.in/docs/30-self-improvement) | Skills, curated memory, session search, reflection, and the gated recursive `gif improve` loop |
+| 31 | [docs/31-image-paste.md](https://gif.kunjshah.in/docs/31-image-paste) | Clipboard image paste, drops, `/paste`, normalisation |
+| 32 | [docs/32-token-attention-leverage-parity.md](https://gif.kunjshah.in/docs/32-token-attention-leverage-parity) | MiniMax-style token/attention/leverage layers (tool search, `run_code`, coordinator tasks, plugin packages) and Claude Code parity (CLAUDE.md, hooks, custom commands, headless) |
+| 33 | [docs/33-ide-integration.md](https://gif.kunjshah.in/docs/33-ide-integration) | Editor integration: `gif acp` (Agent Client Protocol subset over stdio) with streamed updates, diffs, permission requests and a reference client |
+| 26 | [docs/26-opencode-tui-refinement.md](https://gif.kunjshah.in/docs/26-opencode-tui-refinement) | TUI refinement toward OpenCode: centered home prompt, prompt-footer model, user blocks, cwd footer chip, sidebar diff stats |
+| 27 | [docs/27-opencode-tui-parity.md](https://gif.kunjshah.in/docs/27-opencode-tui-parity) | OpenCode TUI parity tranche: session rail, model/provider picker dialogs, @file mentions with frecency, `?` keybinds help |
+| 28 | [docs/28-staging-spotlight-queue.md](https://gif.kunjshah.in/docs/28-staging-spotlight-queue) | Prompt coordination: staging area for multiple files, Ctrl+K Spotlight (commands/files/models/sessions), queued sends while running |
 
 ## Repo layout (target — see 04-lld.md §2)
 
@@ -97,7 +99,7 @@ internal/
   obs/                 structured logging, tracing, run store
   store/               SQLite persistence (runs, traces, lessons)
 evals/tasks/           golden coding tasks with verifiable checks
-docs/                  this documentation set
+docs/                  this documentation set (local-only; published on the site)
 ```
 
 ## Status
@@ -163,7 +165,7 @@ docs/                  this documentation set
 [Releases](https://github.com/KunjShah95/gif/releases), unzip, put `gif`
 (`gif.exe` on Windows) on your PATH. **Go users:**
 `go install github.com/KunjShah95/gif/cmd/gif@latest`. **From source:**
-`git clone` → `go build -o gif ./cmd/gif`. Full guide: [docs/21](docs/21-install-and-run.md).
+`git clone` → `go build -o gif ./cmd/gif`. Full guide: [docs/21](https://gif.kunjshah.in/docs/21-install-and-run).
 
 ```powershell
 # First run with a local model (free, offline):

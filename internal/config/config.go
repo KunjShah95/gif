@@ -35,6 +35,9 @@ type Config struct {
 	// MCPServers are external MCP tool servers ("plugin slots") started with
 	// the agent. Declared as a YAML block list under mcp_servers.
 	MCPServers []MCPServer
+	// AutoLearn runs the local, model-free half of the improvement loop
+	// (sleep consolidation + golden-card mining) after each run.
+	AutoLearn bool
 }
 
 // MCPServer is one external tool server: either a stdio command (Command +
@@ -123,6 +126,10 @@ func Parse(text string) (Config, error) {
 			var b bool
 			b, err = strconv.ParseBool(val)
 			cfg.Approve = b
+		case "auto_learn", "autolearn":
+			var b bool
+			b, err = strconv.ParseBool(val)
+			cfg.AutoLearn = b
 		case "mcp_servers":
 			if val != "" {
 				err = fmt.Errorf("mcp_servers must be a block list (\"- name: command\")")

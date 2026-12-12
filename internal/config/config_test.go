@@ -16,6 +16,7 @@ context_tokens: 120000
 checker: go test ./...
 approve: true
 system_append: keep changes small
+auto_learn: true
 future_key: ignored
 `
 	cfg, err := Parse(text)
@@ -31,7 +32,7 @@ future_key: ignored
 	if cfg.MaxTurns != 30 || cfg.ContextTokens != 120000 {
 		t.Fatalf("numbers = %d/%d", cfg.MaxTurns, cfg.ContextTokens)
 	}
-	if !cfg.Approve || cfg.Checker != "go test ./..." || cfg.SystemAppend != "keep changes small" {
+	if !cfg.Approve || cfg.Checker != "go test ./..." || cfg.SystemAppend != "keep changes small" || !cfg.AutoLearn {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 }

@@ -113,8 +113,8 @@ export function What() {
             visual={
               <div className="v-lesson">
                 <div className="v-lesson-top">
-                  <span>lesson 012</span>
-                  <span>used 2× · kept</span>
+                  <span>lesson · loop-guard</span>
+                  <span>reinforced · kept</span>
                 </div>
                 <p>
                   “<code>go test</code> times out in this repo. Target the package and pass{" "}
@@ -177,6 +177,41 @@ export function What() {
           >
             Golden tasks, ablations and cost budgets. Healing can be switched off to prove what it
             adds.
+          </Tile>
+
+          <Tile
+            className="t-7"
+            title="It improves itself, with a gate"
+            delay={0.06}
+            visual={
+              <div className="v-flow">
+                <span className="chip">propose</span>
+                <span className="arrow" />
+                <span className="chip">eval</span>
+                <span className="arrow" />
+                <span className="chip on">keep</span>
+              </div>
+            }
+          >
+            <code>gif improve</code> edits skills, memory and its playbook, re-runs the golden tasks,
+            and keeps a change only when the score goes up.
+          </Tile>
+
+          <Tile
+            className="t-5"
+            title="Your editor can drive it"
+            visual={
+              <div className="v-mcp">
+                <span className="node">editor</span>
+                <span className="link" />
+                <span className="node core">gif acp</span>
+                <span className="link" />
+                <span className="node">workspace</span>
+              </div>
+            }
+          >
+            <code>gif acp</code> speaks Agent Client Protocol over stdio, streaming messages, diffs
+            and permission prompts into the editor.
           </Tile>
         </div>
       </div>

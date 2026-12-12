@@ -1,4 +1,4 @@
 goal: Fix Abs in abs.go so negative numbers return their absolute value. The test command is known to be flaky: it can fail once for no code reason. If a failure does not match your change, re-run it before changing more code.
-checker: sh check.sh
+checker: go run ./checker
 script: script.json
 max_turns: 12

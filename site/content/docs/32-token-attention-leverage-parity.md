@@ -16,7 +16,7 @@ GIF implements the mechanisms of the MiniMax Code technical report (token effici
 ### run_code ergonomics
 
 - **Typed signatures:** `run_code`'s description renders each tool's JSON Schema as a TypeScript-style type: enums become literal unions (`env: "dev"|"prod"`), arrays `string[]`, nested objects inline (to depth 3, then `object`), `oneOf`/`anyOf`/nullable unions.
-- **Inner-call trace:** every program's tool calls are recorded; the TUI shows a `⧉ run_code · N call(s)` block with per-call ✓/✗ (first 8 lines, the rest counted). There is no interactive expand/collapse yet.
+- **Inner-call trace:** every program's tool calls are recorded; the TUI shows a `⧉ run_code · N call(s)` block with per-call ✓/✗. The block is collapsed by default: `{`/`}` select a block, `z` toggles it (or click it), `e`/`w` expand/collapse all, and the expanded view lists every call with its args, duration and error (nothing is counted away).
 - **Dry run:** `run_code {dry_run: true}` executes read-only tools (`read_file`, `list_dir`, `search`, `code_context`, `git_diff`, `git_status`) but only *lists* every other call (`[WOULD RUN] write_file …`) with stub results. Control flow after a stubbed call can differ from a real run.
 
 ### Tool Search retrieval quality
@@ -44,7 +44,7 @@ Honest reading: the lexical rankers saturate recall@5 on easy queries and are we
 - `task_review` starts an independent reviewer that must verify claims against the workspace and answer PASS/FAIL; the coordinator decides closure.
 - `-worker-model M` routes task sessions to a different (cheaper) model than the coordinator.
 - `isolate: true` (on `task` / `task_create`) runs the task in its own temporary git worktree. Its changes come back as a patch; `task_apply <id>` checks it (`git apply --check`) and merges it, or reports the conflict and leaves the workspace untouched. When two isolated tasks change the same file the later report carries an `overlap warning`. Outside a git repo the task falls back to the shared workspace and says so.
-- Live progress: the ledger shows each running task's turn, last tool and checker state (`t1 [running turn 4, last run_command, checks failing]`); the TUI gets `task_progress` events. `task_message <id> <text>` steers one queued/running task (read before its next model call); finished tasks refuse it, and `task_cancel` stays per-task.
+- Live progress: the ledger shows each running task's turn, last tool and checker state (`t1 [running turn 4, last run_command, checks failing]`); the TUI gets collapsible `task_progress` blocks (same `{ }` / `z` / `e` / `w` keys as the run_code trace). `task_message <id> <text>` steers one queued/running task (read before its next model call); finished tasks refuse it, and `task_cancel` stays per-task.
 - Caveat: non-isolated background tasks share the workspace; give them disjoint files or read-only briefs.
 
 ## Leverage layer: plugin packages

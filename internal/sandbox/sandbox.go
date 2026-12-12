@@ -5,12 +5,15 @@
 //
 // Linux: unshare(1) with user+mount+net namespaces (no root, no container
 // runtime needed). macOS: sandbox-exec with a deny-network, deny-write
-// profile. Elsewhere (and when the primitives are missing or disabled, e.g.
-// unprivileged user namespaces off) Wrap returns ErrUnavailable and callers
-// report SKIP, never FAIL.
+// profile. Everywhere else, or when those primitives are missing, a running
+// container runtime (docker/podman) is used as a fallback: the work dir is
+// the only host mount, the network is off and the root filesystem is
+// read-only. When neither is available Wrap returns ErrUnavailable and
+// callers report SKIP, never FAIL.
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 // ErrUnavailable means no usable sandbox primitive exists on this host.
@@ -65,9 +69,10 @@ var (
 )
 
 // selfTest proves the sandbox actually isolates on this host (once per
-// process): a write outside the work dir must be blocked. A primitive that
-// exists but does not isolate is reported as unavailable, so a card is
-// SKIPPED rather than run under a false sense of safety.
+// process): the sandbox must run (a write inside the work dir succeeds) and
+// a write outside it must be blocked. A primitive that exists but does not
+// isolate is reported as unavailable, so a card is SKIPPED rather than run
+// under a false sense of safety.
 func selfTest() error {
 	probeOnce.Do(func() {
 		work, e1 := os.MkdirTemp("", "gif-sbx-work-*")
@@ -79,12 +84,22 @@ func selfTest() error {
 		defer os.RemoveAll(work)
 		defer os.RemoveAll(out)
 		target := filepath.Join(out, "probe")
-		line, err := build(work, "echo x > "+quote(target))
+		line, err := build(work, "echo ok > inner.txt && echo x > "+quote(target))
 		if err != nil {
 			probeErr = err
 			return
 		}
-		_ = exec.Command("sh", "-c", line).Run()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		cmd := shellExec(ctx, line)
+		cmd.Dir = work
+		_ = cmd.Run()
+		// The sandbox must have actually executed: if nothing ran, the
+		// missing outside write would prove nothing.
+		if _, err := os.Stat(filepath.Join(work, "inner.txt")); err != nil {
+			probeErr = fmt.Errorf("%w: the sandbox did not run a command", ErrUnavailable)
+			return
+		}
 		if _, err := os.Stat(target); err == nil {
 			probeErr = fmt.Errorf("%w: the host primitive did not block an outside write", ErrUnavailable)
 		}
@@ -95,25 +110,99 @@ func selfTest() error {
 func build(workDir, cmd string) (string, error) {
 	switch runtime.GOOS {
 	case "linux":
-		if _, err := exec.LookPath("unshare"); err != nil {
-			return "", fmt.Errorf("%w: unshare not installed", ErrUnavailable)
+		if _, err := exec.LookPath("unshare"); err == nil {
+			if err := exec.Command("unshare", "-rmn", "true").Run(); err == nil {
+				return "unshare -rmn sh -c " + quote(linuxScript) + " sandbox " + quote(workDir) + " " + quote(cmd), nil
+			}
 		}
-		if err := exec.Command("unshare", "-rmn", "true").Run(); err != nil {
-			return "", fmt.Errorf("%w: unprivileged user namespaces are disabled", ErrUnavailable)
-		}
-		return "unshare -rmn sh -c " + quote(linuxScript) + " sandbox " + quote(workDir) + " " + quote(cmd), nil
 	case "darwin":
-		if _, err := exec.LookPath("sandbox-exec"); err != nil {
-			return "", fmt.Errorf("%w: sandbox-exec not found", ErrUnavailable)
+		if _, err := exec.LookPath("sandbox-exec"); err == nil {
+			// Resolve symlinks (/var → /private/var): the profile matches real paths.
+			real := workDir
+			if r, err := filepath.EvalSymlinks(workDir); err == nil {
+				real = r
+			}
+			prof := fmt.Sprintf(macProfile, strings.ReplaceAll(real, `"`, ""))
+			env := "HOME=" + quote(real+"/.sandbox/home") + " TMPDIR=" + quote(real+"/.sandbox/tmp") + " GOCACHE=" + quote(real+"/.sandbox/gocache")
+			return "cd " + quote(real) + " && mkdir -p .sandbox/home .sandbox/tmp .sandbox/gocache && env " + env + " sandbox-exec -p " + quote(prof) + " sh -c " + quote(cmd), nil
 		}
-		// Resolve symlinks (/var → /private/var): the profile matches real paths.
-		real := workDir
-		if r, err := filepath.EvalSymlinks(workDir); err == nil {
-			real = r
-		}
-		prof := fmt.Sprintf(macProfile, strings.ReplaceAll(real, `"`, ""))
-		env := "HOME=" + quote(real+"/.sandbox/home") + " TMPDIR=" + quote(real+"/.sandbox/tmp") + " GOCACHE=" + quote(real+"/.sandbox/gocache")
-		return "cd " + quote(real) + " && mkdir -p .sandbox/home .sandbox/tmp .sandbox/gocache && env " + env + " sandbox-exec -p " + quote(prof) + " sh -c " + quote(cmd), nil
 	}
-	return "", fmt.Errorf("%w: no sandbox primitive on %s", ErrUnavailable, runtime.GOOS)
+	return containerBuild(workDir, cmd)
+}
+
+// containerImage is the image used by the container backend. It must carry
+// the toolchain the checkers need (Go by default); override with
+// GIF_SANDBOX_IMAGE for other stacks.
+func containerImage() string {
+	if v := strings.TrimSpace(os.Getenv("GIF_SANDBOX_IMAGE")); v != "" {
+		return v
+	}
+	return "golang:1.27"
+}
+
+// containerRuntime returns a running docker/podman, or ErrUnavailable.
+func containerRuntime() (string, error) {
+	for _, rt := range []string{"docker", "podman"} {
+		if _, err := exec.LookPath(rt); err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		err := exec.CommandContext(ctx, rt, "info").Run()
+		cancel()
+		if err == nil {
+			return rt, nil
+		}
+	}
+	return "", fmt.Errorf("%w: no running container runtime (docker/podman)", ErrUnavailable)
+}
+
+// containerBuild runs cmd from a script mounted read-only into the container.
+// The script lives outside the work dir on purpose: the work dir is writable
+// by the agent under test, and a tampered script would defeat the sandbox.
+func containerBuild(workDir, cmd string) (string, error) {
+	rt, err := containerRuntime()
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "gif-sandbox-*.sh")
+	if err != nil {
+		return "", err
+	}
+	script := "#!/bin/sh\nset -e\n" + cmd + "\n"
+	if _, err := f.WriteString(script); err != nil {
+		_ = f.Close()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	mnt := filepath.ToSlash(workDir) + ":/work"
+	user := ""
+	if runtime.GOOS != "windows" {
+		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
+	}
+	return rt + " run --rm --network none --read-only --tmpfs /tmp " + user +
+		"-v " + shellQuote(mnt) +
+		" -v " + shellQuote(filepath.ToSlash(f.Name())) + ":/sandbox/check.sh:ro" +
+		" -w /work -e HOME=/work/.sandbox/home -e TMPDIR=/tmp" +
+		" -e GOCACHE=/work/.sandbox/gocache -e GOPATH=/work/.sandbox/gopath" +
+		" " + shellQuote(containerImage()) + " sh /sandbox/check.sh", nil
+}
+
+// shellQuote quotes one argument for the shell that will run the line: cmd on
+// Windows (RunShell uses cmd /C), sh elsewhere.
+func shellQuote(s string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	}
+	return quote(s)
+}
+
+// shellExec runs a wrapped line with the same shell the agent's run_command
+// uses on this platform.
+func shellExec(ctx context.Context, line string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "cmd", "/C", line)
+	}
+	return exec.CommandContext(ctx, "sh", "-c", line)
 }

@@ -53,7 +53,7 @@ import (
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-const version = "gif 0.12.0"
+const version = "gif 0.13.0"
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
@@ -145,7 +145,7 @@ Usage:
   gif stats [-workspace DIR] [-json]      token, cost and token-savings totals across runs
   gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device
-  gif update [-check]                   check GitHub releases for a newer gif
+  gif update [-check] [-y] [-force]     check for and install the latest gif release
   gif providers                     list LLM providers (OpenAI-compatible)
   gif models [-provider NAME]       list models from a provider (Ollama: local tags)
   gif doctor [-provider NAME -model ID -workspace DIR]
@@ -1057,6 +1057,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	tui.PasteRoot = root
+	tui.UpdateHandler = updateHandler
 	prof, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("gif.yaml: %w", err)
@@ -1481,6 +1482,11 @@ func cmdRun(args []string) error {
 	}
 	_ = st.Event(runID, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
 	_ = heal.TrackOutcome(root, runID)
+	// Local self-improvement: consolidate lessons and mine recurring failures
+	// into golden cards. Never on the scripted/fake path, and never fatal.
+	if autoLearnOn(prof.AutoLearn) && !*fake {
+		autoLearn(root)
+	}
 	switch *outFmt {
 	case "json", "stream-json":
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "status": string(res.Status), "turns": res.Turns,
@@ -1635,6 +1641,7 @@ func cmdEval(args []string) error {
 	splitF := fs.String("split", "all", "run only cards of this split: dev | heldout | all (held-out cards never feed lesson learning)")
 	repeatF := fs.Int("repeat", 1, "run every card k times and report pass@1, pass@k and flaky cards")
 	failFlaky := fs.Bool("fail-flaky", false, "with -repeat: exit non-zero when a card passes some runs and fails others")
+	quarantineFlaky := fs.Bool("quarantine-flaky", false, "with -repeat: append flaky cards to <tasks>/../quarantine.txt so later runs skip them")
 	inclQ := fs.Bool("include-quarantined", false, "also run cards listed in evals/quarantine.txt")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
@@ -1732,6 +1739,14 @@ func cmdEval(args []string) error {
 		}
 		rs := summarizeRepeats(runs)
 		fmt.Println(rs)
+		if *quarantineFlaky && len(rs.Flaky) > 0 {
+			qpath := filepath.Join(filepath.Dir(*tasksDir), "quarantine.txt")
+			if err := appendQuarantine(qpath, rs.Flaky); err != nil {
+				fmt.Fprintln(os.Stderr, "quarantine:", err)
+			} else {
+				fmt.Printf("quarantined %d flaky card(s) in %s\n", len(rs.Flaky), qpath)
+			}
+		}
 		if *failFlaky && len(rs.Flaky) > 0 {
 			return fmt.Errorf("%d flaky card(s): %s", len(rs.Flaky), strings.Join(rs.Flaky, ", "))
 		}
@@ -1936,6 +1951,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 		},
 		Dictate: func() (string, error) { return recordTask(context.Background()) },
 		Clear:   func() { fmt.Print("\033[2J\033[H") },
+		Update:  updateHandler,
 	}
 	fmt.Println("GIF REPL — type a task to run it, /help for slash commands, /exit to quit")
 	for {

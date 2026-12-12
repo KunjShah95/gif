@@ -1,7 +1,9 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,6 +11,45 @@ import (
 	"strings"
 	"testing"
 )
+
+// TestMain doubles as a fake container runtime: when SBX_FAKE_LOG is set the
+// test binary is re-executed as `docker` and just records its arguments.
+func TestMain(m *testing.M) {
+	if logPath := os.Getenv("SBX_FAKE_LOG"); logPath != "" {
+		f, _ := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if f != nil {
+			fmt.Fprintln(f, strings.Join(os.Args[1:], " "))
+			_ = f.Close()
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// fakeRuntime puts an executable named docker on PATH that records its args.
+func fakeRuntime(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	name := "docker"
+	if runtime.GOOS == "windows" {
+		name = "docker.exe"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "args.log")
+	t.Setenv("SBX_FAKE_LOG", logPath)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
 
 func run(t *testing.T, work, cmd string) (string, error) {
 	t.Helper()
@@ -19,8 +60,49 @@ func run(t *testing.T, work, cmd string) (string, error) {
 		}
 		t.Fatal(err)
 	}
-	out, rerr := exec.Command("sh", "-c", line).CombinedOutput()
+	out, rerr := shellExec(context.Background(), line).CombinedOutput()
 	return string(out), rerr
+}
+
+func TestContainerBuildIsolatesAndQuotes(t *testing.T) {
+	logPath := fakeRuntime(t)
+	t.Setenv("GIF_SANDBOX_IMAGE", "example/tool:1")
+	work := t.TempDir()
+	line, err := build(work, "echo hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--network none", "--read-only", ":/work", "example/tool:1", "sh /sandbox/check.sh"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("missing %q in %s", want, line)
+		}
+	}
+	if out, err := shellExec(context.Background(), line).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	logged, _ := os.ReadFile(logPath)
+	got := string(logged)
+	for _, want := range []string{"run", "--network none", ":/work", "example/tool:1", "/sandbox/check.sh:ro"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the runtime did not receive %q; args were:\n%s", want, got)
+		}
+	}
+}
+
+func TestContainerRuntimeUnavailable(t *testing.T) {
+	dir := t.TempDir()
+	name := "docker"
+	body := "#!/bin/sh\nexit 1\n"
+	if runtime.GOOS == "windows" {
+		name, body = "docker.cmd", "@echo off\r\nexit /b 1\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := containerBuild(t.TempDir(), "true"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a dead runtime must be ErrUnavailable, got %v", err)
+	}
 }
 
 func TestWritesInsideWorkAllowedOutsideBlocked(t *testing.T) {

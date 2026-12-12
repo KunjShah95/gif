@@ -1,0 +1,5 @@
+# gif repository profile
+# After each run, consolidate lessons and mine recurring failures into golden
+# cards. The model-spending improvement loop stays scheduled:
+#   gif improve -real -mine -if-due 24h
+auto_learn: true

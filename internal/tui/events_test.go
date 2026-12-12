@@ -105,9 +105,19 @@ func TestPTCTraceBlockSummarisesInnerCalls(t *testing.T) {
 	}
 	calls = append(calls, ptc.Call{Name: "write_file", Args: `{}`, Stubbed: true, OK: true})
 	ev := FormatEvent("ptc_trace", map[string]any{"calls": calls, "dry_run": true})
-	for _, want := range []string{"run_code", "11 call(s)", "10 read_file", "dry run", "+3 more"} {
-		if !strings.Contains(ev.Text, want) {
-			t.Fatalf("trace block missing %q:\n%s", want, ev.Text)
+	if !ev.Fold || !ev.Collapsed {
+		t.Fatalf("run_code trace should be a collapsed fold: %+v", ev)
+	}
+	for _, want := range []string{"run_code", "11 call(s)", "10 read_file", "1 stubbed", "dry run"} {
+		if !strings.Contains(ev.Summary, want) {
+			t.Fatalf("trace summary missing %q:\n%s", want, ev.Summary)
 		}
+	}
+	// Expanding shows every call, nothing is counted away.
+	if n := strings.Count(ansi.Strip(ev.Detail), "read_file"); n != 10 {
+		t.Fatalf("expanded detail should list all 10 read_file calls, got %d:\n%s", n, ev.Detail)
+	}
+	if strings.Contains(ev.Detail, "more") {
+		t.Fatalf("expanded detail must not truncate:\n%s", ev.Detail)
 	}
 }

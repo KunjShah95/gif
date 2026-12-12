@@ -89,6 +89,16 @@ func TestContainerBuildIsolatesAndQuotes(t *testing.T) {
 	}
 }
 
+func TestCheckerScriptKeepsCommandSemantics(t *testing.T) {
+	s := checkerScript("echo x > /nope; echo ok > inside.txt")
+	if strings.Contains(s, "set -e") {
+		t.Fatalf("the container script must not abort after a blocked step:\n%s", s)
+	}
+	if !strings.Contains(s, "echo ok > inside.txt") {
+		t.Fatalf("command lost:\n%s", s)
+	}
+}
+
 func TestContainerRuntimeUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	name := "docker"
@@ -99,7 +109,7 @@ func TestContainerRuntimeUnavailable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", dir) // the fake must be the only runtime visible
 	if _, err := containerBuild(t.TempDir(), "true"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("a dead runtime must be ErrUnavailable, got %v", err)
 	}

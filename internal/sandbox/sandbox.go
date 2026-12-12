@@ -168,7 +168,10 @@ func containerBuild(workDir, cmd string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	script := "#!/bin/sh\nset -e\n" + cmd + "\n"
+	// No `set -e`: the wrapped command must keep its own semantics (the
+	// native path is a plain `sh -c`), so a blocked step does not abort a
+	// later one.
+	script := checkerScript(cmd)
 	if _, err := f.WriteString(script); err != nil {
 		_ = f.Close()
 		return "", err
@@ -188,6 +191,11 @@ func containerBuild(workDir, cmd string) (string, error) {
 		" -e GOCACHE=/work/.sandbox/gocache -e GOPATH=/work/.sandbox/gopath" +
 		" " + shellQuote(containerImage()) + " sh /sandbox/check.sh", nil
 }
+
+// checkerScript is what the container runs. It deliberately adds no shell
+// options: the command must behave exactly as it would under the native
+// backend's `sh -c`.
+func checkerScript(cmd string) string { return "#!/bin/sh\n" + cmd + "\n" }
 
 // shellQuote quotes one argument for the shell that will run the line: cmd on
 // Windows (RunShell uses cmd /C), sh elsewhere.

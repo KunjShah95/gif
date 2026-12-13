@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/KunjShah95/gif/internal/config"
 )
@@ -81,7 +82,84 @@ var aliases = map[string]string{
 	"lm-studio": "lmstudio", "lm_studio": "lmstudio",
 }
 
-// Lookup finds a built-in provider by canonical name or alias.
+var (
+	regMu      sync.RWMutex
+	registered []Provider // custom providers from gif.yaml (user-level or trusted workspace)
+)
+
+// RegisterProvider adds a custom OpenAI-compatible provider. It refuses to
+// shadow a built-in name or alias, so a config file can never silently
+// redirect "openai" (and its key) to another host. Re-registering the same
+// custom name replaces it.
+func RegisterProvider(p Provider) error {
+	p.Name = strings.ToLower(strings.TrimSpace(p.Name))
+	if p.Name == "" {
+		return fmt.Errorf("provider needs a name")
+	}
+	if !strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://") {
+		return fmt.Errorf("provider %q: base URL must be http(s)", p.Name)
+	}
+	if _, isAlias := aliases[p.Name]; isAlias {
+		return fmt.Errorf("provider %q: name is a built-in alias", p.Name)
+	}
+	for _, b := range Providers {
+		if b.Name == p.Name {
+			return fmt.Errorf("provider %q: name is a built-in provider and cannot be redefined", p.Name)
+		}
+	}
+	if p.Label == "" {
+		p.Label = p.Name
+	}
+	if p.Region == "" {
+		p.Region = "Custom"
+	}
+	regMu.Lock()
+	defer regMu.Unlock()
+	for i := range registered {
+		if registered[i].Name == p.Name {
+			registered[i] = p
+			return nil
+		}
+	}
+	registered = append(registered, p)
+	return nil
+}
+
+// RegisterDefs registers gif.yaml provider definitions; bad entries are
+// reported and skipped, never fatal.
+func RegisterDefs(defs []config.ProviderDef) []error {
+	var errs []error
+	for _, d := range defs {
+		err := RegisterProvider(Provider{
+			Name: d.Name, BaseURL: d.BaseURL, KeyEnvs: d.KeyEnvs,
+			KeyNeeded: !d.NoKey, AuthHeader: d.AuthHeader,
+			Notes: "custom provider from gif.yaml",
+		})
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+// resetRegistered clears custom providers (tests).
+func resetRegistered() {
+	regMu.Lock()
+	registered = nil
+	regMu.Unlock()
+}
+
+// AllProviders lists built-in providers followed by registered custom ones.
+func AllProviders() []Provider {
+	regMu.RLock()
+	defer regMu.RUnlock()
+	out := append([]Provider{}, Providers...)
+	return append(out, registered...)
+}
+
+// Lookup finds a provider by canonical name or alias: built-ins first, then
+// custom providers from gif.yaml, then (when `gif catalog refresh` has been
+// run) any OpenAI-compatible provider listed in models.dev.
 func Lookup(name string) (Provider, bool) {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if canon, ok := aliases[n]; ok {
@@ -92,7 +170,15 @@ func Lookup(name string) (Provider, bool) {
 			return p, true
 		}
 	}
-	return Provider{}, false
+	regMu.RLock()
+	for _, p := range registered {
+		if p.Name == n {
+			regMu.RUnlock()
+			return p, true
+		}
+	}
+	regMu.RUnlock()
+	return devProviderFor(n)
 }
 
 // globalKeyApplies reports whether GIF_LLM_API_KEY may be used for p. It is

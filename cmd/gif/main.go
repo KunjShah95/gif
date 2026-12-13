@@ -62,6 +62,7 @@ func main() {
 		usage()
 		return
 	}
+	registerUserProviders()
 	var err error
 	switch os.Args[1] {
 	case "run":
@@ -1071,10 +1072,15 @@ func cmdRun(args []string) error {
 	// a malicious profile could otherwise run commands or exfiltrate keys.
 	trusted := *trustCfg || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != ""
 	if !trusted {
-		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve {
+		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve || len(prof.Providers) > 0 {
 			fmt.Fprintln(os.Stderr, "note: ignoring gif.yaml executable settings (untrusted workspace); pass -trust-config to apply them")
 		}
 		prof.BaseURL, prof.Checker, prof.MCPServers, prof.SystemAppend, prof.Approve = "", "", nil, "", false
+		prof.Providers = nil // a cloned repo must not redirect where API keys are sent
+	} else {
+		for _, e := range llm.RegisterDefs(prof.Providers) {
+			fmt.Fprintf(os.Stderr, "warning: gif.yaml providers: %v\n", e)
+		}
 	}
 	// Local skill tools execute workspace code too, so they follow the same
 	// trust decision as gif.yaml.
@@ -2251,7 +2257,7 @@ func cmdDelegate(args []string) error {
 
 func cmdProviders(args []string) error {
 	fmt.Printf("%-12s %-20s %-18s %-30s %s\n", "PROVIDER", "LABEL", "REGION", "KEY ENV", "NOTES")
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		keys := strings.Join(p.KeyEnvs, "/")
 		if keys == "" {
 			keys = "(none)"

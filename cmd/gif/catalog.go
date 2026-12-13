@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -12,7 +13,8 @@ import (
 // place gif fetches it: nothing is downloaded in the background.
 func cmdCatalog(args []string) error {
 	if len(args) == 0 {
-		fmt.Println("usage: gif catalog <refresh|info>")
+		fmt.Println("usage: gif catalog <refresh|info|providers [filter]>")
+		fmt.Println("  providers  list catalog providers usable with -provider <id> (after refresh)")
 		fmt.Println("  refresh  download the models.dev catalog (limits, tool/vision support, prices) to the local cache")
 		fmt.Println("  info     show the cache location, age and size")
 		fmt.Println("env: GIF_MODELS_URL overrides the source (mirror / air-gapped)")
@@ -41,7 +43,31 @@ func cmdCatalog(args []string) error {
 			fmt.Println("  older than 30 days — consider: gif catalog refresh")
 		}
 		return nil
+	case "providers":
+		ps := llm.DevProviders()
+		if len(ps) == 0 {
+			fmt.Println("no catalog cached: run `gif catalog refresh` first")
+			return nil
+		}
+		filter := ""
+		if len(args) > 1 {
+			filter = strings.ToLower(args[1])
+		}
+		n := 0
+		for _, p := range ps {
+			if filter != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Label), filter) {
+				continue
+			}
+			env := strings.Join(p.KeyEnvs, ",")
+			if env == "" {
+				env = "-"
+			}
+			fmt.Printf("%-24s %-28s %s\n", p.Name, env, p.BaseURL)
+			n++
+		}
+		fmt.Printf("%d OpenAI-compatible providers usable as: gif run -provider <id> (key: env var above, or gif auth login -provider <id>)\n", n)
+		return nil
 	default:
-		return fmt.Errorf("unknown catalog subcommand %q (refresh|info)", args[0])
+		return fmt.Errorf("unknown catalog subcommand %q (refresh|info|providers)", args[0])
 	}
 }

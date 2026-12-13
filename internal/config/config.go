@@ -10,8 +10,10 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -38,6 +40,35 @@ type Config struct {
 	// AutoLearn runs the local, model-free half of the improvement loop
 	// (sleep consolidation + golden-card mining) after each run.
 	AutoLearn bool
+	// Providers are custom OpenAI-compatible endpoints declared as a block
+	// list: "- name: https://host/v1 key=ENV_VAR[,ENV2] header=api-key nokey".
+	// A workspace gif.yaml is untrusted, so these only apply when the
+	// workspace is trusted; the user-level file is always trusted.
+	Providers []ProviderDef
+}
+
+// ProviderDef is one custom provider from gif.yaml.
+type ProviderDef struct {
+	Name       string
+	BaseURL    string
+	KeyEnvs    []string
+	AuthHeader string // header carrying the key instead of Authorization: Bearer
+	NoKey      bool   // endpoint needs no key (local gateway)
+}
+
+// UserFile is the user-level profile (trusted: only the user can write it).
+func UserFile() string { return filepath.Join(Dir(), FileName) }
+
+// LoadUser reads the user-level gif.yaml; a missing file is the zero Config.
+func LoadUser() (Config, error) {
+	data, err := os.ReadFile(UserFile())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Config{}, nil
+		}
+		return Config{}, err
+	}
+	return Parse(string(data))
 }
 
 // MCPServer is one external tool server: either a stdio command (Command +
@@ -72,11 +103,28 @@ func Parse(text string) (Config, error) {
 	sc := bufio.NewScanner(strings.NewReader(text))
 	lineNo := 0
 	inMCP := false
+	inProv := false
 	for sc.Scan() {
 		lineNo++
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") || line == "---" {
 			continue
+		}
+		if inProv {
+			if strings.HasPrefix(line, "-") {
+				item := strings.TrimSpace(strings.TrimPrefix(line, "-"))
+				name, rawv, ok := strings.Cut(item, ":")
+				if !ok {
+					return cfg, fmt.Errorf("%s line %d: providers item needs \"- name: https://host/v1 [key=ENV] [header=H] [nokey]\"", FileName, lineNo)
+				}
+				def, err := parseProviderDef(strings.TrimSpace(name), parseValue(rawv))
+				if err != nil {
+					return cfg, fmt.Errorf("%s line %d: %w", FileName, lineNo, err)
+				}
+				cfg.Providers = append(cfg.Providers, def)
+				continue
+			}
+			inProv = false
 		}
 		if inMCP {
 			if strings.HasPrefix(line, "-") {
@@ -136,6 +184,12 @@ func Parse(text string) (Config, error) {
 			} else {
 				inMCP = true
 			}
+		case "providers":
+			if val != "" {
+				err = fmt.Errorf("providers must be a block list (\"- name: https://host/v1\")")
+			} else {
+				inProv = true
+			}
 		default:
 			// Unknown key: ignore (forward compatible).
 		}
@@ -175,6 +229,42 @@ func parseValue(raw string) string {
 		s = s[:i]
 	}
 	return strings.TrimSpace(s)
+}
+
+var providerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+
+// parseProviderDef reads "- name: https://host/v1 key=A,B header=api-key nokey".
+// The value is split on whitespace; the URL comes first.
+func parseProviderDef(name, val string) (ProviderDef, error) {
+	if !providerNameRe.MatchString(name) {
+		return ProviderDef{}, fmt.Errorf("providers: name %q must be lowercase letters, digits, . _ - (max 40)", name)
+	}
+	fields := strings.Fields(val)
+	if len(fields) == 0 {
+		return ProviderDef{}, fmt.Errorf("providers %q needs a base URL", name)
+	}
+	u, err := url.Parse(fields[0])
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ProviderDef{}, fmt.Errorf("providers %q: %q is not an http(s) URL", name, fields[0])
+	}
+	def := ProviderDef{Name: name, BaseURL: strings.TrimRight(fields[0], "/")}
+	for _, opt := range fields[1:] {
+		switch {
+		case opt == "nokey":
+			def.NoKey = true
+		case strings.HasPrefix(opt, "key="):
+			for _, e := range strings.Split(strings.TrimPrefix(opt, "key="), ",") {
+				if e = strings.TrimSpace(e); e != "" {
+					def.KeyEnvs = append(def.KeyEnvs, e)
+				}
+			}
+		case strings.HasPrefix(opt, "header="):
+			def.AuthHeader = strings.TrimPrefix(opt, "header=")
+		default:
+			return ProviderDef{}, fmt.Errorf("providers %q: unknown option %q (key=ENV[,ENV] header=NAME nokey)", name, opt)
+		}
+	}
+	return def, nil
 }
 
 // parseMCPServer reads "- name: <http(s) URL | command args...>".

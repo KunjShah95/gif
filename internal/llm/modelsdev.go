@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +49,7 @@ type devModel struct {
 
 type devProvider struct {
 	ID     string              `json:"id"`
+	Name   string              `json:"name"`
 	Env    []string            `json:"env"`
 	API    string              `json:"api"`
 	NPM    string              `json:"npm"`
@@ -136,6 +138,44 @@ func devLookup(provider, id string) (ModelInfo, bool) {
 		}
 	}
 	return info, true
+}
+
+// devProviderFor turns a models.dev provider into a gif Provider when it has
+// a plain OpenAI-compatible endpoint (an `api` URL). Providers that need a
+// vendor SDK or a templated URL (no api, or ${PLACEHOLDER}) are skipped.
+func devProviderFor(name string) (Provider, bool) {
+	idx := loadDev()
+	if idx == nil {
+		return Provider{}, false
+	}
+	p, ok := idx[name]
+	if !ok || p.API == "" || strings.Contains(p.API, "${") ||
+		(!strings.HasPrefix(p.API, "https://") && !strings.HasPrefix(p.API, "http://")) {
+		return Provider{}, false
+	}
+	label := p.Name
+	if label == "" {
+		label = name
+	}
+	return Provider{
+		Name: name, Label: label, Region: "models.dev",
+		BaseURL: strings.TrimRight(p.API, "/"), KeyEnvs: p.Env, KeyNeeded: true,
+		Notes: "from the models.dev catalog (OpenAI-compatible)",
+	}, true
+}
+
+// DevProviders lists catalog providers usable as OpenAI-compatible endpoints,
+// sorted by id (for `gif catalog providers`).
+func DevProviders() []Provider {
+	idx := loadDev()
+	var out []Provider
+	for id := range idx {
+		if p, ok := devProviderFor(id); ok {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 // CatalogStatus describes the cached catalog (zero values = not fetched).

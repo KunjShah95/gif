@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +81,23 @@ func newAPIServer(root string, st *store.Store, token string, hosts []string, ma
 		a.hosts[strings.ToLower(h)] = true
 	}
 	return a
+}
+
+// Shutdown cancels every live run and waits for each to finish writing its
+// final event, so nothing is still touching the store when the server exits.
+func (a *apiServer) Shutdown() {
+	a.mu.Lock()
+	runs := make([]*apiLiveRun, 0, len(a.live))
+	for _, lr := range a.live {
+		runs = append(runs, lr)
+	}
+	a.mu.Unlock()
+	for _, lr := range runs {
+		lr.cancel()
+	}
+	for _, lr := range runs {
+		<-lr.done
+	}
 }
 
 func (a *apiServer) Handler() http.Handler {
@@ -578,7 +596,19 @@ func cmdServeAPI(args []string) error {
 	if !isLoopbackHost(*host) {
 		fmt.Fprintln(os.Stderr, "  warning: plain HTTP on a non-loopback address; put it behind TLS")
 	}
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	// Ctrl+C: stop accepting requests, cancel live runs and let them record
+	// their final event before exiting.
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		<-sigCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	err = srv.Serve(ln)
+	api.Shutdown()
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil

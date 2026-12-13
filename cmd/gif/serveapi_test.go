@@ -54,6 +54,9 @@ func newTestAPI(t *testing.T, maxConc int) (*apiServer, *fakeRunner, *httptest.S
 	api := newAPIServer(t.TempDir(), st, testToken, nil, maxConc, fr.run)
 	// Register the allowed Host before the server starts serving, so the
 	// handler goroutines never race with a write to the map.
+	// Cleanups run last-in-first-out: close the server, then cancel and drain
+	// live runs, and only then let t.TempDir be removed.
+	t.Cleanup(api.Shutdown)
 	srv := httptest.NewUnstartedServer(api.Handler())
 	api.hosts[strings.ToLower(srv.Listener.Addr().String())] = true
 	srv.Start()

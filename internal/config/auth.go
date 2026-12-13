@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // Auth store: API keys saved by `gif auth login` (or the TUI /connect), kept
@@ -102,6 +103,14 @@ func writeAuth(m map[string]string) error {
 
 // CleanKey trims whitespace, surrounding quotes and a pasted "Bearer " prefix.
 func CleanKey(k string) string {
+	// Drop BOM (PowerShell pipes and some editors prepend U+FEFF), zero-width
+	// characters and control characters that sneak in with pasted keys.
+	k = strings.Map(func(r rune) rune {
+		if r == 0xFEFF || (r >= 0x200B && r <= 0x200D) || r == 0x2060 || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, k)
 	k = strings.TrimSpace(k)
 	k = strings.Trim(k, "\"'`")
 	k = strings.TrimSpace(k)

@@ -48,6 +48,7 @@ func TestCorruptStoreNotOverwritten(t *testing.T) {
 func TestCleanKey(t *testing.T) {
 	for in, want := range map[string]string{
 		"  sk-1\n": "sk-1", "\"sk-2\"": "sk-2", "Bearer sk-3": "sk-3", "'bearer  sk-4'": "sk-4",
+		string(rune(0xFEFF)) + "sk-5": "sk-5", string(rune(0xFEFF)) + "Bearer sk-6\r\n": "sk-6", "sk" + string(rune(0x200B)) + "-7": "sk-7",
 	} {
 		if got := CleanKey(in); got != want {
 			t.Errorf("CleanKey(%q)=%q want %q", in, got, want)

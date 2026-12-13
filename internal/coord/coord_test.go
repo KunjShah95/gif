@@ -162,3 +162,86 @@ func TestReportBoundsAndLedger(t *testing.T) {
 		t.Fatal("merge")
 	}
 }
+
+func TestPartialStatusBudgetResetAndSummary(t *testing.T) {
+	var calls int32
+	m, err := New(context.Background(), "", 1, func(ctx context.Context, tk Task) (string, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return "", NewPartial("turn budget exhausted (5/5)")
+		}
+		return "finished after retry", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateBudget("job", "do it", "", false, Budget{MaxTurns: 5, MaxUSD: 1}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := m.Wait(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Status != Partial || w.Error != "turn budget exhausted (5/5)" {
+		t.Fatalf("budget stop must end partial with the reason, got %+v", w)
+	}
+	if rep := FormatReport(w); !strings.Contains(rep, "partial: turn budget exhausted") {
+		t.Fatalf("reason must be in the report:\n%s", rep)
+	}
+	m.AddUsage("t1", 5, 1.25)
+	if l := m.Ledger(); !strings.Contains(l, "budget 5/5 turns, $1.2500/$1.0000") {
+		t.Fatalf("ledger must show the budget:\n%s", l)
+	}
+	if sum := m.BudgetSummary(); !strings.Contains(sum, "5 turn(s), $1.2500 spent") || !strings.Contains(sum, "USD caps sum to $1.0000") {
+		t.Fatalf("budget summary wrong: %s", sum)
+	}
+	if err := m.RetryWithBudget("t1", Budget{MaxTurns: -1}); err == nil {
+		t.Fatal("negative budget must be refused")
+	}
+	if err := m.RetryWithBudget("t1", Budget{MaxTurns: 10}); err != nil {
+		t.Fatal(err)
+	}
+	w, err = m.Wait(context.Background(), "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Status != Done || w.Report != "finished after retry" || w.Attempts != 2 {
+		t.Fatalf("retried partial must finish: %+v", w)
+	}
+	// A new limit resets only its own counter; the USD spend stays cumulative.
+	if w.MaxTurns != 10 || w.SpentTurns != 0 || w.MaxUSD != 1 || w.SpentUSD != 1.25 {
+		t.Fatalf("new turn limit must reset spent turns only: %+v", w)
+	}
+	if err := m.Retry("t1"); err == nil {
+		t.Fatal("a done task cannot be retried")
+	}
+	if _, err := m.CreateBudget("x", "y", "", false, Budget{MaxUSD: -0.5}); err == nil {
+		t.Fatal("negative USD budget must be refused")
+	}
+}
+
+func TestLinkRunAndWorktreePersistAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coord.json")
+	block := make(chan struct{})
+	m, _ := New(context.Background(), path, 1, func(ctx context.Context, tk Task) (string, error) {
+		<-block
+		return "late", nil
+	})
+	m.Create("a", "one")
+	if tk, _ := m.Get("t1"); tk.Status != Running {
+		t.Fatalf("task should be running: %+v", tk)
+	}
+	m.LinkRun("t1", "20260101-120000-abcd")
+	m.SetWorktree("t1", "/tmp/gif-worktree-123/wt")
+
+	m2, err := New(context.Background(), path, 1, func(ctx context.Context, tk Task) (string, error) { return "redo", nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, _ := m2.Get("t1")
+	if tk.RunID != "20260101-120000-abcd" || tk.Worktree != "/tmp/gif-worktree-123/wt" || tk.Status != Interrupted || tk.Attempts != 1 {
+		t.Fatalf("run/worktree linkage must survive the restart: %+v", tk)
+	}
+	close(block)
+	m.Drain()
+	m2.Drain()
+}

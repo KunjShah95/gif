@@ -79,6 +79,32 @@ func TestListModelsGoogleStripsPrefixAnd401Hint(t *testing.T) {
 	}
 }
 
+func TestListModels400BadKeyGetsHint(t *testing.T) {
+	clearKeyEnv(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400) // Google/xAI style
+		_, _ = w.Write([]byte(`{"error":{"message":"Please pass a valid API key"}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("GIF_LLM_BASE_URL", srv.URL)
+	t.Setenv("GEMINI_API_KEY", "bad")
+	_, err := ListModels(context.Background(), "google")
+	if err == nil || !strings.Contains(err.Error(), "/connect") {
+		t.Fatalf("400 bad-key should carry the /connect hint: %v", err)
+	}
+	// an unrelated 400 must not claim the key is the problem
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte(`{"error":"bad request shape"}`))
+	}))
+	defer srv2.Close()
+	t.Setenv("GIF_LLM_BASE_URL", srv2.URL)
+	_, err = ListModels(context.Background(), "google")
+	if err == nil || strings.Contains(err.Error(), "/connect") {
+		t.Fatalf("unrelated 400 must not get key hint: %v", err)
+	}
+}
+
 func TestListModelsAnthropicHeadersAndPagination(t *testing.T) {
 	clearKeyEnv(t)
 	calls := 0

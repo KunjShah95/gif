@@ -30,6 +30,10 @@ func (f *fakeRunner) run(ctx context.Context, runID string, req apiRunRequest) (
 		f.seen <- req
 	}
 	_ = f.st.Event(runID, "llm", map[string]any{"turn": 1, "text": "working"})
+	if req.Task == "slow" { // only cancellation ends this run
+		<-ctx.Done()
+		return agent.Result{Status: agent.StatusPartial, Turns: 1, Note: "cancelled"}, nil
+	}
 	select {
 	case <-f.release:
 	case <-ctx.Done():
@@ -48,9 +52,12 @@ func newTestAPI(t *testing.T, maxConc int) (*apiServer, *fakeRunner, *httptest.S
 	}
 	fr := &fakeRunner{st: st, release: make(chan struct{}), seen: make(chan apiRunRequest, 4)}
 	api := newAPIServer(t.TempDir(), st, testToken, nil, maxConc, fr.run)
-	srv := httptest.NewServer(api.Handler())
+	// Register the allowed Host before the server starts serving, so the
+	// handler goroutines never race with a write to the map.
+	srv := httptest.NewUnstartedServer(api.Handler())
+	api.hosts[strings.ToLower(srv.Listener.Addr().String())] = true
+	srv.Start()
 	t.Cleanup(srv.Close)
-	api.hosts[strings.ToLower(strings.TrimPrefix(srv.URL, "http://"))] = true
 	return api, fr, srv
 }
 
@@ -210,7 +217,6 @@ func TestAPIRunLifecycleSSEAndCancel(t *testing.T) {
 	var second struct{ ID string }
 	_ = json.Unmarshal([]byte(b), &second)
 	<-fr.seen
-	fr.release = make(chan struct{}) // never released: only cancellation ends it
 	if c, _ := call(t, srv, "POST", "/api/runs/"+second.ID+"/cancel", "", nil); c != 202 {
 		t.Fatalf("cancel: %d", c)
 	}

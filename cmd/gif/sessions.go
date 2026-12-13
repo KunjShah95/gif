@@ -80,6 +80,10 @@ func loadResume(root, runID string) ([]llm.Message, string, error) {
 		return nil, task, err
 	}
 	var hist []llm.Message
+	// pending holds tool names from the most recent llm event that have no
+	// recorded result yet. If the list is non-empty at the end, the process
+	// died mid-call: the call may already have taken effect.
+	var pending []string
 	for _, ev := range events {
 		switch ev.Kind {
 		case "llm":
@@ -87,24 +91,50 @@ func loadResume(root, runID string) ([]llm.Message, string, error) {
 			if strings.TrimSpace(text) != "" {
 				hist = append(hist, llm.Message{Role: "assistant", Content: text})
 			}
+			pending = toolCallNames(ev.Payload["tool_calls"])
 		case "tool":
 			name, _ := ev.Payload["tool"].(string)
+			args, _ := ev.Payload["args"].(string)
 			result, _ := ev.Payload["result"].(string)
+			if len(pending) > 0 {
+				pending = pending[1:] // results are recorded in call order
+			}
 			if strings.TrimSpace(result) != "" {
-				hist = append(hist, llm.Message{Role: "tool", Content: fmt.Sprintf("%s result:\n%s", name, result)})
+				msg := fmt.Sprintf("%s result:\n%s", name, result)
+				if strings.TrimSpace(args) != "" {
+					msg = fmt.Sprintf("%s(%s) result:\n%s", name, truncate(args, 1000), result)
+				}
+				hist = append(hist, llm.Message{Role: "tool", Content: msg})
 			}
 		case "checker_fail":
+			pending = nil
 			detail, _ := ev.Payload["detail"].(string)
 			if strings.TrimSpace(detail) != "" {
 				hist = append(hist, llm.Message{Role: "tool", Content: "checker output:\n" + detail})
 			}
 		}
 	}
+	if len(pending) > 0 {
+		hist = append(hist, llm.Message{Role: "user", Content: fmt.Sprintf("Note: your previous run was interrupted after requesting tool call(s) %s, but no result was recorded for them \u2014 the call(s) may already have taken effect (files changed, command run). Check the current state (git status, re-read the touched files) before repeating any of those calls.", strings.Join(pending, ", "))})
+	}
 	const maxHistory = 20
 	if len(hist) > maxHistory {
 		hist = hist[len(hist)-maxHistory:]
 	}
 	return hist, task, nil
+}
+
+// toolCallNames extracts tool names from an llm event payload (names only;
+// arguments are not recorded on that event).
+func toolCallNames(v any) []string {
+	list, _ := v.([]any)
+	var out []string
+	for _, it := range list {
+		if name, ok := it.(string); ok && name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 func firstLine(s string) string {

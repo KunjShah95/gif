@@ -155,6 +155,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			opts.emit("llm_error", map[string]any{"turn": turn, "error": err.Error()})
 			return Result{Status: StatusPartial, Turns: turn, Note: fmt.Sprintf("llm error at turn %d: %v", turn, err)}, nil
 		}
+		llm.AssignCallIDs(turn, resp.ToolCalls)
 		toolNames := []string{}
 		for _, tc := range resp.ToolCalls {
 			toolNames = append(toolNames, tc.Name)
@@ -197,7 +198,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 				content += "\nchecker output:\n" + truncateStr(detail, 3000) + "\nFix the errors above using tools, then finish."
 			}
 			opts.emit("checker_fail", map[string]any{"turn": turn, "detail": detail})
-			msgs = append(msgs, llm.Message{Role: "tool", Content: content})
+			// Record what the model said, then answer as the user: a "tool"
+			// message with no call to answer is invalid on strict providers.
+			if strings.TrimSpace(resp.Text) != "" {
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text})
+			}
+			msgs = append(msgs, llm.Message{Role: "user", Content: content})
 			continue
 		}
 		// Decide what to do with each call first (the healing state machine is
@@ -282,6 +288,10 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			}
 			opts.emit("heal", map[string]any{"turn": turn, "action": "parallel_tools", "calls": len(toRun)})
 		}
+		// The assistant's own turn (text + calls) must be in the history, or
+		// the model never sees what it did and strict APIs reject the tool
+		// results that follow.
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls})
 		for i, call := range resp.ToolCalls {
 			out := actions[i].out
 			if actions[i].run && !parallel {
@@ -291,7 +301,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 				out = out[:10000] + "...[truncated]"
 			}
 			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out})
-			msgs = append(msgs, llm.Message{Role: "tool", Content: out})
+			msgs = append(msgs, llm.Message{Role: "tool", Content: out, ToolCallID: call.ID})
 		}
 		msgs = pruneOldToolOutputs(msgs, opts, turn)
 		msgs = maybeCompact(msgs, opts, turn)

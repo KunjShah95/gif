@@ -43,6 +43,7 @@ func (c *HTTPClient) applyCost(u *Usage) {
 }
 
 type oaToolCall struct {
+	ID       string `json:"id"`
 	Function struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
@@ -54,21 +55,7 @@ type oaToolCall struct {
 func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 	// Messages with images use OpenAI content-parts format:
 	// [{type:text,...},{type:image_url,image_url:{url:data:...}}]
-	messages := []map[string]any{{"role": "system", "content": req.System}}
-	for _, m := range req.Messages {
-		if len(m.Images) == 0 {
-			messages = append(messages, map[string]any{"role": m.Role, "content": m.Content})
-			continue
-		}
-		parts := []any{map[string]any{"type": "text", "text": m.Content}}
-		for _, im := range m.Images {
-			parts = append(parts, map[string]any{
-				"type":      "image_url",
-				"image_url": map[string]any{"url": im.DataURI()},
-			})
-		}
-		messages = append(messages, map[string]any{"role": m.Role, "content": parts})
-	}
+	messages := append([]map[string]any{{"role": "system", "content": req.System}}, wireMessages(req.Messages)...)
 	var tools []map[string]any
 	for _, t := range req.Tools {
 		tools = append(tools, map[string]any{
@@ -85,6 +72,9 @@ func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 	}
 	if len(tools) > 0 {
 		body["tools"] = tools
+	}
+	if n := affordCapFor(c); n > 0 {
+		body["max_tokens"] = n
 	}
 	if key := cacheKey(c.Provider, req.System); key != "" {
 		body["prompt_cache_key"] = key
@@ -143,18 +133,14 @@ func (c *HTTPClient) Complete(ctx context.Context, req Request) (Response, error
 	if c.Model == "" {
 		return Response{}, fmt.Errorf("llm: no model configured (set GIF_LLM_MODEL)")
 	}
-	payload, err := c.payload(req, false)
-	if err != nil {
-		return Response{}, err
-	}
-	resp, err := c.post(ctx, payload)
+	resp, err := c.send(ctx, req, false)
 	if err != nil {
 		return Response{}, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		return Response{}, fmt.Errorf("llm http %d: %s", resp.StatusCode, capStr(string(raw), 500))
+		return Response{}, httpError(resp.StatusCode, raw)
 	}
 	var parsed struct {
 		Choices []struct {
@@ -187,7 +173,7 @@ func (c *HTTPClient) Complete(ctx context.Context, req Request) (Response, error
 	c.applyCost(&out.Usage)
 	for _, tc := range m.ToolCalls {
 		out.ToolCalls = append(out.ToolCalls, ToolCall{
-			Name: tc.Function.Name, Args: json.RawMessage(tc.Function.Arguments),
+			ID: tc.ID, Name: tc.Function.Name, Args: json.RawMessage(tc.Function.Arguments),
 		})
 	}
 	return out, nil
@@ -200,11 +186,7 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 	if c.Model == "" {
 		return Response{}, fmt.Errorf("llm: no model configured (set GIF_LLM_MODEL)")
 	}
-	payload, err := c.payload(req, true)
-	if err != nil {
-		return Response{}, err
-	}
-	resp, err := c.post(ctx, payload)
+	resp, err := c.send(ctx, req, true)
 	if err != nil {
 		return Response{}, err
 	}
@@ -221,11 +203,14 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 				return out, nil
 			}
 		}
-		return Response{}, fmt.Errorf("llm http %d: %s", resp.StatusCode, capStr(string(raw), 500))
+		return Response{}, httpError(resp.StatusCode, raw)
 	}
 
 	var text strings.Builder
-	type agg struct{ name, args strings.Builder }
+	type agg struct {
+		id         string
+		name, args strings.Builder
+	}
 	calls := map[int]*agg{}
 	var order []int
 	var usage Usage
@@ -251,7 +236,8 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 				Delta struct {
 					Content   string `json:"content"`
 					ToolCalls []struct {
-						Index    int `json:"index"`
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
 						Function struct {
 							Name      string `json:"name"`
 							Arguments string `json:"arguments"`
@@ -285,6 +271,9 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 				calls[tc.Index] = a
 				order = append(order, tc.Index)
 			}
+			if tc.ID != "" {
+				a.id = tc.ID
+			}
 			a.name.WriteString(tc.Function.Name)
 			a.args.WriteString(tc.Function.Arguments)
 		}
@@ -306,7 +295,7 @@ func (c *HTTPClient) CompleteStream(ctx context.Context, req Request, onDelta fu
 	c.applyCost(&out.Usage)
 	for _, idx := range order {
 		a := calls[idx]
-		out.ToolCalls = append(out.ToolCalls, ToolCall{Name: a.name.String(), Args: json.RawMessage(a.args.String())})
+		out.ToolCalls = append(out.ToolCalls, ToolCall{ID: a.id, Name: a.name.String(), Args: json.RawMessage(a.args.String())})
 	}
 	return out, nil
 }

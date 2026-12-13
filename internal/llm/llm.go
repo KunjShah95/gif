@@ -26,6 +26,11 @@ type Message struct {
 	Role    string // "system" | "user" | "assistant" | "tool"
 	Content string
 	Images  []Image // vision attachments; providers without vision ignore/error upstream
+	// ToolCalls are the calls an assistant message made. ToolCallID links a
+	// "tool" message to the call it answers. Strict OpenAI-compatible APIs
+	// reject history without them; wireMessages repairs any shape.
+	ToolCalls  []ToolCall
+	ToolCallID string
 }
 
 type ToolSchema struct {
@@ -35,6 +40,7 @@ type ToolSchema struct {
 }
 
 type ToolCall struct {
+	ID   string          `json:"id,omitempty"` // provider-assigned (or loop-assigned) call id
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
 }

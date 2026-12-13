@@ -35,6 +35,14 @@ func Open(ws string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
+	// Run transcripts and checkpoint copies can hold file contents (and
+	// secrets) and get large: keep them out of `git add .` without touching
+	// the user's own .gitignore. Only runs/ is ignored, so anything else
+	// under .gif (skills, memory) stays committable.
+	ignore := filepath.Join(root, ".gitignore")
+	if _, err := os.Stat(ignore); os.IsNotExist(err) {
+		_ = os.WriteFile(ignore, []byte("# GIF run transcripts and checkpoints: local only\n*\n"), 0o644)
+	}
 	return &Store{Root: root, seq: map[string]int{}}, nil
 }
 

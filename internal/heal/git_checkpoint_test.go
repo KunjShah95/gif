@@ -209,6 +209,46 @@ func TestCheckpointSurvivesGitGC(t *testing.T) {
 	}
 }
 
+func TestCopySnapshotSkipsDependencyDirsAndRestoreLeavesThemAlone(t *testing.T) {
+	ws := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(ws, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("main.go", "v1")
+	write(".venv/lib/big.bin", "huge")
+	write("__pycache__/x.pyc", "cache")
+	snap := filepath.Join(t.TempDir(), "snap")
+	if err := Snapshot(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, skipped := range []string{".venv", "__pycache__"} {
+		if _, err := os.Stat(filepath.Join(snap, skipped)); !os.IsNotExist(err) {
+			t.Fatalf("%s must not be snapshotted (stat err=%v)", skipped, err)
+		}
+	}
+	write("main.go", "v2-broken")
+	write("new.go", "agent added")
+	write(".venv/lib/later.bin", "installed after snapshot")
+	if err := Restore(ws, snap); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "main.go")); string(b) != "v1" {
+		t.Fatalf("main.go not rolled back: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "new.go")); !os.IsNotExist(err) {
+		t.Fatal("agent-added file should be removed by restore")
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".venv", "lib", "later.bin")); err != nil {
+		t.Fatal("restore must not delete files inside excluded dependency dirs")
+	}
+}
+
 func TestSnapshotNonGitFallsBackToCopy(t *testing.T) {
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "x.txt"), []byte("x"), 0o644); err != nil {

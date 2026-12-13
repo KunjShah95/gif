@@ -101,6 +101,12 @@ func CatalogLookup(provider, id string) (ModelInfo, bool) {
 	if strings.Contains(lower, "embed") || strings.Contains(lower, "bge-") || strings.Contains(lower, "nomic-") {
 		return ModelInfo{ID: id, Provider: prov, Context: 8192, ToolCall: false, Name: id}, true
 	}
+	// The opt-in models.dev cache (`gif catalog refresh`) is authoritative when
+	// it knows the model: real limits and pricing. Looked up with the original
+	// provider and full id, before aggregator ids are split below.
+	if info, ok := devLookup(prov, id); ok {
+		return info, true
+	}
 	// Aggregators (OpenRouter, Together, GitHub Models, ...) list models as
 	// "vendor/model". Match on the bare model name and treat the vendor as the
 	// provider, so "openai/gpt-4o-mini" resolves like "gpt-4o-mini".

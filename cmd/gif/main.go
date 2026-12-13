@@ -80,6 +80,8 @@ func main() {
 		err = cmdMCP(os.Args[2:])
 	case "privacy":
 		err = cmdPrivacy(os.Args[2:])
+	case "catalog":
+		err = cmdCatalog(os.Args[2:])
 	case "update":
 		err = cmdUpdate(os.Args[2:])
 	case "providers":
@@ -146,6 +148,7 @@ Usage:
   gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device
   gif update [-check] [-y] [-force]     check for and install the latest gif release
+  gif catalog [refresh|info]        opt-in models.dev catalog: real limits + prices for budgets
   gif providers                     list LLM providers (OpenAI-compatible)
   gif models [-provider NAME]       list models from a provider (Ollama: local tags)
   gif doctor [-provider NAME -model ID -workspace DIR]

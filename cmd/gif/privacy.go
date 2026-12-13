@@ -41,8 +41,12 @@ What leaves this device:
     agent send search queries (and fetch public pages) to that service.
     Queries or URLs that contain secret-looking files or API-key shapes are
     refused, and private/loopback addresses are never fetched.
-  - API keys are read from environment variables; they are never written
-    to .gif or to gif.yaml.
+  - API keys come from environment variables or, if you ran gif auth login
+    (or /connect), from the user-config auth store (0600 / owner-only ACL,
+    outside the workspace). They are never written to .gif or gif.yaml.
+  - 'gif catalog refresh' downloads the public models.dev model list (limits,
+    prices) once, when YOU run it. It sends no prompts or keys; nothing is
+    fetched in the background.
 
 Keep it private / wipe it:
   - .gif/ is git-ignored by default; do not commit it.

@@ -1,9 +1,8 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { EASE } from "@/lib/motion";
 import { Terminal } from "./Terminal";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 const rise = (delay: number) => ({
   initial: { opacity: 0, y: 16 },
@@ -76,8 +75,8 @@ export function Hero() {
           <motion.div className="hero-side" {...rise(0.26)}>
             <p className="lede">
               GIF is an open-source AI coding agent for your terminal, written from scratch in Go. It
-              plans, edits, runs your tests, and when a run goes wrong it restores a checkpoint and
-              tries again from what it learned.
+              plans, edits, and runs your checker — and a task only counts as done when the checker
+              passes. When a run goes wrong it restores a checkpoint and tries again from what it learned.
             </p>
             <div className="cta-row">
               <a className="btn btn-primary" href="#install">

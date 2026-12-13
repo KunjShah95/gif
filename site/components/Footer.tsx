@@ -42,9 +42,10 @@ export function Footer() {
           <nav className="footer-col" aria-label="Documentation">
             <h4>Docs</h4>
             <a href="/docs">All documents</a>
-            <a href={`${repo}/blob/main/docs/21-install-and-run.md`}>Install and run</a>
-            <a href={`${repo}/blob/main/docs/03-hld.md`}>Architecture</a>
-            <a href={`${repo}/blob/main/docs/09-evaluation-and-observability.md`}>Evaluations</a>
+            <a href="/docs/21-install-and-run">Install and run</a>
+            <a href="/docs/03-hld">Architecture</a>
+            <a href="/docs/09-evaluation-and-observability">Evaluations</a>
+            <a href="/docs/34-local-model-benchmarks">Local model benchmarks</a>
           </nav>
 
           <nav className="footer-col" aria-label="Elsewhere">
@@ -58,6 +59,10 @@ export function Footer() {
         <div className="footer-bottom">
           <span>© 2026 GIF</span>
           <span>No telemetry. Local by default.</span>
+        </div>
+
+        <div className="footer-mark" aria-hidden="true">
+          gif
         </div>
       </div>
     </footer>

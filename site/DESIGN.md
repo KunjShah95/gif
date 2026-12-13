@@ -23,24 +23,24 @@ References studied: Aceternity UI (framed product shell, asymmetric hero), 21st.
 - **Code and terminal:** Geist Mono.
 - **Labels:** sentence case with a small ink square. No uppercase mono kickers, no section numbers.
 - **Alignment:** every section title is centered, hero included. No badges, pills or chip rows.
-- **Corners:** 22px shells, 18px tiles, 12-14px inner panels, 8-10px controls.
+- **Corners:** 22px shells, 18px tiles, 8-10px controls. Inner panels follow the nested-radius rule (inner = outer − padding): 12px inside a shell (22 − 10), 10px inside a tile (18 − 8).
 
 ## Page order
 
 1. **Hero**: centered two-line claim, lede and CTAs, then the live terminal framed with a session panel (todo, files, heal, budget), then four facts.
-2. **What it does**: capability tiles, each a dotted media panel with the caption underneath, on a 7/5, 4/8, 4/4/4 grid.
+2. **What it does**: capability tiles, each a dotted media panel with the caption underneath, on a 7/5, 4/8, 4/4/4, 7/5, 7/5 grid.
 3. **Self-healing**: centered head over the L0-L5 ladder, with a scroll-linked orange line.
 4. **Sleep cycle**: six steps in a hairline grid.
 5. **See it run**: the real TUI demo in a shell.
 6. **Providers**: centered head over a six-column hairline grid.
 7. **Install**: Go, release and source tabs in a shell.
-8. **Footer**: closing CTA, link groups, legal line.
+8. **Footer**: closing CTA, link groups, legal line, then an oversized low-contrast `gif` wordmark dissolving into the paper.
 
 A separate **/docs** page lists every design document, renders the markdown, filters by search, and copies either the raw markdown or a ready-to-paste prompt for Claude, ChatGPT, Gemini or any other model.
 
 ## Details that are real
 
-- The hero terminal is a working shell: it accepts commands (`gif doctor`, `gif providers`, `gif models`, `gif privacy`, `gif sleep`, `gif run -tui`, `help`, `ls`, `pwd`, `clear`), supports tab completion, command history with the arrow keys, `Ctrl+C` to cancel and `Ctrl+L` to clear. It boots with a scripted session and stops looping as soon as you type.
+- The hero terminal is a working shell: it accepts commands (`gif doctor`, `gif providers`, `gif models`, `gif privacy`, `gif sleep`, `gif improve`, `gif skills`, `gif eval`, `gif update`, `gif acp`, `gif run -tui`, `help`, `ls`, `pwd`, `clear`), supports tab completion, command history with the arrow keys, `Ctrl+C` to cancel and `Ctrl+L` to clear. It boots with a scripted session and stops looping as soon as you type.
 - Install tabs animate their underline with a shared `layoutId` and swap panels through `AnimatePresence`.
 - Provider cells and capability tiles stagger in on scroll.
 - The nav highlights the section in view and collapses into an animated menu below 820px.
@@ -49,7 +49,7 @@ A separate **/docs** page lists every design document, renders the markdown, fil
 
 ## Motion
 
-All motion is Framer Motion or CSS transitions on `transform` and `opacity`: headline line stagger, scroll reveals, the healing line's `useScroll` + `useSpring`, the docs panel transition, and the hero line rise. `MotionConfig reducedMotion="user"` and the CSS media query collapse everything to a static final state.
+All motion is Framer Motion or CSS transitions on `transform` and `opacity`, with shared presets in `lib/motion.ts` (one ease-out; section reveals travel 10px in 0.55s; the hero keeps its slower premium rise): headline line stagger, scroll reveals, the healing line's `useScroll` + `useSpring`, the docs panel transition, and the hero line rise. `MotionConfig reducedMotion="user"` and the CSS media query collapse everything to a static final state.
 
 ## Accessibility
 

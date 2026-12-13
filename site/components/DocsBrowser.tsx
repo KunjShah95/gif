@@ -1,6 +1,6 @@
 "use client";
 
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
@@ -27,6 +27,7 @@ export function DocsBrowser({
   docTitleIsH1?: boolean;
 }) {
   const firstRender = useRef(true);
+  const reduceMotion = useReducedMotion();
   const [query, setQuery] = useState("");
   const [copied, setCopied] = useState<"none" | "raw" | "prompt">("none");
   const copyTimer = useRef<number | null>(null);
@@ -105,7 +106,8 @@ export function DocsBrowser({
       <aside className="docs-index" aria-label="Document index">
         <div className="docs-index-head">
           <span>
-            Index · <b>{docs.length}</b> docs
+            Index · <b>{filtered.length}</b>
+            {filtered.length !== docs.length ? ` of ${docs.length}` : ""} docs
           </span>
           <span>md</span>
         </div>
@@ -171,9 +173,9 @@ export function DocsBrowser({
         <motion.div
           key={active.slug}
           className="docs-body"
-          initial={{ opacity: 0, y: 10 }}
+          initial={reduceMotion ? false : { opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          transition={reduceMotion ? { duration: 0 } : { duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
         >
           <article className="md">
             <ReactMarkdown

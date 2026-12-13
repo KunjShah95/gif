@@ -18,9 +18,13 @@ Key facts:
 - Six healing levels, cheapest first: harness retry, in-loop recovery, reflection, checkpoint restore, strategy switch, graceful escalation.
 - \`gif sleep\` consolidates lessons from past runs offline; no model weights change and every lesson is reversible.
 - MCP client and server over stdio and streamable HTTP (\`gif serve-mcp\`).
-- 28 model providers plus any OpenAI-compatible endpoint; local models through Ollama, vLLM and llama.cpp.
-- No telemetry. Sessions, traces and lessons live in local SQLite; \`gif privacy\` lists what can leave the machine.
-- Golden-task evaluation harness with ablations (\`gif eval\`).
+- 28 model providers plus any OpenAI-compatible endpoint; local models through Ollama, vLLM, llama.cpp and LM Studio.
+- No telemetry. Runs, audit logs, checkpoints, indexes and lessons are plain files under .gif/; \`gif privacy\` lists what can leave the machine.
+- Token-efficient: Tool Search defers extension schemas behind \`tool_search\`, \`run_code\` batches tool calls, and usage is reported in cache-aware weighted tokens (τ).
+- Golden-task evaluation harness with ablations (\`gif eval\`); portable checkers run on Windows, macOS and Linux, flaky cards are quarantined, and held-out cards never feed learning.
+- Self-improvement is eval-gated (\`gif improve\`); with \`auto_learn\` enabled the model-free half runs locally after each run, with no model calls.
+- Optional sandbox (\`-sandbox\`) with network off; where no operating-system sandbox exists, a Docker/Podman container fallback takes over.
+- \`gif update\` installs the latest release in place, verifying its sha256 against the release checksums.
 
 ## Install
 

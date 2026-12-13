@@ -2,9 +2,8 @@
 
 import { motion } from "framer-motion";
 import type { ReactNode } from "react";
+import { EASE, REVEAL_S, REVEAL_Y } from "@/lib/motion";
 import { SectionHead } from "./SectionHead";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 function Tile({
   className,
@@ -22,10 +21,10 @@ function Tile({
   return (
     <motion.article
       className={`tile ${className ?? ""}`}
-      initial={{ opacity: 0, y: 18 }}
+      initial={{ opacity: 0, y: REVEAL_Y }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, margin: "0px 0px -8% 0px" }}
-      transition={{ duration: 0.8, delay, ease: EASE }}
+      transition={{ duration: REVEAL_S, delay, ease: EASE }}
     >
       <div className="tile-media" aria-hidden="true">
         {visual}
@@ -150,15 +149,15 @@ export function What() {
             visual={
               <div className="v-local">
                 <code>$ gif privacy</code>
-                <span>sessions · local sqlite</span>
-                <span>traces · local sqlite</span>
-                <span>lessons · local sqlite</span>
+                <span>sessions · .gif/ plain jsonl</span>
+                <span>traces · .gif/ plain jsonl</span>
+                <span>lessons · .gif/ plain files</span>
                 <span className="v-local-ok">nothing leaves except model calls</span>
               </div>
             }
           >
-            Sessions, traces and lessons live in a local database, and one command shows what can
-            leave.
+            Runs, traces, checkpoints and lessons are plain files under <code>.gif/</code> in your
+            workspace, and one command shows exactly what can leave.
           </Tile>
 
           <Tile
@@ -175,8 +174,8 @@ export function What() {
               </div>
             }
           >
-            Golden tasks, ablations and cost budgets. Healing can be switched off to prove what it
-            adds.
+            Sixty golden tasks with portable checkers on Windows, macOS and Linux, ablations, a
+            held-out split that never feeds learning, and flaky cards quarantined instead of hidden.
           </Tile>
 
           <Tile
@@ -193,8 +192,9 @@ export function What() {
               </div>
             }
           >
-            <code>gif improve</code> edits skills, memory and its playbook, re-runs the golden tasks,
-            and keeps a change only when the score goes up.
+            <code>gif improve</code> mines its own usage for a needs brief, proposes edits to its
+            skills and playbook, re-runs the golden tasks, and keeps a change only when the score
+            goes up — marginal gains get re-confirmed first.
           </Tile>
 
           <Tile
@@ -212,6 +212,43 @@ export function What() {
           >
             <code>gif acp</code> speaks Agent Client Protocol over stdio, streaming messages, diffs
             and permission prompts into the editor.
+          </Tile>
+
+          <Tile
+            className="t-7"
+            title="Token-efficient by design"
+            visual={
+              <div className="v-flow">
+                <span className="chip on">tool_search</span>
+                <span className="arrow" />
+                <span className="chip">run_code</span>
+                <span className="arrow" />
+                <span className="chip">τ weighted</span>
+              </div>
+            }
+          >
+            Tool Search keeps extension schemas out of every prompt until the model asks for them,
+            and <code>run_code</code> batches several tool calls into one sandboxed program. Usage
+            is reported in cache-aware weighted tokens, so cost is measured, not guessed.
+          </Tile>
+
+          <Tile
+            className="t-5"
+            title="Parallel work, isolated"
+            delay={0.06}
+            visual={
+              <div className="v-mcp">
+                <span className="node">task</span>
+                <span className="link" />
+                <span className="node core">worktree</span>
+                <span className="link" />
+                <span className="node">patch apply</span>
+              </div>
+            }
+          >
+            Sub-agents run with fresh contexts. With <code>-coord</code>, background tasks get a
+            queue, per-task budgets and their own git worktrees — steerable mid-run, merged back as
+            patches with conflicts reported.
           </Tile>
         </div>
       </div>

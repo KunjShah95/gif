@@ -68,7 +68,10 @@ func TestContainerBuildIsolatesAndQuotes(t *testing.T) {
 	logPath := fakeRuntime(t)
 	t.Setenv("GIF_SANDBOX_IMAGE", "example/tool:1")
 	work := t.TempDir()
-	line, err := build(work, "echo hello")
+	// Exercise the container backend directly: build() dispatches to a
+	// native primitive where one exists (unshare on Linux, sandbox-exec
+	// on macOS) and only falls through to containerBuild otherwise.
+	line, err := containerBuild(work, "echo hello")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +88,24 @@ func TestContainerBuildIsolatesAndQuotes(t *testing.T) {
 	for _, want := range []string{"run", "--network none", ":/work", "example/tool:1", "/sandbox/check.sh:ro"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the runtime did not receive %q; args were:\n%s", want, got)
+		}
+	}
+}
+
+func TestMacNativeBuildUsesSandboxExecProfile(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("native macOS backend only")
+	}
+	if _, err := exec.LookPath("sandbox-exec"); err != nil {
+		t.Skip("sandbox-exec not available")
+	}
+	line, err := build(t.TempDir(), "echo hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sandbox-exec -p", "(deny network*)", "(deny file-write*)"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("missing %q in %s", want, line)
 		}
 	}
 }

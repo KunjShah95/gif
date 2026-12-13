@@ -79,6 +79,7 @@ type ComposeModel struct {
 	pickKind string // "provider" | "commands"
 	pickLbl  string
 	picker   Select
+	conn     *connectState // /connect masked API-key dialog
 }
 
 func NewCompose(ctx context.Context, tts, stt audio.Client, initialTask string) ComposeModel {
@@ -212,7 +213,7 @@ func (m *ComposeModel) tryAttach(s string) bool {
 func providerOptions() []Option {
 	var out []Option
 	for _, p := range llm.Providers {
-		out = append(out, Option{Name: p.Name, Desc: p.Label + " · " + p.Region, Value: p.Name})
+		out = append(out, Option{Name: p.Name, Desc: p.Label + " · " + p.Region + " · " + providerKeyStatus(p), Value: p.Name})
 	}
 	return out
 }
@@ -287,6 +288,13 @@ func (m *ComposeModel) slashExecute(line string) tea.Cmd {
 		m.status = "loading models from " + orDash(m.cmdState.Provider) + "…"
 		return m.loadModels()
 	}
+	if name, args, _ := commands.Parse(line); name == "connect" {
+		if args = strings.TrimSpace(args); args != "" {
+			return m.openConnect(strings.Fields(args)[0])
+		}
+		m.enterPick("connect", "Connect a provider (key stored in auth.json)", connectOptions())
+		return nil
+	}
 	Logf(LevelDebug, "slash %s", line)
 	res, err := commands.Execute(m.ctx, m.cmdState, cb, line)
 	if err != nil {
@@ -346,7 +354,13 @@ func (m ComposeModel) pickKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		rememberSession(m.cmdState, "")
 		return m, m.showToast("model · "+opt.Value, false)
 	}
+	if m.pickKind == "connect" {
+		return m, m.openConnect(opt.Value)
+	}
 	if m.pickKind == "provider" {
+		if m.cmdState.Provider != opt.Value {
+			m.cmdState.Model = "" // a model id from another vendor is stale
+		}
 		m.cmdState.Provider = opt.Value
 		if p, ok := llm.Lookup(opt.Value); ok {
 			m.cmdState.BaseURL = p.BaseURL
@@ -455,6 +469,10 @@ func (m ComposeModel) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 		}
 		m.cancelled = true
 		return m, tea.Quit, true
+	}
+	if m.conn != nil {
+		mm, cmd := m.connectKey(msg)
+		return mm, cmd, true
 	}
 	if m.pickMode {
 		mm, cmd := m.pickKey(msg)
@@ -731,6 +749,9 @@ func (m ComposeModel) View() string {
 	}
 	if m.pickMode {
 		view = m.overlayPicker(view, w, h)
+	}
+	if m.conn != nil {
+		view = renderConnect(m.conn, view, w, h)
 	}
 	view = overlayToast(view, m.toast, m.toastErr, w)
 	return overlayConsole(view, &m.console, w, h)

@@ -39,6 +39,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
+	"github.com/KunjShah95/gif/internal/llm"
 )
 
 // EventMsg is one agent-loop event rendered as a transcript entry.
@@ -168,10 +169,11 @@ type Model struct {
 	pickLbl        string
 	picker         Select
 	showHelp       bool
-	dlg            *textDialog // status / MCP dialog
-	diffV          *diffViewer // full-screen diff viewer
-	sessTabs       []sessTab   // reopened past sessions (GIF session tabs)
-	sessTab        int         // 0 = live session, i>0 = sessTabs[i-1]
+	conn           *connectState // /connect masked API-key dialog
+	dlg            *textDialog   // status / MCP dialog
+	diffV          *diffViewer   // full-screen diff viewer
+	sessTabs       []sessTab     // reopened past sessions (GIF session tabs)
+	sessTab        int           // 0 = live session, i>0 = sessTabs[i-1]
 	placeholderIdx int
 	leader         bool // ctrl+x pressed: the next key is a chord (GIF leader)
 	sideHidden     bool // ctrl+x b toggles the sidebar
@@ -688,6 +690,10 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	// The key-entry dialog owns the keyboard (and never echoes input).
+	if m.conn != nil {
+		return m.connectKey(msg)
+	}
 	// Picker/help dialogs own the keyboard while open.
 	if m.pickMode {
 		switch k {
@@ -709,8 +715,16 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if sel, ok := m.picker.Selected(); ok && m.cmdState != nil {
 				if m.pickKind == "provider" {
+					if m.cmdState.Provider != sel.Value {
+						// a model id from another vendor is meaningless here
+						m.cmdState.Model = ""
+						m.model = ""
+					}
 					m.cmdState.Provider = sel.Value
 					m.provider = sel.Value
+					if p, ok := llm.Lookup(sel.Value); ok {
+						m.cmdState.BaseURL = p.BaseURL
+					}
 				} else {
 					m.cmdState.Model = sel.Value
 					m.model = sel.Value
@@ -1090,6 +1104,9 @@ func (m Model) View() string {
 	}
 	if m.diffV != nil {
 		view = m.overlayDiffViewer(view, w, h)
+	}
+	if m.conn != nil {
+		view = m.overlayConnect(view, w, h)
 	}
 	return overlayConsole(view, &m.console, w, h)
 }

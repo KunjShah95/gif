@@ -154,12 +154,23 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 func providerOptionsList() []Option {
 	var out []Option
 	for _, p := range llm.Providers {
-		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region, Value: p.Name})
+		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region + " · " + providerKeyStatus(p), Value: p.Name})
 	}
 	return out
 }
 
 func (m *Model) onModelsRun(msg modelsMsg) (tea.Model, tea.Cmd) {
+	// A slow reply for a provider the user already switched away from must
+	// not hijack the picker.
+	if m.cmdState != nil && msg.provider != "" && msg.provider != m.cmdState.Provider {
+		return *m, nil
+	}
+	if isNoKeyErr(msg.err) {
+		if p, ok := llm.Lookup(msg.provider); ok && p.KeyNeeded {
+			m.conn = &connectState{prov: p}
+			return *m, m.showToast("no key for "+p.Name+" — paste it now", false)
+		}
+	}
 	if msg.err != nil {
 		m.transcript.Append(fg(theme.Error).Render("models: " + truncate(msg.err.Error(), 180)))
 		if h := errorHint(msg.err.Error()); h != "" {
@@ -479,6 +490,13 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/mcp" {
 		return m.mcpSlash(f[1:])
 	}
+	if f := strings.Fields(line); len(f) > 0 && f[0] == "/connect" {
+		if len(f) > 1 {
+			return m.openConnect(f[1])
+		}
+		m.enterRunPicker("Connect a provider (key stored in auth.json)", connectOptions(), "connect")
+		return nil
+	}
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/rename" {
 		return m.renameLiveSession(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/rename")))
 	}
@@ -504,7 +522,9 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	case "/models":
 		prov := m.cmdState.Provider
 		return func() tea.Msg {
-			ms, err := llm.ListModelsFor(context.Background(), prov)
+			ctx, cancel := modelsCtx()
+			defer cancel()
+			ms, err := llm.ListModelsFor(ctx, prov)
 			return modelsMsg{provider: prov, models: ms, err: err}
 		}
 	case "/provider":

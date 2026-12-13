@@ -60,7 +60,7 @@ var Providers = []Provider{
 	{Name: "vllm", Label: "vLLM (local)", Region: "Local", BaseURL: "http://localhost:8000/v1", Notes: "Self-hosted OpenAI-compatible server, no key"},
 	{Name: "llamacpp", Label: "llama.cpp (local)", Region: "Local", BaseURL: "http://localhost:8080/v1", Notes: "llama-server OpenAI-compatible endpoint"},
 	{Name: "litellm", Label: "LiteLLM proxy (local)", Region: "Local", BaseURL: "http://localhost:4000/v1", KeyEnvs: []string{"LITELLM_API_KEY"}, Notes: "Gateway in front of any model; key optional"},
-	{Name: "custom", Label: "Custom OpenAI-compatible", Region: "Any", KeyEnvs: []string{"OPENAI_API_KEY"}, Notes: "Any base URL via GIF_LLM_BASE_URL"},
+	{Name: "custom", Label: "Custom OpenAI-compatible", Region: "Any", Notes: "Any base URL via GIF_LLM_BASE_URL (key: GIF_LLM_API_KEY or gif auth login)"},
 }
 
 var aliases = map[string]string{
@@ -95,16 +95,37 @@ func Lookup(name string) (Provider, bool) {
 	return Provider{}, false
 }
 
+// globalKeyApplies reports whether GIF_LLM_API_KEY may be used for p. It is
+// scoped so switching vendors never sends one vendor's key to another: it
+// applies only to the provider selected via GIF_PROVIDER (default openai),
+// to "custom", or when GIF_LLM_BASE_URL explicitly redirects the endpoint.
+func globalKeyApplies(p Provider) bool {
+	if os.Getenv("GIF_LLM_API_KEY") == "" {
+		return false
+	}
+	if p.Name == "custom" || os.Getenv("GIF_LLM_BASE_URL") != "" {
+		return true
+	}
+	sel := os.Getenv("GIF_PROVIDER")
+	if sel == "" {
+		sel = "openai"
+	}
+	if sp, ok := Lookup(sel); ok {
+		return sp.Name == p.Name
+	}
+	return false
+}
+
 func providerKey(p Provider) string {
-	if v := os.Getenv("GIF_LLM_API_KEY"); v != "" {
-		return v
+	if globalKeyApplies(p) {
+		return config.CleanKey(os.Getenv("GIF_LLM_API_KEY"))
 	}
 	for _, e := range p.KeyEnvs {
-		if v := os.Getenv(e); v != "" {
+		if v := config.CleanKey(os.Getenv(e)); v != "" {
 			return v
 		}
 	}
-	// Auth store (`gif auth login`) is the last resort before giving up.
+	// Auth store (`gif auth login` or TUI /connect) is the last resort.
 	return config.AuthKey(p.Name)
 }
 
@@ -112,11 +133,11 @@ func providerKey(p Provider) string {
 // (doctor/providers/auth list). Empty means no key configured. The key
 // itself is never returned here.
 func KeySource(p Provider) string {
-	if os.Getenv("GIF_LLM_API_KEY") != "" {
+	if globalKeyApplies(p) {
 		return "env GIF_LLM_API_KEY"
 	}
 	for _, e := range p.KeyEnvs {
-		if os.Getenv(e) != "" {
+		if config.CleanKey(os.Getenv(e)) != "" {
 			return "env " + e
 		}
 	}
@@ -179,7 +200,11 @@ func ResolveClientWithBase(providerName, model, baseOverride string) (*HTTPClien
 	}
 	key := providerKey(p)
 	if p.KeyNeeded && key == "" && !overridden {
-		return nil, p, fmt.Errorf("no API key for %s: set %s (or GIF_LLM_API_KEY)", p.Label, strings.Join(p.KeyEnvs, " or "))
+		hint := "gif auth login -provider " + p.Name + " (or /connect in the TUI)"
+		if len(p.KeyEnvs) > 0 {
+			hint = "set " + strings.Join(p.KeyEnvs, " or ") + ", run " + hint
+		}
+		return nil, p, fmt.Errorf("no API key for %s: %s", p.Label, hint)
 	}
 	c := &HTTPClient{BaseURL: base, APIKey: key, Model: model, Provider: p.Name}
 	if p.AuthHeader != "" && key != "" {

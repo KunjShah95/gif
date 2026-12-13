@@ -1893,7 +1893,10 @@ func cmdModels(args []string) error {
 	defer cancel()
 	infos, err := llm.ListModelInfos(ctx, name)
 	if err != nil {
-		return fmt.Errorf("%w (for ollama: start `ollama serve`, pull with `ollama pull <model>`; endpoint honours OLLAMA_HOST)", err)
+		if lp, ok := llm.Lookup(name); ok && lp.Name == "ollama" {
+			return fmt.Errorf("%w (start `ollama serve`, pull with `ollama pull <model>`; endpoint honours OLLAMA_HOST)", err)
+		}
+		return err
 	}
 	p, _ := llm.Lookup(name)
 	fmt.Printf("%s (%s): %d models (catalog metadata may be approximate)\n", name, p.Label, len(infos))

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -54,7 +55,9 @@ func ListModels(ctx context.Context, providerName string) ([]string, error) {
 		resp.Body.Close()
 		if resp.StatusCode != 200 {
 			msg := fmt.Sprintf("list models from %s: http %d: %s", p.Label, resp.StatusCode, capStr(string(body), 300))
-			if resp.StatusCode == 401 || resp.StatusCode == 403 {
+			// Google and xAI answer a bad key with HTTP 400, not 401.
+			if resp.StatusCode == 401 || resp.StatusCode == 403 ||
+				(resp.StatusCode == 400 && badKeyBody.MatchString(string(body))) {
 				src := KeySource(p)
 				if src == "" {
 					src = "no key configured"
@@ -87,6 +90,8 @@ func ListModels(ctx context.Context, providerName string) ([]string, error) {
 	}
 	return out, nil
 }
+
+var badKeyBody = regexp.MustCompile(`(?i)api[ _-]?key`)
 
 // normalizeModelID strips vendor prefixes that don't work as a -model value
 // (Gemini's OpenAI-compat list returns "models/gemini-...").

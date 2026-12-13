@@ -159,6 +159,8 @@ func (m *Model) openTimeline() tea.Cmd {
 // kind is not ours (provider/model/theme are handled by the caller).
 func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
 	switch kind {
+	case "connect":
+		return m.openConnect(value), true
 	case "session":
 		m.reopenSession(value)
 		return nil, true

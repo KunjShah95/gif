@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -35,6 +36,9 @@ func cmdAuth(args []string) error {
 			return fmt.Errorf("unknown provider %q (try: gif providers)", *provider)
 		}
 		key := *apiKey
+		if key != "" {
+			fmt.Fprintln(os.Stderr, "warning: -api-key leaks the key into shell history and the process list; prefer the prompt or -key-env")
+		}
 		if key == "" && *keyEnv != "" {
 			key = os.Getenv(*keyEnv)
 		}
@@ -45,9 +49,12 @@ func cmdAuth(args []string) error {
 			}
 			key = k
 		}
-		key = strings.TrimSpace(key)
+		key = config.CleanKey(key)
 		if key == "" {
 			return fmt.Errorf("empty API key — nothing stored")
+		}
+		if strings.ContainsAny(key, " \t\r\n") {
+			return fmt.Errorf("API key contains whitespace — paste only the key value")
 		}
 		if err := config.SaveAuthKey(p.Name, key); err != nil {
 			return err
@@ -55,6 +62,9 @@ func cmdAuth(args []string) error {
 		fmt.Printf("saved key for %s in %s (value hidden)\n", p.Name, config.AuthPath())
 		return nil
 	case "list":
+		if err := config.AuthStoreError(); err != nil {
+			fmt.Fprintln(os.Stderr, "warning:", err)
+		}
 		found := false
 		for _, p := range llm.Providers {
 			if src := llm.KeySource(p); src != "" {
@@ -101,5 +111,8 @@ func promptAPIKey(label string) (string, error) {
 		return string(b), nil
 	}
 	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err == io.EOF && strings.TrimSpace(line) != "" {
+		err = nil
+	}
 	return strings.TrimSpace(line), err
 }

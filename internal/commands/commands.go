@@ -72,6 +72,7 @@ var All = []Command{
 	{"providers", "list providers (US/China/EU/India/local)", "/providers"},
 	{"model", "show/set model", "/model [name]"},
 	{"models", "list models available from the current provider", "/models"},
+	{"connect", "add/replace an API key for a provider, then pick a model", "/connect [provider]"},
 	{"attach", "attach an image file (vision)", "/attach <path.png>"},
 	{"image", "alias of attach", "/image <path>"},
 	{"skills", "show skills the agent learned", "/skills"},
@@ -187,6 +188,9 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		if !found {
 			return Result{Output: fmt.Sprintf("unknown provider %q — /providers lists them", args)}, nil
 		}
+		if st.Provider != p.Name {
+			st.Model = "" // a model id from another vendor is stale
+		}
 		st.Provider = p.Name
 		st.BaseURL = p.BaseURL
 		return Result{Output: fmt.Sprintf("provider set: %s (%s, %s)", p.Name, p.Label, p.Region)}, nil
@@ -201,6 +205,8 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		st.Model = args
 		return Result{Output: fmt.Sprintf("model set: %s (provider %s)", st.Model, st.Provider)}, nil
+	case "connect":
+		return Result{Output: "store a key with: gif auth login -provider <name>  (the interactive TUI has a masked /connect dialog)"}, nil
 	case "models":
 		if cb.Models == nil {
 			return Result{Output: "model listing not wired in this context"}, nil

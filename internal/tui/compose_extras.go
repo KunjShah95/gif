@@ -158,6 +158,16 @@ func (m *ComposeModel) loadModels() tea.Cmd {
 
 // onModels opens the model picker (Select) or reports why it can't.
 func (m *ComposeModel) onModels(msg modelsMsg) tea.Cmd {
+	// ignore a late reply for a provider the user already switched away from
+	if msg.provider != "" && msg.provider != m.cmdState.Provider {
+		return nil
+	}
+	if isNoKeyErr(msg.err) {
+		if p, ok := llm.Lookup(msg.provider); ok && p.KeyNeeded {
+			m.conn = &connectState{prov: p}
+			return m.showToast("no key for "+p.Name+" — paste it now", false)
+		}
+	}
 	if msg.err != nil {
 		m.output.Append(fg(theme.Error).Render("models: " + msg.err.Error()))
 		if h := errorHint(msg.err.Error()); h != "" {

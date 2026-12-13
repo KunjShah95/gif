@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -19,39 +20,87 @@ func ListModels(ctx context.Context, providerName string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	url := strings.TrimRight(c.BaseURL, "/") + "/models"
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	for k, v := range c.Headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("list models from %s (%s): %w", p.Label, url, err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("list models from %s: http %d: %s", p.Label, resp.StatusCode, capStr(string(body), 300))
-	}
-	var parsed struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, fmt.Errorf("decode models from %s: %w", p.Label, err)
-	}
+	base := strings.TrimRight(c.BaseURL, "/") + "/models"
 	var out []string
-	for _, m := range parsed.Data {
-		out = append(out, m.ID)
+	seen := map[string]bool{}
+	afterID := ""
+	for page := 0; page < 10; page++ {
+		url := base
+		if p.Name == "anthropic" {
+			url += "?limit=1000"
+			if afterID != "" {
+				url += "&after_id=" + afterID
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+		if err != nil {
+			return nil, err
+		}
+		if c.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.APIKey)
+		}
+		if p.Name == "anthropic" && c.APIKey != "" {
+			// Anthropic's native auth; sent alongside Bearer for the compat layer.
+			req.Header.Set("x-api-key", c.APIKey)
+			req.Header.Set("anthropic-version", "2023-06-01")
+		}
+		for k, v := range c.Headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("list models from %s (%s): %w", p.Label, url, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			msg := fmt.Sprintf("list models from %s: http %d: %s", p.Label, resp.StatusCode, capStr(string(body), 300))
+			// Google and xAI answer a bad key with HTTP 400, not 401.
+			if resp.StatusCode == 401 || resp.StatusCode == 403 ||
+				(resp.StatusCode == 400 && badKeyBody.MatchString(string(body))) {
+				src := KeySource(p)
+				if src == "" {
+					src = "no key configured"
+				}
+				msg += fmt.Sprintf(" (key from: %s; fix with /connect or `gif auth login -provider %s`)", src, p.Name)
+			}
+			return nil, fmt.Errorf("%s", msg)
+		}
+		var parsed struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+			HasMore bool   `json:"has_more"`
+			LastID  string `json:"last_id"`
+		}
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			return nil, fmt.Errorf("decode models from %s: %w", p.Label, err)
+		}
+		for _, m := range parsed.Data {
+			id := normalizeModelID(p, m.ID)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+		if p.Name != "anthropic" || !parsed.HasMore || parsed.LastID == "" {
+			break
+		}
+		afterID = parsed.LastID
 	}
 	return out, nil
+}
+
+var badKeyBody = regexp.MustCompile(`(?i)api[ _-]?key`)
+
+// normalizeModelID strips vendor prefixes that don't work as a -model value
+// (Gemini's OpenAI-compat list returns "models/gemini-...").
+func normalizeModelID(p Provider, id string) string {
+	id = strings.TrimSpace(id)
+	if p.Name == "google" {
+		id = strings.TrimPrefix(id, "models/")
+	}
+	return id
 }
 
 // OllamaModels lists locally installed models via Ollama's native /api/tags.

@@ -212,7 +212,7 @@ func (m *ComposeModel) tryAttach(s string) bool {
 
 func providerOptions() []Option {
 	var out []Option
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		out = append(out, Option{Name: p.Name, Desc: p.Label + " · " + p.Region + " · " + providerKeyStatus(p), Value: p.Name})
 	}
 	return out

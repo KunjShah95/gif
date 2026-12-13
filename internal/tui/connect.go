@@ -40,7 +40,7 @@ func providerKeyStatus(p llm.Provider) string {
 
 func connectOptions() []Option {
 	var out []Option
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		out = append(out, Option{
 			Name:  p.Name + " · " + p.Label,
 			Desc:  p.Region + " · " + providerKeyStatus(p),

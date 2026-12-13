@@ -153,7 +153,7 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 
 func providerOptionsList() []Option {
 	var out []Option
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region + " · " + providerKeyStatus(p), Value: p.Name})
 	}
 	return out

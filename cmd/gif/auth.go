@@ -66,7 +66,7 @@ func cmdAuth(args []string) error {
 			fmt.Fprintln(os.Stderr, "warning:", err)
 		}
 		found := false
-		for _, p := range llm.Providers {
+		for _, p := range llm.AllProviders() {
 			if src := llm.KeySource(p); src != "" {
 				fmt.Printf("%-12s via %s\n", p.Name, src)
 				found = true

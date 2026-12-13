@@ -149,7 +149,7 @@ func helpText() string {
 
 func providersText() string {
 	var b strings.Builder
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		fmt.Fprintf(&b, "  %-12s %-22s %-18s %s\n", p.Name, p.Label, p.Region, p.Notes)
 	}
 	return strings.TrimRight(b.String(), "\n")

@@ -83,6 +83,8 @@ func main() {
 		err = cmdPrivacy(os.Args[2:])
 	case "catalog":
 		err = cmdCatalog(os.Args[2:])
+	case "serve-api":
+		err = cmdServeAPI(os.Args[2:])
 	case "update":
 		err = cmdUpdate(os.Args[2:])
 	case "providers":
@@ -163,6 +165,7 @@ Usage:
   gif sleep                         sleep-time consolidation -> lessons.json
   gif a2a-card                      print this agent's A2A Agent Card
   gif serve-a2a [-port N]           serve GIF as an A2A agent (HTTP)
+  gif serve-api [-port N]           HTTP API + OpenAPI spec (token-protected, loopback): start runs, stream events
   gif package validate|install|list|remove|cost|catalog   plugin packages (skills+commands+hooks+MCP), holding-cost report
   gif evaltable [-o table.md] reports/*.json   merge gif eval -out reports into an ablation table
   gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests

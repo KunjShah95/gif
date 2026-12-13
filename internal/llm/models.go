@@ -167,6 +167,14 @@ func ResolveChatClientWithBase(providerName, model, baseOverride string) (Client
 	if p.Name == "ollama" {
 		return &OllamaClient{BaseURL: c.BaseURL, Model: model}, p, nil
 	}
+	// Anthropic's own endpoint: use the native Messages API (prompt caching,
+	// exact tool-call semantics). A redirected base URL (LiteLLM, a gateway)
+	// speaks the OpenAI format, so it keeps the compatible client, as does
+	// GIF_ANTHROPIC_COMPAT=1.
+	if p.Name == "anthropic" && c.APIKey != "" && os.Getenv("GIF_ANTHROPIC_COMPAT") == "" &&
+		strings.TrimRight(c.BaseURL, "/") == strings.TrimRight(p.BaseURL, "/") {
+		return &AnthropicClient{BaseURL: c.BaseURL, APIKey: c.APIKey, Model: model}, p, nil
+	}
 	return c, p, nil
 }
 

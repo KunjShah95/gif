@@ -31,6 +31,34 @@ func affordCapFor(c *HTTPClient) int {
 	return 0
 }
 
+// send is the native-Anthropic twin of HTTPClient.send: one retry with a
+// lower max_tokens when the account cannot afford the default reservation
+// (OpenRouter's Messages endpoint answers 402 billing_error like its chat one).
+func (c *AnthropicClient) send(ctx context.Context, req Request, stream bool) (*http.Response, error) {
+	payload, err := c.payload(req, stream)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.post(ctx, payload)
+	if err != nil || resp.StatusCode != 402 {
+		return resp, err
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	key := c.BaseURL + "|" + c.Model
+	n := parseAfford(raw)
+	if cur, ok := affordCaps.Load(key); n == 0 || (ok && cur.(int) <= n) {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return resp, nil
+	}
+	affordCaps.Store(key, n)
+	payload, err = c.payload(req, stream)
+	if err != nil {
+		return nil, err
+	}
+	return c.post(ctx, payload)
+}
+
 // parseAfford returns the max_tokens to retry with (0 = not an affordability
 // error). It leaves ~10% headroom and never goes below a usable minimum.
 func parseAfford(raw []byte) int {

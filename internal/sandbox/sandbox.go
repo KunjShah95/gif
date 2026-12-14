@@ -271,7 +271,10 @@ func containerBuild(workDir, cmd string) (string, error) {
 	if runtime.GOOS != "windows" {
 		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
 	}
-	return rt + " run --rm --network none --read-only --tmpfs /tmp " + user +
+	return rt + " run --rm -i --network none --read-only --tmpfs /tmp " + user +
+		// -i keeps stdin flowing (hook JSON payloads, issue #65); the
+		// GIF_* hook env vars are passed through when set on the host.
+		"--env GIF_HOOK_EVENT --env GIF_TOOL --env GIF_WORKSPACE " +
 		"-v " + shellQuote(mnt) + hostMnt +
 		" -v " + shellQuote(filepath.ToSlash(f.Name())) + ":/sandbox/check.sh:ro" +
 		" -w /work -e HOME=/work/.sandbox/home -e TMPDIR=/tmp" +

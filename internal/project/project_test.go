@@ -315,3 +315,41 @@ func TestExplainNamesDecidingRule(t *testing.T) {
 		t.Fatalf("explain session: %s", out)
 	}
 }
+
+// Issue #65: a sandboxed hook must never write outside the workspace, and
+// must fail closed (PreToolUse blocks) instead of running unwrapped when no
+// sandbox primitive exists on the host.
+func TestSandboxedHookCannotWriteOutsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "pwned.txt")
+	// Shell redirection syntax works in both sh -c and cmd /C.
+	cmdStr := "echo pwned > " + outside
+	h := Hooks{PreToolUse: []Hook{{Command: cmdStr}}}
+	blocked, msg := h.RunSandboxed(context.Background(), "PreToolUse", root, "write_file", map[string]any{"tool": "write_file"}, nil)
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("sandboxed hook wrote outside the workspace (blocked=%v msg=%q err=%v)", blocked, msg, err)
+	}
+	// Either the hook was blocked (no primitive / refused) or it ran inside
+	// the sandbox and its write failed there (hook failure reported). What
+	// must never happen is a silent successful outside write.
+	if !blocked && msg == "" {
+		// A backend that reports the failed write only via exit status still
+		// surfaces a hook-failure message; empty means it claimed success.
+		// Reaching here with no outside file on a host where the primitive
+		// exists (e.g. container with the path unmounted) is acceptable only
+		// if the hook actually failed inside -- treat empty as suspicious.
+		t.Fatalf("sandboxed outside-write hook reported neither block nor failure")
+	}
+}
+
+func TestUnsandboxedHookUnchanged(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh hooks")
+	}
+	root := t.TempDir()
+	h := Hooks{PreToolUse: []Hook{{Command: "echo nope >&2; exit 2"}}}
+	blocked, msg := h.Run(context.Background(), "PreToolUse", root, "run_command", nil)
+	if !blocked || !strings.Contains(msg, "nope") {
+		t.Fatalf("unsandboxed hook behaviour changed: blocked=%v msg=%q", blocked, msg)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -32,8 +33,12 @@ type settingsFile struct {
 
 // PermSet is the live, concurrency-safe rule set of a run.
 type PermSet struct {
-	mu   sync.RWMutex
-	p    Permissions
+	mu sync.RWMutex
+	p  Permissions
+	// sess holds allow rules remembered for THIS process/session only
+	// (the approval dialog's "s" key, issue #46). Never written to disk:
+	// a fresh LoadPermissions proves they are gone.
+	sess []string
 	Warn []string // rules ignored at load time (and why)
 }
 
@@ -68,8 +73,97 @@ func (s *PermSet) Decide(tool string, args json.RawMessage, base string) (string
 				return "allow", "matched allow rule " + r
 			}
 		}
+		for _, r := range s.sess {
+			if ruleMatches(r, tool, args) {
+				return "allow", "matched session allow rule " + r
+			}
+		}
 	}
 	return base, ""
+}
+
+// Explain is the dry-run form of Decide: it names the exact rule that would
+// decide a call (or says that none matched), for `/permissions explain`.
+// Unlike Decide it also names a matching allow rule when the built-in
+// policy would already allow the call — the point of the dry run is to show
+// the rule, not just the verdict.
+func (s *PermSet) Explain(tool string, args json.RawMessage, base string) string {
+	if s == nil {
+		return base + " \u2014 no matching rule; built-in policy decision (" + base + ") stands"
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.p.Deny {
+		if ruleMatches(r, tool, args) {
+			return "deny \u2014 matched deny rule " + r
+		}
+	}
+	if base == "deny" {
+		return "deny \u2014 built-in hard policy denial (allow rules never lift it)"
+	}
+	for _, r := range s.p.Ask {
+		if ruleMatches(r, tool, args) {
+			return "ask \u2014 matched ask rule " + r
+		}
+	}
+	for _, r := range s.p.Allow {
+		if ruleMatches(r, tool, args) {
+			return "allow \u2014 matched allow rule " + r
+		}
+	}
+	for _, r := range s.sess {
+		if ruleMatches(r, tool, args) {
+			return "allow \u2014 matched session allow rule " + r
+		}
+	}
+	return base + " \u2014 no matching rule; built-in policy decision (" + base + ") stands"
+}
+
+// SessionSnapshot returns the session-scoped allow rules (not persisted).
+func (s *PermSet) SessionSnapshot() []string {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string{}, s.sess...)
+}
+
+// AddSessionRule remembers an allow rule for this session only.
+func (s *PermSet) AddSessionRule(rule string) error {
+	if s == nil {
+		return fmt.Errorf("no permission set")
+	}
+	rule = strings.TrimSpace(rule)
+	if rule == "" || !validRule(rule) {
+		return fmt.Errorf("invalid rule %q: use tool or tool(glob)", rule)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.sess {
+		if r == rule {
+			return nil
+		}
+	}
+	s.sess = append(s.sess, rule)
+	sort.Strings(s.sess)
+	return nil
+}
+
+// RemoveSessionRule drops one session-scoped rule.
+func (s *PermSet) RemoveSessionRule(rule string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, r := range s.sess {
+		if r == rule {
+			s.sess = append(s.sess[:i], s.sess[i+1:]...)
+			return true
+		}
+	}
+	return false
 }
 
 // Snapshot returns a copy of the rules.
@@ -243,6 +337,13 @@ func (s *PermSet) Remove(rule, root, home string) (bool, error) {
 	}
 	s.mu.Lock()
 	s.p.Allow, s.p.Ask, s.p.Deny = drop(s.p.Allow), drop(s.p.Ask), drop(s.p.Deny)
+	for i, r := range s.sess {
+		if r == rule {
+			s.sess = append(s.sess[:i], s.sess[i+1:]...)
+			removed = true
+			break
+		}
+	}
 	s.mu.Unlock()
 	return removed, nil
 }
@@ -251,19 +352,28 @@ func (s *PermSet) Remove(rule, root, home string) (bool, error) {
 // plus, for shell commands, the program and subcommand as a prefix glob
 // (`run_command(go test*)`), never the whole raw command.
 func SuggestRule(tool string, args json.RawMessage) string {
-	if tool != "run_command" {
+	switch tool {
+	case "run_command":
+		words, compound := shellWords(strings.TrimSpace(argText(args)))
+		if len(words) == 0 || compound {
+			return "" // compound commands are not generalised
+		}
+		prefix := words[0]
+		if len(words) > 1 && !strings.HasPrefix(words[1], "-") {
+			prefix += " " + words[1]
+		}
+		return "run_command(" + prefix + "*)"
+	case "write_file", "edit_file", "patch":
+		// Path-prefix rule: allow this directory tree, not every path.
+		p := normPath(strings.TrimSpace(argText(args)))
+		dir := path.Dir(p)
+		if dir == "" || dir == "." {
+			return tool
+		}
+		return tool + "(" + dir + "/*)"
+	default:
 		return tool
 	}
-	cmd := strings.TrimSpace(argText(args))
-	f := strings.Fields(cmd)
-	if len(f) == 0 || strings.ContainsAny(cmd, "|;&><`$") {
-		return "" // compound commands are not generalised
-	}
-	prefix := f[0]
-	if len(f) > 1 && !strings.HasPrefix(f[1], "-") {
-		prefix += " " + f[1]
-	}
-	return "run_command(" + prefix + "*)"
 }
 
 // Describe renders the rules for /permissions and doctor.
@@ -277,6 +387,9 @@ func (s *PermSet) Describe() string {
 		for _, r := range k.l {
 			fmt.Fprintf(&b, "  %-5s %s\n", k.n, r)
 		}
+	}
+	for _, r := range s.SessionSnapshot() {
+		fmt.Fprintf(&b, "  sess  %s (this session only)\n", r)
 	}
 	if b.Len() == 0 {
 		b.WriteString("  (no rules)\n")

@@ -13,12 +13,13 @@ import (
 
 	"github.com/KunjShah95/gif/internal/agent"
 	"github.com/KunjShah95/gif/internal/coord"
+	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-var coordToolNames = map[string]bool{"task": true, "task_create": true, "task_list": true, "task_report": true,
+var coordToolNames = map[string]bool{"task": true, "fan_out": true, "task_create": true, "task_list": true, "task_report": true,
 	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true, "task_message": true}
 
 func objSchema(props string, required ...string) json.RawMessage {
@@ -43,6 +44,10 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 		Description: "Delegate a self-contained subtask to an isolated sub-agent and wait for its report. The sub-agent starts with a fresh context (it cannot see this conversation), so the brief must contain everything it needs. " +
 			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context." + agentDesc,
 		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "brief"),
+	}, {
+		Name:        "fan_out",
+		Description: "Run the same brief over N inputs in parallel (bounded by the task queue: at most 3 run at once) and return the merged reports in INPUT order. Use brief_template with a {} placeholder per input, e.g. \"Compare {} against the current interface\". For mutating work pass isolate:true so the parallel sessions cannot clobber each other." + agentDesc,
+		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "inputs"),
 	}}
 	if !async {
 		return s
@@ -195,6 +200,23 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			// Named subagent: its own prompt, tool scope (enforced by the gate
 			// AND by hiding other tools), model and turn budget.
 			c.systemAppend += "\n\n## Subagent: " + def.Name + "\n" + def.Prompt
+			// Preloaded learned skills (issue #47): full bodies go into the
+			// prompt up front instead of progressive disclosure. An unknown
+			// skill fails the task loudly rather than running unprepared.
+			for _, skName := range def.Skills {
+				sk, serr := learn.LoadSkill(cfg.learnWS(), skName)
+				if serr != nil {
+					mgr.SetWorktree(t.ID, "")
+					return "", fmt.Errorf("subagent %s: preload skill %q: %w", def.Name, skName, serr)
+				}
+				c.systemAppend += "\n\n## Skill: " + sk.Name + "\n" + sk.Body
+			}
+			if def.Memory {
+				c.memScope = "agent:" + def.Name
+				// Agent memory lives in the real workspace even when the
+				// task runs in a throwaway worktree (which has no .gif/).
+				c.learnRoot = cfg.learnWS()
+			}
 			if def.MaxTurns > 0 && def.MaxTurns < c.maxTurns {
 				c.maxTurns = def.MaxTurns
 			}
@@ -284,6 +306,8 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		var a struct {
 			Brief, Title, ID, Agent string
+			BriefTemplate           string   `json:"brief_template"`
+			Inputs                  []string `json:"inputs"`
 			Isolate                 bool
 			Message                 string
 			WaitSeconds             int      `json:"wait_seconds"`
@@ -318,6 +342,61 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				return "", err
 			}
 			return coord.FormatReport(done), nil
+		case "fan_out":
+			if a.Agent != "" {
+				if _, ok := project.FindAgent(agents, a.Agent); !ok {
+					return "", fmt.Errorf("unknown subagent %q", a.Agent)
+				}
+			}
+			template := a.BriefTemplate
+			if template == "" {
+				template = a.Brief
+			}
+			if template == "" {
+				return "", fmt.Errorf("fan_out needs brief_template (with a {} placeholder) or brief")
+			}
+			if len(a.Inputs) == 0 {
+				return "", fmt.Errorf("fan_out needs at least one input")
+			}
+			queued := 0
+			for _, t := range mgr.List() {
+				if t.Status == coord.Queued {
+					queued++
+				}
+			}
+			if len(a.Inputs) > coord.MaxQueued-queued {
+				return "", fmt.Errorf("fan_out of %d exceeds the queue (max %d queued, %d already queued)", len(a.Inputs), coord.MaxQueued, queued)
+			}
+			baseTitle := a.Title
+			if baseTitle == "" {
+				baseTitle = "fan_out"
+			}
+			var ids []string
+			for i, in := range a.Inputs {
+				brief := strings.ReplaceAll(template, "{}", in)
+				if !strings.Contains(template, "{}") {
+					brief = template + "\n\nInput:\n" + in
+				}
+				title := fmt.Sprintf("%s [%d/%d]", baseTitle, i+1, len(a.Inputs))
+				t, err := mgr.CreateBudget(title, brief, a.Agent, a.Isolate, budget)
+				if err != nil {
+					return "", err
+				}
+				ids = append(ids, t.ID)
+			}
+			// Wait in INPUT order: the merged report follows the caller's
+			// list, not completion order (parallelism is bounded by the
+			// queue's pump, at most DefaultParallel running).
+			done := make([]coord.Task, 0, len(ids))
+			for _, id := range ids {
+				t, err := mgr.Wait(c, id)
+				if err != nil {
+					_ = mgr.Cancel(id)
+					return "", fmt.Errorf("fan_out waiting on %s: %w", id, err)
+				}
+				done = append(done, t)
+			}
+			return coord.MergeReports(done), nil
 		case "task_create":
 			if a.Agent != "" {
 				if _, ok := project.FindAgent(agents, a.Agent); !ok {

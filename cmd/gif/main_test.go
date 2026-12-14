@@ -80,7 +80,7 @@ func TestGatedUsesApprovalCallback(t *testing.T) {
 			t.Errorf("approver got tool=%q reason=%q", tool, reason)
 		}
 		return true
-	}, exec)
+	}, nil, exec)
 	out, err := fn(context.Background(), call)
 	if err != nil || !asked || !executed || out != "executed" {
 		t.Fatalf("approve path: out=%q err=%v asked=%v executed=%v", out, err, asked, executed)
@@ -91,7 +91,7 @@ func TestGatedUsesApprovalCallback(t *testing.T) {
 	fn = gated(runID, st, pol, root, false, func(string, string, string) bool {
 		asked = true
 		return false
-	}, exec)
+	}, nil, exec)
 	out, err = fn(context.Background(), call)
 	if err != nil || !asked || executed {
 		t.Fatalf("deny path: out=%q err=%v asked=%v executed=%v", out, err, asked, executed)
@@ -132,7 +132,7 @@ func TestGateHonoursPersistedRules(t *testing.T) {
 	pol := guard.Policy{Root: root, Rules: ps.Decide}
 	asked := 0
 	exec := func(context.Context, llm.ToolCall) (string, error) { return "ran", nil }
-	fn := gated(runID, st, pol, root, false, func(string, string, string) bool { asked++; return false }, exec)
+	fn := gated(runID, st, pol, root, false, func(string, string, string) bool { asked++; return false }, nil, exec)
 	call := func(c string) string {
 		b, _ := json.Marshal(map[string]string{"command": c})
 		out, _ := fn(context.Background(), llm.ToolCall{Name: "run_command", Args: b})
@@ -143,5 +143,42 @@ func TestGateHonoursPersistedRules(t *testing.T) {
 	}
 	if got := call("curl https://api.example.com/v1"); got != "ran" || asked != 0 {
 		t.Fatalf("an allow rule must pre-approve an Ask without prompting: %q asked=%d", got, asked)
+	}
+}
+
+func TestPermissionsExplainCommand(t *testing.T) {
+	root := t.TempDir()
+	ps := &project.PermSet{}
+	if err := ps.Add("allow", "run_command(go test*)"); err != nil {
+		t.Fatal(err)
+	}
+	h := permissionsHandler(ps, root)
+	out, err := h("explain run_command go test ./...")
+	if err != nil || !strings.Contains(out, "allow") || !strings.Contains(out, "run_command(go test*)") {
+		t.Fatalf("explain: %q err=%v", out, err)
+	}
+	out, err = h("explain write_file docs/a.md")
+	if err != nil || !strings.Contains(out, "no matching rule") {
+		t.Fatalf("explain no-match: %q err=%v", out, err)
+	}
+	if _, err := h("explain run_command"); err == nil {
+		t.Fatal("explain without args must error")
+	}
+}
+
+func TestSandboxRefusesHTTPMCP(t *testing.T) {
+	root := t.TempDir()
+	st, _ := store.Open(root)
+	runID, _ := st.NewRun("sbx-http")
+	cfg := runConfig{root: root, st: st, runID: runID, policy: guard.Policy{Root: root}, maxTurns: 3, sandbox: true,
+		mcpServers: []config.MCPServer{{Name: "remote", URL: "http://127.0.0.1:9/mcp"}}}
+	_, err := runAgent(context.Background(), cfg, &llm.Fake{}, "task")
+	if err == nil || !strings.Contains(err.Error(), "-sandbox") || !strings.Contains(err.Error(), "HTTP MCP") {
+		t.Fatalf("sandbox + HTTP MCP must be refused: %v", err)
+	}
+	cfg2 := runConfig{root: root, st: st, runID: runID, policy: guard.Policy{Root: root}, maxTurns: 3, sandbox: true, useMCP: true, mcpHTTP: "http://127.0.0.1:9/mcp"}
+	_, err = runAgent(context.Background(), cfg2, &llm.Fake{}, "task")
+	if err == nil || !strings.Contains(err.Error(), "-mcp-http") {
+		t.Fatalf("sandbox + -mcp-http must be refused: %v", err)
 	}
 }

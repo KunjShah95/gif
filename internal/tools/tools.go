@@ -80,10 +80,65 @@ type Registry struct {
 	Root  string
 	cache *indexCache
 	web   *websearch.Config // nil or disabled: web tools refuse to run
-	// Sandbox runs run_command/run_tests with the network off and the
-	// filesystem read-only outside the workspace. If the host cannot sandbox,
-	// the command is refused, never run unsandboxed.
+	// Sandbox runs run_command/run_tests (and git_status/git_diff) with the
+	// network off and the filesystem read-only outside the workspace. If the
+	// host cannot sandbox, the command is refused, never run unsandboxed.
+	// Web tools are REFUSED under Sandbox: they run in-process HTTP, which
+	// cannot enter the namespace sandbox (issue #43).
 	Sandbox bool
+	// SandboxNet is the optional per-host network allowlist passed to the
+	// sandbox wrapper (macOS backend only; refused elsewhere).
+	SandboxNet []string
+	// FSRead/FSWrite, when set, route file reads/writes through the editor
+	// (ACP fs/read_text_file + fs/write_text_file, issue #42) instead of
+	// disk, so unsaved editor buffers are what the agent sees and edits
+	// land in the editor. Paths passed to the hooks are absolute and
+	// already workspace-resolved by the registry.
+	FSRead  FSReader
+	FSWrite FSWriter
+	// Terminal, when set (and sandbox is off), runs shell commands in the
+	// editor's terminal (ACP terminal/*) instead of a local subprocess.
+	Terminal TerminalRunner
+}
+
+// FSReader reads a file's text (editor-backed in ACP mode).
+type FSReader interface {
+	ReadTextFile(ctx context.Context, absPath string) (string, error)
+}
+
+// FSWriter writes a file's text (editor-backed in ACP mode).
+type FSWriter interface {
+	WriteTextFile(ctx context.Context, absPath, content string) error
+}
+
+// TerminalRunner runs one shell command to completion (editor terminal in
+// ACP mode) and reports its output and exit code.
+type TerminalRunner interface {
+	RunTerminal(ctx context.Context, command, cwd string) (output string, exitCode int, err error)
+}
+
+func (r Registry) readText(ctx context.Context, abs string) (string, error) {
+	if r.FSRead != nil {
+		return r.FSRead.ReadTextFile(ctx, abs)
+	}
+	data, err := os.ReadFile(abs)
+	return string(data), err
+}
+
+func (r Registry) writeText(ctx context.Context, abs, content string) error {
+	if r.FSWrite != nil {
+		return r.FSWrite.WriteTextFile(ctx, abs, content)
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(abs, []byte(content), 0o644)
+}
+
+// WithSandboxNet sets the sandbox network allowlist (comma-split hosts).
+func (r Registry) WithSandboxNet(hosts []string) Registry {
+	r.SandboxNet = hosts
+	return r
 }
 
 // WithSandbox returns a registry whose shell tools run sandboxed.
@@ -92,10 +147,22 @@ func (r Registry) WithSandbox(on bool) Registry {
 	return r
 }
 
-// shell runs a command, sandboxed when the registry says so.
+// shell runs a command, sandboxed when the registry says so. With an
+// editor terminal wired (and no sandbox — a terminal in the editor cannot
+// be namespace-sandboxed), the command runs there instead (#42).
 func (r Registry) shell(ctx context.Context, command string, timeout time.Duration) (string, error) {
+	if r.Terminal != nil && !r.Sandbox {
+		out, code, err := r.Terminal.RunTerminal(ctx, command, r.Root)
+		if err != nil {
+			return out, err
+		}
+		if code != 0 {
+			return out, fmt.Errorf("exit status %d", code)
+		}
+		return out, nil
+	}
 	if r.Sandbox {
-		wrapped, err := sandbox.Wrap(r.Root, command)
+		wrapped, err := sandbox.WrapWithOpts(r.Root, command, sandbox.WrapOpts{AllowNet: r.SandboxNet})
 		if err != nil {
 			return "", fmt.Errorf("sandbox requested but unavailable on this host (%v); command not run. Restart without -sandbox to run unsandboxed", err)
 		}
@@ -157,6 +224,9 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 	m := argsMap(call.Args)
 	switch call.Name {
 	case "web_search", "web_fetch":
+		if r.Sandbox {
+			return "", fmt.Errorf("%s refused under -sandbox: web tools run in-process and cannot enter the namespace sandbox; re-run without -sandbox for web access", call.Name)
+		}
 		if r.web == nil || !r.web.Enabled() {
 			return "", fmt.Errorf("%s is off: web access is opt-in (set GIF_WEBSEARCH=duckduckgo|searxng|brave|tavily|exa, or websearch: in gif.yaml)", call.Name)
 		}
@@ -196,20 +266,17 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(abs)
+		data, err := r.readText(ctx, abs)
 		if err != nil {
 			return "", err
 		}
-		return capOut(string(data)), nil
+		return capOut(data), nil
 	case "write_file":
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
 			return "", err
 		}
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(abs, []byte(strArg(m, "content")), 0o644); err != nil {
+		if err := r.writeText(ctx, abs, strArg(m, "content")); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("wrote %s (%d bytes)", strArg(m, "path", "file"), len(strArg(m, "content"))), nil
@@ -218,7 +285,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		data, err := os.ReadFile(abs)
+		data, err := r.readText(ctx, abs)
 		if err != nil {
 			return "", err
 		}
@@ -236,9 +303,9 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		}
 		out := strings.ReplaceAll(string(data), oldStr, newStr)
 		if count == 1 {
-			out = strings.Replace(string(data), oldStr, newStr, 1)
+			out = strings.Replace(data, oldStr, newStr, 1)
 		}
-		if err := os.WriteFile(abs, []byte(out), 0o644); err != nil {
+		if err := r.writeText(ctx, abs, out); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("edited %s (%d replacement(s))", strArg(m, "path", "file"), count), nil
@@ -282,9 +349,9 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		}
 		return out, nil
 	case "git_status":
-		return RunShell(ctx, r.Root, "git status --short", 15*time.Second)
+		return r.shell(ctx, "git status --short", 15*time.Second)
 	case "git_diff":
-		return RunShell(ctx, r.Root, "git diff", 15*time.Second)
+		return r.shell(ctx, "git diff", 15*time.Second)
 	default:
 		return "", fmt.Errorf("unknown tool %s", call.Name)
 	}

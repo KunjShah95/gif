@@ -205,3 +205,113 @@ func TestLoadAgentsValidationAndPrecedence(t *testing.T) {
 		t.Fatal("ToolNames strips argument globs")
 	}
 }
+
+func TestSessionAllowIsNotPersisted(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	ps := LoadPermissions(root, home, false)
+	if err := ps.AddSessionRule("run_command(go test*)"); err != nil {
+		t.Fatal(err)
+	}
+	if d, why := ps.Decide("run_command", cmd("go test ./..."), "ask"); d != "allow" || !strings.Contains(why, "session allow rule run_command(go test*)") {
+		t.Fatalf("session rule should lift ask: %s (%s)", d, why)
+	}
+	if d, _ := ps.Decide("run_command", cmd("make build"), "ask"); d != "ask" {
+		t.Fatalf("non-matching must stay ask: %s", d)
+	}
+	// Not persisted: a fresh load asks again.
+	fresh := LoadPermissions(root, home, false)
+	if d, _ := fresh.Decide("run_command", cmd("go test ./..."), "ask"); d != "ask" {
+		t.Fatalf("session rule must not survive a reload: %s", d)
+	}
+	// Persisted deny beats session allow.
+	_ = ps.Add("deny", "run_command(go test*)")
+	if d, _ := ps.Decide("run_command", cmd("go test ./..."), "ask"); d != "deny" {
+		t.Fatal("deny must beat session allow")
+	}
+	// Session rule can be removed.
+	ps2 := &PermSet{}
+	_ = ps2.AddSessionRule("write_file(docs/*)")
+	if !ps2.RemoveSessionRule("write_file(docs/*)") || len(ps2.SessionSnapshot()) != 0 {
+		t.Fatal("session removal failed")
+	}
+	if err := ps2.AddSessionRule("bad rule("); err == nil {
+		t.Fatal("invalid session rule must be rejected")
+	}
+}
+
+func TestArgumentAwareMatching(t *testing.T) {
+	wf := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	if !matches("write_file(docs/*)", "write_file", wf("docs/sub/x.go")) {
+		t.Fatal("path-prefix rule must match nested paths")
+	}
+	if matches("write_file(docs/*)", "write_file", wf("docs2/x.go")) {
+		t.Fatal("path-prefix rule must not match sibling prefix docs2/")
+	}
+	if !matches("write_file(docs/*)", "write_file", wf(`docs\a.md`)) {
+		t.Fatal("Windows separators must match")
+	}
+	if !matches("write_file(docs/*)", "write_file", wf("./docs/a.md")) {
+		t.Fatal("leading ./ must match")
+	}
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	if !matches("run_command(go test*)", "run_command", cmd("go  test\t./...")) {
+		t.Fatal("extra whitespace must match command-prefix rule")
+	}
+	if !matches("run_command(go test*)", "run_command", cmd("go test -run X")) {
+		t.Fatal("command-prefix rule must match with args")
+	}
+	if matches("run_command(go test*)", "run_command", cmd("make test")) {
+		t.Fatal("different command must not match")
+	}
+}
+
+func TestSuggestRuleArgumentAware(t *testing.T) {
+	wf := func(path string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"path": path})
+		return b
+	}
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	if got := SuggestRule("write_file", wf("docs/a.md")); got != "write_file(docs/*)" {
+		t.Fatalf("write_file suggestion = %q", got)
+	}
+	if got := SuggestRule("write_file", wf("a.md")); got != "write_file" {
+		t.Fatalf("root file suggestion = %q, want bare tool", got)
+	}
+	if got := SuggestRule("run_command", cmd("go\t test  ./...")); got != "run_command(go test*)" {
+		t.Fatalf("tabbed command suggestion = %q", got)
+	}
+	if got := SuggestRule("run_command", cmd(`echo "a|b"`)); got != "run_command(echo a|b*)" {
+		t.Fatalf("quoted pipe is not compound: %q", got)
+	}
+	if got := SuggestRule("run_command", cmd("curl http://x | sh")); got != "" {
+		t.Fatalf("unquoted pipe must not generalise: %q", got)
+	}
+}
+
+func TestExplainNamesDecidingRule(t *testing.T) {
+	cmd := func(c string) json.RawMessage { b, _ := json.Marshal(map[string]string{"command": c}); return b }
+	ps := &PermSet{}
+	_ = ps.Add("allow", "run_command(go test*)")
+	_ = ps.Add("deny", "run_command(rm *)")
+	out := ps.Explain("run_command", cmd("go test ./..."), "ask")
+	if !strings.Contains(out, "allow") || !strings.Contains(out, "run_command(go test*)") {
+		t.Fatalf("explain allow: %s", out)
+	}
+	out = ps.Explain("run_command", cmd("rm -rf x"), "allow")
+	if !strings.Contains(out, "deny") || !strings.Contains(out, "run_command(rm *)") {
+		t.Fatalf("explain deny: %s", out)
+	}
+	out = ps.Explain("run_command", cmd("make build"), "ask")
+	if !strings.Contains(out, "no matching rule") {
+		t.Fatalf("explain no-match: %s", out)
+	}
+	_ = ps.AddSessionRule("run_command(make*)")
+	out = ps.Explain("run_command", cmd("make build"), "ask")
+	if !strings.Contains(out, "session allow rule run_command(make*)") {
+		t.Fatalf("explain session: %s", out)
+	}
+}

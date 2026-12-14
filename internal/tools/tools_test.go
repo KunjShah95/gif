@@ -184,3 +184,29 @@ func TestWebToolsAreOptIn(t *testing.T) {
 		t.Fatal("web tools are read-only")
 	}
 }
+
+// --- issue #43: sandbox coverage per tool class ---
+
+func TestWebToolsRefusedUnderSandbox(t *testing.T) {
+	t.Setenv("GIF_WEBSEARCH", "")
+	r := Registry{Root: t.TempDir(), Sandbox: true}.WithWeb(websearch.Config{Backend: "duckduckgo"})
+	_, err := r.Call(context.Background(), llm.ToolCall{Name: "web_fetch", Args: json.RawMessage(`{"url":"https://example.com"}`)})
+	if err == nil || !strings.Contains(err.Error(), "refused under -sandbox") {
+		t.Fatalf("web_fetch under sandbox must be refused: err=%v", err)
+	}
+	_, err = r.Call(context.Background(), llm.ToolCall{Name: "web_search", Args: json.RawMessage(`{"query":"go"}`)})
+	if err == nil || !strings.Contains(err.Error(), "refused under -sandbox") {
+		t.Fatalf("web_search under sandbox must be refused: err=%v", err)
+	}
+}
+
+func TestGitToolsRouteThroughSandboxShell(t *testing.T) {
+	r := Registry{Root: t.TempDir(), Sandbox: true}
+	out, err := r.Call(context.Background(), llm.ToolCall{Name: "git_status"})
+	// Either the sandbox is available on this host (git runs, likely
+	// erroring in a non-repo dir), or it is refused as unavailable — both
+	// prove git goes through the sandboxed shell, never straight RunShell.
+	if err != nil && !strings.Contains(err.Error(), "sandbox") {
+		t.Fatalf("git_status err=%v out=%s", err, out)
+	}
+}

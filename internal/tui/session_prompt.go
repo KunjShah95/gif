@@ -530,6 +530,11 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	case "/provider":
 		m.enterRunPicker("Select provider", providerOptionsList(), "provider")
 		return nil
+	case "/permissions":
+		if PermissionsSnapshot != nil {
+			return m.openPermissionsDialog()
+		}
+		// No snapshot installed: fall through to the text listing below.
 	}
 	cb := commands.Callbacks{
 		Paste: ClipboardImagePath,
@@ -963,6 +968,10 @@ func (m *Model) restoreCheckpoint(runID string, seq int, apply bool) (string, er
 // "deny RULE", "remove RULE" edit; add "workspace" as a last word to write
 // the workspace file instead of the user file).
 var PermissionsHandler func(args string) (string, error)
+
+// PermissionsSnapshot, when installed, feeds the /permissions rule panel
+// (list/edit/remove). nil falls back to the text listing.
+var PermissionsSnapshot func() (allow, ask, deny, sess []string)
 
 func (m *Model) permissionsCmd(args string) (string, error) {
 	if PermissionsHandler == nil {

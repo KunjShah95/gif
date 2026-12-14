@@ -219,7 +219,7 @@ deterministic fake LLM, so CI is free and offline. For real runs use
 
 ## Privacy
 
-No account, no telemetry, no analytics SDK, no crash upload and no cloud sync.
+No account, no analytics SDK, no crash upload and no cloud sync. Telemetry is off unless you opt in (`GIF_OTEL_EXPORTER=file|http`, docs/23).
 Runs, checkpoints, indexes and lessons stay in `.gif/` in your workspace; only
 the provider you choose receives your prompts. `gif privacy` prints the details.
 

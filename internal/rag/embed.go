@@ -31,7 +31,11 @@ type Embedder interface {
 type OllamaEmbedder struct {
 	BaseURL string // e.g. http://localhost:11434
 	ModelID string
-	Client  *http.Client
+	// APIKey, when set, is sent as a Bearer token — this is what makes the
+	// OpenAI-compatible path work against hosted embedding APIs (issue #44),
+	// not just a local Ollama. From GIF_EMBED_API_KEY; env only, never yaml.
+	APIKey string
+	Client *http.Client
 }
 
 func (e *OllamaEmbedder) Model() string { return e.ModelID }
@@ -54,6 +58,9 @@ func (e *OllamaEmbedder) Embed(ctx context.Context, texts []string) ([][]float32
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if e.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.APIKey)
+	}
 	resp, err := e.client().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("embed via ollama %s: %w", base, err)
@@ -85,6 +92,9 @@ func (e *OllamaEmbedder) embedOpenAICompat(ctx context.Context, base string, tex
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if e.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+e.APIKey)
+	}
 	resp, err := e.client().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("embed via %s/v1/embeddings: %w", base, err)
@@ -129,7 +139,7 @@ func EmbedderFromEnv() Embedder {
 	if !strings.Contains(base, "://") {
 		base = "http://" + base
 	}
-	return &OllamaEmbedder{BaseURL: base, ModelID: model}
+	return &OllamaEmbedder{BaseURL: base, ModelID: model, APIKey: strings.TrimSpace(os.Getenv("GIF_EMBED_API_KEY"))}
 }
 
 // maxEmbedFiles caps how many files are embedded at build time so `gif index`

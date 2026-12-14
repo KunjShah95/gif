@@ -242,3 +242,52 @@ func TestHeldOutCardsNeverReachTheOriginStore(t *testing.T) {
 		t.Fatalf("control failed: a dev card should add one run (%d -> %d)", len(after), len(now))
 	}
 }
+
+func TestNonInferiorityGateIsPerModel(t *testing.T) {
+	mk := func(model, ablate string, pass int) evalReport {
+		r := rep(ablate, pass, 10)
+		r.Model = model
+		return r
+	}
+	reports := []evalReport{
+		mk("strong", "", 9), mk("strong", "tool_search", 9),
+		mk("weak", "", 3), mk("weak", "tool_search", 6),
+	}
+	gate := noninferiority(reports, 0.05)
+	if len(gate) != 2 {
+		t.Fatalf("want one gate row per model, got %+v", gate)
+	}
+	byModel := map[string]gateRow{}
+	for _, g := range gate {
+		byModel[g.Model] = g
+	}
+	strong, weak := byModel["real: strong"], byModel["real: weak"]
+	if strong.Mechanism != "tool_search" || !strong.OK || strong.OnPass != 9 || strong.OffPass != 9 {
+		t.Fatalf("strong model judged against wrong baseline: %+v", strong)
+	}
+	if weak.OnPass != 3 || weak.OffPass != 6 || weak.OK { // ON=3/10 vs OFF=6/10: gate must FAIL for weak only
+		t.Fatalf("weak model judged against wrong baseline: %+v", weak)
+	}
+	if got := renderGate(gate); !strings.Contains(got, "[real: strong]") || !strings.Contains(got, "[real: weak]") {
+		t.Fatalf("multi-model gate text must name each model:\n%s", got)
+	}
+}
+
+func TestParseModelList(t *testing.T) {
+	got, err := parseModelList("ollama:qwen2.5:0.5b; openai:gpt-5-mini ; bare-model", "anthropic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []modelSpec{{"ollama", "qwen2.5:0.5b"}, {"openai", "gpt-5-mini"}, {"anthropic", "bare-model"}}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("entry %d: got %+v want %+v", i, got[i], want[i])
+		}
+	}
+	if _, err := parseModelList("ollama:", ""); err == nil {
+		t.Fatal("empty model must error")
+	}
+}

@@ -174,3 +174,34 @@ func TestNetworkIsOff(t *testing.T) {
 		t.Fatalf("network must be unreachable: %s", out)
 	}
 }
+
+// --- issue #43 ---
+
+func TestNetworkAllowlistRefusedOffMac(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS backend supports the allowlist (profile-level)")
+	}
+	_, err := WrapWithOpts(t.TempDir(), "true", WrapOpts{AllowNet: []string{"example.com:443"}})
+	if err == nil || !strings.Contains(err.Error(), "network allowlist") {
+		t.Fatalf("allowlist must be refused off macOS, got %v", err)
+	}
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("expected ErrUnavailable wrap, got %v", err)
+	}
+}
+
+func TestWrapArgvQuotesAndWraps(t *testing.T) {
+	line, err := WrapArgv(t.TempDir(), []string{"echo", "hello world"}, WrapOpts{})
+	if err != nil {
+		if errors.Is(err, ErrUnavailable) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if !strings.Contains(line, "'echo'") && !strings.Contains(line, "echo") {
+		t.Fatalf("wrapped argv line missing program: %s", line)
+	}
+	if !strings.Contains(line, "hello world") {
+		t.Fatalf("wrapped argv line lost the spaced arg: %s", line)
+	}
+}

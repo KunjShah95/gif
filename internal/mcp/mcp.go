@@ -21,6 +21,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/tools"
 )
 
@@ -229,8 +230,24 @@ type Client struct {
 	mu    sync.Mutex
 }
 
+// DialSandboxed dials a stdio MCP server under the sandbox wrapper
+// (issue #43): workDir is the only writable tree, network per allowNet.
+// Refused with sandbox.ErrUnavailable when the host cannot sandbox, never
+// silently unsandboxed. Note the container backend needs the server binary
+// inside the image; a host-only binary fails closed at initialize.
+func DialSandboxed(ctx context.Context, workDir, exe string, allowNet []string, args ...string) (*Client, error) {
+	line, err := sandbox.WrapArgv(workDir, append([]string{exe}, args...), sandbox.WrapOpts{AllowNet: allowNet})
+	if err != nil {
+		return nil, fmt.Errorf("sandboxed MCP dial refused: %w", err)
+	}
+	return dialCmd(ctx, sandbox.ShellExec(ctx, line))
+}
+
 func Dial(ctx context.Context, exe string, args ...string) (*Client, error) {
-	cmd := exec.CommandContext(ctx, exe, args...)
+	return dialCmd(ctx, exec.CommandContext(ctx, exe, args...))
+}
+
+func dialCmd(ctx context.Context, cmd *exec.Cmd) (*Client, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

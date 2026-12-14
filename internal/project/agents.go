@@ -19,6 +19,8 @@ import (
 //	tools: read_file, search, run_command(go test*)
 //	model: gpt-5-mini
 //	max_turns: 12
+//	skills: fix-go-tests, review-checklist   (learned skills preloaded into the prompt)
+//	memory: isolated                          (own memory file, never shared)
 //	---
 //	You are a meticulous reviewer. ...
 type Agent struct {
@@ -27,8 +29,16 @@ type Agent struct {
 	Tools       []string // allow-list (rules: tool or tool(glob)); empty = all tools
 	Model       string
 	MaxTurns    int
-	Prompt      string
-	Path        string
+	// Skills lists learned skills (.gif/skills/<name>/SKILL.md, see
+	// internal/learn) whose full body is preloaded into the subagent's
+	// system prompt at spawn (issue #47).
+	Skills []string
+	// Memory requests an isolated per-agent memory file
+	// (<ws>/.gif/memory/<name>.md): the subagent neither reads nor writes
+	// the shared project/user memory (issue #47).
+	Memory bool
+	Prompt string
+	Path   string
 }
 
 var agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
@@ -85,7 +95,12 @@ func LoadAgents(root, home string) ([]Agent, []string) {
 				continue
 			}
 			a := Agent{Name: name, Description: meta["description"], Model: meta["model"], Prompt: strings.TrimSpace(body), Path: p,
-				Tools: ParseList(meta["tools"])}
+				Tools:  ParseList(meta["tools"]),
+				Skills: ParseList(meta["skills"])}
+			switch strings.ToLower(strings.TrimSpace(meta["memory"])) {
+			case "isolated", "true", "yes", "1":
+				a.Memory = true
+			}
 			if n, err := strconv.Atoi(meta["max_turns"]); err == nil && n > 0 {
 				a.MaxTurns = n
 			}

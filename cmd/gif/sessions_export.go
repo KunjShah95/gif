@@ -24,7 +24,7 @@ func cmdSessionsFork(args []string, clone bool) error {
 	fs := flag.NewFlagSet(name, flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
 	at := fs.Int("at", 0, "fork point: keep events up to this seq (0 = whole run; fork only)")
-	_ = fs.Parse(args)
+	_ = fs.Parse(intersperseFlags(args))
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: gif %s [-workspace DIR] [-at SEQ] <run-id>", name)
 	}
@@ -61,7 +61,7 @@ func cmdSessionsExport(args []string) error {
 	ws := fs.String("workspace", ".", "workspace root")
 	format := fs.String("format", "html", "output format: html | md | json")
 	outPath := fs.String("o", "", "write to this file instead of stdout")
-	_ = fs.Parse(args)
+	_ = fs.Parse(intersperseFlags(args))
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: gif sessions export [-workspace DIR] [-format html|md|json] [-o FILE] <run-id>")
 	}
@@ -166,4 +166,27 @@ func renderExport(root, runID, format string) (string, error) {
 		return b.String(), nil
 	}
 	return "", fmt.Errorf("unknown export format %q (want html|md|json)", format)
+}
+
+// intersperseFlags hoists flags ahead of positionals so both
+// `sessions fork -at 2 <id>` and `sessions fork <id> -at 2` work (Go's
+// flag package stops at the first non-flag argument).
+func intersperseFlags(args []string) []string {
+	valueFlags := map[string]bool{"workspace": true, "at": true, "format": true, "o": true, "limit": true, "keep": true, "older-than": true}
+	boolFlags := map[string]bool{"apply": true, "json": true}
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") && a != "-" {
+			name := strings.TrimLeft(a, "-")
+			flags = append(flags, a)
+			if !strings.Contains(name, "=") && valueFlags[name] && !boolFlags[name] && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
 }

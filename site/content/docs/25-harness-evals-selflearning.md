@@ -168,3 +168,15 @@ Non-inferiority gate (mechanism ON must not lower pass rate by more than 5 point
 - [real: qwen3.5-coder:latest] tool_search  on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
 - [real: qwen3.5-coder:latest] ptc          on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
 - [real: qwen3.5-coder:latest] compaction   on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+
+
+### Pi vs GIF head-to-head (2026-12-14)
+
+Same local model (`ollama/qwen3.5-coder:latest`), same 6 golden-task cards, same checker per card, sequential runs. GIF via `gif eval -real` (checker-feedback loop active); Pi 0.78.1 via `pi --print --mode json --no-session` in a fresh copy of each card repo with the checker run externally afterwards. Full data: `docs/reports/pi-vs-gif/report.json` + `table.md`.
+
+| agent | pass | mean s/card | mean tokens/card |
+|---|---|---|---|
+| GIF | 6/6 | 17.9s | 10,561 (in+out, incl. prompt+schema per turn) |
+| Pi | 6/6 | 26.6s | 6,014 (in+out excl. cache reads; accounting differs — see report caveats) |
+
+GIF's edge on these cards is the in-loop checker feedback (failed checks come back as model-visible output within the same run) and fewer, more targeted turns; Pi often spends extra turns reading/test-running before editing. Token counts are not directly comparable (Pi reports cache reads separately; summing them double-counts the cumulative prefix). n=6: directional only. Pi's demo-edit-greet first automated attempt failed at invocation (cmd-shim quoting of embedded quotes in the goal) and passed on rerun with the exact goal; marked in the report.

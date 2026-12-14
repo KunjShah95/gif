@@ -157,3 +157,19 @@ func TestRunCommandTimeoutArg(t *testing.T) {
 }
 
 func isWindows() bool { return runtime.GOOS == "windows" }
+
+func TestReviewFixes(t *testing.T) {
+	root := t.TempDir()
+	writeParityFile(t, root, ".gitignore", "/build\n")
+	writeParityFile(t, root, "build/a.go", "needle\n")
+	writeParityFile(t, root, "src/build/b.go", "needle\n")
+	writeParityFile(t, root, "empty.txt", "")
+	r := Registry{Root: root}
+	got := call(t, r, "search", `{"query":"needle"}`)
+	if strings.Contains(got, "build/a.go") || !strings.Contains(got, "src/build/b.go") {
+		t.Fatalf("anchored /build must hide only the root dir: %q", got)
+	}
+	if got := call(t, r, "read_file", `{"path":"empty.txt","limit":10}`); got != "" {
+		t.Fatalf("empty file with limit = %q", got)
+	}
+}

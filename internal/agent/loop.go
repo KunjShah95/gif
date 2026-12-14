@@ -62,7 +62,11 @@ type Options struct {
 	SystemAppend    string // e.g. sleep-consolidation lessons context
 	// SystemOverride, when non-empty, replaces the default system preamble
 	// (a SYSTEM.md file, pi parity). SystemAppend and DoneWhen still apply.
-	SystemOverride   string
+	SystemOverride string
+	// ForceCompact compacts the incoming history once before the first
+	// turn regardless of its size (/compact). The budget for the rest of
+	// the run is unchanged.
+	ForceCompact     bool
 	History          []llm.Message // prior session turns (user/assistant), oldest first
 	MaxContextTokens int           // >0: compact middle history beyond this estimate (0 = off)
 	// PruneProtectTokens keeps this many tokens of the most recent tool
@@ -124,6 +128,8 @@ type Options struct {
 	// every call in it is safe, and always appends results in the model's
 	// original order. nil keeps execution strictly sequential.
 	ParallelSafe func(call llm.ToolCall) bool
+
+	compactNow bool // internal: this maybeCompact call ignores the size check
 }
 
 func (o Options) emit(kind string, p map[string]any) {
@@ -158,6 +164,11 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		}
 	}
 	msgs := append([]llm.Message{}, opts.History...)
+	if opts.ForceCompact && len(opts.History) > 0 {
+		forced := opts
+		forced.MaxContextTokens, forced.CompactSoftRatio, forced.compactNow = 1, 0, true
+		msgs = maybeCompact(ctx, msgs, forced, 0)
+	}
 	msgs = append(msgs, llm.Message{Role: "user", Content: task, Images: opts.Images})
 	check := func() (bool, string) {
 		if opts.VerifyDetail != nil {
@@ -526,7 +537,7 @@ func estimateTokens(msgs []llm.Message) int {
 // on error, or without a summarizer, it is the deterministic one-line-per-
 // tool-result digest. Raw turns remain in the transcript store.
 func maybeCompact(ctx context.Context, msgs []llm.Message, opts Options, turn int) []llm.Message {
-	if opts.MaxContextTokens <= 0 || len(msgs) <= 8 {
+	if opts.MaxContextTokens <= 0 || len(msgs) <= 6 {
 		return msgs
 	}
 	before := estimateTokens(msgs)
@@ -534,11 +545,11 @@ func maybeCompact(ctx context.Context, msgs []llm.Message, opts Options, turn in
 	if r := opts.CompactSoftRatio; r > 0 && r < 1 {
 		limit = int(float64(limit) * r)
 	}
-	if before <= limit {
+	if before <= limit && !opts.compactNow {
 		return msgs
 	}
 	cut := len(msgs) - 4
-	for keep := estimateTokens(msgs[cut:]); cut > 3; cut-- {
+	for keep := estimateTokens(msgs[cut:]); cut > 3 && !opts.compactNow; cut-- {
 		next := estimateTokens(msgs[cut-1 : cut])
 		if keep+next > limit/4 {
 			break

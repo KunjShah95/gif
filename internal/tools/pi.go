@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/llm"
@@ -42,6 +43,9 @@ func readWindow(data string, offset, limit int) (string, error) {
 		lines = lines[:n-1]
 	}
 	total := len(lines)
+	if total == 0 {
+		return "", nil
+	}
 	if offset < 1 {
 		offset = 1
 	}
@@ -58,7 +62,11 @@ func readWindow(data string, offset, limit int) (string, error) {
 		l := lines[end]
 		if b.Len()+len(l) > readMaxBytes {
 			if b.Len() == 0 { // one enormous line: show its head
-				b.WriteString(l[:readMaxBytes])
+				cut := readMaxBytes
+				for cut > 0 && !utf8.RuneStart(l[cut]) {
+					cut--
+				}
+				b.WriteString(l[:cut])
 				b.WriteString("…[line truncated]\n")
 				end++
 			}
@@ -328,8 +336,11 @@ func (g gitignore) ignored(rel string, isDir bool) bool {
 			continue
 		}
 		var hit bool
-		if r.anchor {
-			hit = matchGlob(r.pat, rel)
+		if r.anchor { // relative to the root only: no basename fallback
+			hit, _ = path.Match(r.pat, rel)
+			if !hit && strings.Contains(r.pat, "**") {
+				hit = matchSegments(strings.Split(r.pat, "/"), strings.Split(rel, "/"))
+			}
 		} else {
 			hit, _ = path.Match(r.pat, path.Base(rel))
 		}

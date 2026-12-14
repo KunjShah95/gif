@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -151,4 +152,28 @@ func (c *scriptClient) Complete(_ context.Context, req llm.Request) (llm.Respons
 	r := c.script[0]
 	c.script = c.script[1:]
 	return r, nil
+}
+
+func TestForceCompactIsOneShot(t *testing.T) {
+	var hist []llm.Message
+	for i := 0; i < 10; i++ {
+		hist = append(hist, llm.Message{Role: "user", Content: fmt.Sprintf("q%d", i)}, llm.Message{Role: "assistant", Content: fmt.Sprintf("a%d", i)})
+	}
+	calls := 0
+	c := &scriptClient{script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "1", Name: "read_file", Args: []byte(`{}`)}}},
+		{ToolCalls: []llm.ToolCall{{ID: "2", Name: "read_file", Args: []byte(`{}`)}}},
+		{Text: "done"},
+	}}
+	_, _ = RunWithOptions(context.Background(), c, "task", Budget{MaxTurns: 3}, Options{
+		History: hist, ForceCompact: true, MaxContextTokens: 1_000_000,
+		Tool:      func(context.Context, llm.ToolCall) (string, error) { return "ok", nil },
+		Summarize: func(context.Context, string) (string, error) { calls++; return "## Goal\nx", nil },
+	})
+	if calls != 1 {
+		t.Fatalf("forced compaction must summarize exactly once, got %d", calls)
+	}
+	if len(c.last) > 14 {
+		t.Fatalf("history not compacted: %d msgs", len(c.last))
+	}
 }

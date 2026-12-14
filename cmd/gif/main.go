@@ -618,6 +618,7 @@ type runConfig struct {
 	inbox            func() []string // steering messages for a task session
 	userInbox        func() []string // /steer messages typed in the TUI mid-run
 	compactFocus     string          // /compact <focus>: emphasis for the summary
+	forceCompact     bool            // /compact: compact the history once before the run
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
@@ -1121,6 +1122,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		Images:           cfg.images,
 		SystemAppend:     sysApp,
 		SystemOverride:   sysOverride,
+		ForceCompact:     cfg.forceCompact,
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),
@@ -1699,7 +1701,7 @@ func cmdRun(args []string) error {
 				cfg2.reasoningEffort = lv // /thinking override for this session's runs
 			}
 			if commands.TakeCompact() {
-				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
+				cfg2.forceCompact = true // compact this run's history once, keep the normal budget
 			}
 			cfg2.systemAppend = heal.ContextText(root, task)
 			if prof.SystemAppend != "" {

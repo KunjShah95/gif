@@ -34,6 +34,7 @@ import (
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
 	"github.com/KunjShah95/gif/internal/config"
+	"github.com/KunjShah95/gif/internal/extensions"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/learn"
@@ -46,6 +47,7 @@ import (
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/store"
+	"github.com/KunjShah95/gif/internal/telemetry"
 	"github.com/KunjShah95/gif/internal/tools"
 	"github.com/KunjShah95/gif/internal/toolsearch"
 	"github.com/KunjShah95/gif/internal/tui"
@@ -53,7 +55,7 @@ import (
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-const version = "gif 0.11.0"
+const version = "gif 0.15.0"
 
 var stdinReader = bufio.NewReader(os.Stdin)
 
@@ -62,6 +64,7 @@ func main() {
 		usage()
 		return
 	}
+	registerUserProviders()
 	var err error
 	switch os.Args[1] {
 	case "run":
@@ -74,12 +77,18 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "sessions":
 		err = cmdSessions(os.Args[2:])
+	case "replay":
+		err = cmdReplay(os.Args[2:])
 	case "stats":
 		err = cmdStats(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
 	case "privacy":
 		err = cmdPrivacy(os.Args[2:])
+	case "catalog":
+		err = cmdCatalog(os.Args[2:])
+	case "serve-api":
+		err = cmdServeAPI(os.Args[2:])
 	case "update":
 		err = cmdUpdate(os.Args[2:])
 	case "providers":
@@ -104,6 +113,10 @@ func main() {
 		err = cmdServeA2A(os.Args[2:])
 	case "acp":
 		err = cmdACP(os.Args[2:])
+	case "rpc":
+		err = cmdRPC(os.Args[2:])
+	case "attach":
+		err = cmdAttach(os.Args[2:])
 	case "delegate":
 		err = cmdDelegate(os.Args[2:])
 	case "tts":
@@ -137,15 +150,17 @@ Usage:
   gif run -task "..." [-workspace DIR] [-fake | -script script.json]
                      [-provider NAME -model NAME] [-tui] [-image pic.png ...]
                      [-speak] [-voice] [-checker "go test ./..."] [-mcp] [-approve] [-max-turns N]
-                     [-resume RUNID]  (gif.yaml in the workspace sets defaults)
+                     [-resume RUNID] [-agent-mode build|plan|readonly]  (gif.yaml in the workspace sets defaults)
   gif eval [-tasks DIR] [-mcp]
   gif serve-mcp [-workspace DIR]
   gif restore [-workspace DIR] -run RUNID -seq N
   gif sessions [-workspace DIR] [-json]   list past runs (all local, resumable)
+  gif replay [-workspace DIR] RUNID        re-run a recorded run offline in a disposable copy and diff it
   gif stats [-workspace DIR] [-json]      token, cost and token-savings totals across runs
   gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device
-  gif update [-check]                   check GitHub releases for a newer gif
+  gif update [-check] [-y] [-force]     check for and install the latest gif release
+  gif catalog [refresh|info]        opt-in models.dev catalog: real limits + prices for budgets
   gif providers                     list LLM providers (OpenAI-compatible)
   gif models [-provider NAME]       list models from a provider (Ollama: local tags)
   gif doctor [-provider NAME -model ID -workspace DIR]
@@ -159,6 +174,9 @@ Usage:
   gif sleep                         sleep-time consolidation -> lessons.json
   gif a2a-card                      print this agent's A2A Agent Card
   gif serve-a2a [-port N]           serve GIF as an A2A agent (HTTP)
+  gif serve-api [-port N]           HTTP API + OpenAPI spec (token-protected, loopback): start runs, stream events
+  gif rpc [-workspace DIR]          newline-JSON RPC transport (prompt/abort over stdin/stdout)
+  gif attach [-task "..." | -run ID | -list] [-server URL -token T]  thin client for gif serve-api
   gif package validate|install|list|remove|cost|catalog   plugin packages (skills+commands+hooks+MCP), holding-cost report
   gif evaltable [-o table.md] reports/*.json   merge gif eval -out reports into an ablation table
   gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests
@@ -182,13 +200,19 @@ func absRoot(ws string) (string, error) {
 
 // gated wraps raw tool execution with policy + audit + checkpoint + one
 // retry for non-mutating failures (healing L0/L1/L3 wiring, doc 06).
-func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt bool, approveFn func(tool, reason, args string) bool, exec agent.ToolFunc) agent.ToolFunc {
+func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt bool, approveFn func(tool, reason, args string) bool, onDecision func(tool, decision string), exec agent.ToolFunc) agent.ToolFunc {
 	seq := 0
 	return func(ctx context.Context, call llm.ToolCall) (string, error) {
 		dec, reason := pol.Check(call.Name, call.Args)
 		_ = st.Audit(runID, call.Name, dec.String(), reason+" args="+truncate(string(call.Args), 200))
 		_ = st.Event(runID, "policy", map[string]any{"tool": call.Name, "decision": dec.String(), "reason": reason})
+		record := func(decision string) {
+			if onDecision != nil {
+				onDecision(call.Name, decision)
+			}
+		}
 		if dec == guard.Deny {
+			record("deny")
 			return fmt.Sprintf("policy denied (%s): %s. Choose a different approach.", call.Name, reason), nil
 		}
 		if dec == guard.Ask {
@@ -201,11 +225,17 @@ func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt 
 				line, _ := stdinReader.ReadString('\n')
 				approved = strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 			default:
+				record("ask_no_prompt")
 				return "policy: needs approval but prompts are disabled (non-interactive). Re-run with -approve if intended.", nil
 			}
 			if !approved {
+				record("ask_denied")
 				return "policy: human denied this action. Choose a different approach.", nil
 			}
+			record("ask_approved")
+		}
+		if dec == guard.Allow {
+			record("allow")
 		}
 		needsCheckpoint := tools.Mutating(call.Name) || (pol.ExtraTools[call.Name] && guard.LooksMutating(call.Name))
 		if needsCheckpoint {
@@ -235,6 +265,13 @@ func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
 	for _, w := range warns {
 		fmt.Fprintln(os.Stderr, "[hooks]", w)
 	}
+	return hookedWith(cfg, hk, next)
+}
+
+// hookedWith is hooked with already-loaded hooks, so a caller that needs to
+// know whether hooks are active (e.g. to enable parallel read-only calls) can
+// load them once.
+func hookedWith(cfg runConfig, hk project.Hooks, next agent.ToolFunc) agent.ToolFunc {
 	if hk.Empty() && cfg.rules.Empty() {
 		return next
 	}
@@ -246,14 +283,22 @@ func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
 		var args any
 		_ = json.Unmarshal(call.Args, &args)
 		pl := map[string]any{"tool": call.Name, "args": args, "workspace": cfg.root}
-		if blocked, msg := hk.Run(ctx, "PreToolUse", cfg.root, call.Name, pl); blocked {
+		// Hooks run inside the sandbox when -sandbox is on (issue #65);
+		// RunSandboxed fails closed instead of running a hook unwrapped.
+		runHook := func(event string) (bool, string) {
+			if cfg.sandbox {
+				return hk.RunSandboxed(ctx, event, cfg.root, call.Name, pl, cfg.sandboxNet)
+			}
+			return hk.Run(ctx, event, cfg.root, call.Name, pl)
+		}
+		if blocked, msg := runHook("PreToolUse"); blocked {
 			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", msg)
 			return msg + ". Choose a different approach.", nil
 		}
 		out, err := next(ctx, call)
 		pl["result"] = truncate(out, 4000)
 		pl["error"] = err != nil
-		if _, msg := hk.Run(ctx, "PostToolUse", cfg.root, call.Name, pl); msg != "" {
+		if _, msg := runHook("PostToolUse"); msg != "" {
 			out += "\n[hook] " + msg
 		}
 		return out, err
@@ -291,7 +336,10 @@ func verifier(root, checker string, st *store.Store, runID string) agent.Verify 
 }
 
 // verifierWithDetail is verifier plus checker output for model recovery.
-func verifierWithDetail(root, checker string, st *store.Store, runID string) func(context.Context) (bool, string) {
+// When sandboxOn is set the checker itself runs under the sandbox wrapper
+// (issue #43): an unavailable sandbox fails closed (pass=false) rather than
+// running the checker unsandboxed.
+func verifierWithDetail(root, checker string, st *store.Store, runID string, sandboxOn bool, allowNet []string) func(context.Context) (bool, string) {
 	if checker == "" {
 		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
 			checker = "go test ./..."
@@ -300,7 +348,15 @@ func verifierWithDetail(root, checker string, st *store.Store, runID string) fun
 		}
 	}
 	return func(ctx context.Context) (bool, string) {
-		out, err := tools.RunShell(ctx, root, checker, 120*time.Second)
+		cmdStr := checker
+		if sandboxOn {
+			wrapped, werr := sandbox.WrapWithOpts(root, checker, sandbox.WrapOpts{AllowNet: allowNet})
+			if werr != nil {
+				return false, "sandbox requested but unavailable on this host (" + werr.Error() + "); checker not run"
+			}
+			cmdStr = wrapped
+		}
+		out, err := tools.RunShell(ctx, root, cmdStr, 120*time.Second)
 		pass := err == nil
 		if st != nil && runID != "" {
 			_ = st.Event(runID, "checker", map[string]any{"command": checker, "pass": pass, "output": truncate(out, 2000)})
@@ -369,10 +425,21 @@ func maxUSDBudget() float64 {
 	return 0
 }
 
+// splitCommaList splits a comma flag value, trimming blanks.
+func splitCommaList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
 func parseAblate(s string) map[string]bool {
 	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true, "learn": true,
-		"tool_search": true, "ptc": true, "compaction": true, "coord": true}
+		"tool_search": true, "ptc": true, "compaction": true, "coord": true, "stall": true}
 	out := map[string]bool{}
 	for _, part := range strings.Split(s, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -380,7 +447,7 @@ func parseAblate(s string) map[string]bool {
 			continue
 		}
 		if !valid[p] {
-			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord)\n", p)
+			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord,stall)\n", p)
 			continue
 		}
 		out[p] = true
@@ -391,6 +458,8 @@ func parseAblate(s string) map[string]bool {
 func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noRetry = ablate["heal"] || ablate["retry"]
 	cfg.noLoopBlock = ablate["heal"] || ablate["loopblock"]
+	cfg.noStallExit = ablate["heal"] || ablate["stall"]
+	cfg.noHealReflect = ablate["heal"] || ablate["reflect"]
 	cfg.noDetail = ablate["detail"]
 	cfg.noPrune = ablate["heal"] || ablate["prune"]
 	cfg.noMemory = ablate["memory"]
@@ -540,55 +609,243 @@ func recordTask(ctx context.Context) (string, error) {
 }
 
 type runConfig struct {
-	root             string
-	st               *store.Store
-	runID            string
-	policy           guard.Policy
-	checker          string
-	useMCP           bool
-	mcpHTTP          string
-	mcpServers       []config.MCPServer
-	skills           []plugins.Skill
-	maxTurns         int
-	images           []llm.Image
-	prompt           bool
-	eventHook        func(kind string, payload map[string]any)
-	inbox            func() []string // steering messages for a task session
-	systemAppend     string
-	trustHooks       bool // workspace .gif/hooks.json may run
-	rules            project.Rules
-	perms            *project.PermSet                       // persisted allow/ask/deny rules
-	clientFor        func(model string) (llm.Client, error) // client for a named subagent model
-	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
-	depth            int                                    // >0 = inside a task session (cannot delegate)
-	coordAsync       bool                                   // expose task_create/list/report/cancel/retry/review
-	history          []llm.Message
+	root            string
+	st              *store.Store
+	runID           string
+	policy          guard.Policy
+	checker         string
+	useMCP          bool
+	mcpHTTP         string
+	mcpServers      []config.MCPServer
+	skills          []plugins.Skill
+	maxTurns        int
+	images          []llm.Image
+	prompt          bool
+	eventHook       func(kind string, payload map[string]any)
+	inbox           func() []string // steering messages for a task session
+	systemAppend    string
+	trustHooks      bool // workspace .gif/hooks.json may run
+	rules           project.Rules
+	perms           *project.PermSet                       // persisted allow/ask/deny rules
+	clientFor       func(model string) (llm.Client, error) // client for a named subagent model
+	workerClient    llm.Client                             // two-model routing: cheaper model for task sessions
+	plannerClient   llm.Client                             // per-role routing (issue #82): planner calls; nil = main client
+	reflectClient   llm.Client
+	reasoningEffort string
+	formatter       string                  // format-on-save command template (tools.Registry.Formatter)                  // thinking level forwarded on main-loop calls (pi parity)
+	extensions      []*extensions.Extension // JS extensions (pi parity #87)                             // per-role routing (issue #82): post-run reflection; nil = main client
+	depth           int                     // >0 = inside a task session (cannot delegate)
+	coordAsync      bool                    // expose task_create/list/report/cancel/retry/review
+	history         []llm.Message
+	agentMode       string // build|plan|readonly (project.LookupMode; "" = build)
+	// onShellOutput, when set, receives live shell-output chunks in
+	// addition to the stored shell_output events (display only).
+	onShellOutput    func(chunk string)
+	userInbox        func() []string // /steer messages typed in the TUI mid-run
+	compactFocus     string          // /compact <focus>: emphasis for the summary
+	forceCompact     bool            // /compact: compact the history once before the run
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
 	approveFn        func(tool, reason, args string) bool
 	// Ablations + cost budget (eval harness, docs/25)
-	websearch                                                websearch.Config // opt-in web_search/web_fetch
-	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
-	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
-	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
-	noToolSearch, noPTC, noCoord                             bool // mechanism ablations (docs/25)
-	sandbox                                                  bool // agent run_command/run_tests run sandboxed (-sandbox)
-	bloatTools                                               int  // eval only: synthetic extension tools so Tool Search has something to defer
-	maxUSD                                                   float64
+	websearch                                                             websearch.Config // opt-in web_search/web_fetch
+	noLearn, noReflect                                                    bool             // learning loop off / no post-run reflection call
+	learnRoot                                                             string           // where skills+memory live (default: root; eval uses the origin workspace)
+	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune, noStallExit bool
+	noHealReflect                                                         bool     // ablate heal/reflect: no in-loop critic/stall (issue #77)
+	noToolSearch, noPTC, noCoord                                          bool     // mechanism ablations (docs/25)
+	sandbox                                                               bool     // agent shell/git tools run sandboxed (-sandbox)
+	sandboxNet                                                            []string // sandbox network allowlist (-sandbox-allow-net)
+	bloatTools                                                            int      // eval only: synthetic extension tools so Tool Search has something to defer
+	maxUSD                                                                float64
+	// Opt-in OpenTelemetry export (issue #48); empty = GIF_OTEL_* env.
+	otelExporter, otelEndpoint, otelFile string
+	otelProvider, otelModel              string
+	telCollector                         *telemetry.Collector // shared with coord/subagent runs (issue #70)
+	otelContent                          bool
+	memScope                             string // forced learn memory scope (agent:<name>) for isolated subagents
+	// ACP editor hooks (issue #42): fs reads/writes + terminal via the editor.
+	fsReadHook  tools.FSReader
+	fsWriteHook tools.FSWriter
+	termHook    tools.TerminalRunner
+}
+
+// planReplansFor bounds in-flight re-planning (issue #77): 2 revised
+// plans where budget allows, 0 when the heal ablation disables it.
+func planReplansFor(cfg runConfig) int {
+	if cfg.noHealReflect {
+		return 0
+	}
+	return 2
+}
+
+// plannerClientFor picks the planner-role client for RunPlan (issue #82):
+// the configured planner model when set, otherwise the main client, so
+// unset roles behave identically to a single-model run.
+func plannerClientFor(cfg runConfig, client llm.Client) llm.Client {
+	if cfg.plannerClient != nil {
+		return cfg.plannerClient
+	}
+	return client
+}
+
+// compactSummarizer picks the model that writes compaction checkpoints
+// (pi-style structured summary): the summarise/reflect role model when set,
+// else the main model. A scripted fake main client gets none (a summary call
+// would consume its fixed script); GIF_COMPACT_SUMMARY=off keeps compaction
+// deterministic.
+func compactSummarizer(cfg runConfig, client llm.Client) func(context.Context, string) (string, error) {
+	if strings.EqualFold(os.Getenv("GIF_COMPACT_SUMMARY"), "off") {
+		return nil
+	}
+	c := cfg.reflectClient
+	if c == nil {
+		if _, fake := client.(*llm.Fake); fake {
+			return nil
+		}
+		c = client
+	}
+	return agent.LLMSummarizer(c)
+}
+
+// clientSeesImages decides whether read_file may hand images to the model:
+// GIF_TOOL_IMAGES=on|off overrides; Anthropic models all take images;
+// other providers need a catalog entry marked vision.
+func clientSeesImages(client llm.Client) bool {
+	switch strings.ToLower(os.Getenv("GIF_TOOL_IMAGES")) {
+	case "on", "1", "true":
+		return true
+	case "off", "0", "false":
+		return false
+	}
+	switch c := client.(type) {
+	case *llm.AnthropicClient:
+		return true
+	case *llm.HTTPClient:
+		info, ok := llm.CatalogLookup(c.Provider, c.Model)
+		return ok && info.Vision
+	}
+	return false
+}
+
+// withFocus prepends /compact instructions to the summarizer's input.
+func withFocus(s func(context.Context, string) (string, error), focus string) func(context.Context, string) (string, error) {
+	if s == nil || strings.TrimSpace(focus) == "" {
+		return s
+	}
+	return func(ctx context.Context, transcript string) (string, error) {
+		return s(ctx, "Summary focus requested by the user: "+focus+"\n\n"+transcript)
+	}
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, sep)
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
+	// Opt-in OpenTelemetry export (issues #48/#70): off unless GIF_OTEL_*
+	// env or -otel flags say otherwise. Failures are logged, never fatal.
+	// A coord/subagent run reuses its parent's collector (cfg.telCollector)
+	// so the whole tree is one trace; only the owning top-level run
+	// creates and closes it. Every entrypoint funneling through runAgent
+	// (run/eval/improve/acp/serve-*) therefore gets coverage from env.
+	collector := cfg.telCollector
+	if collector == nil {
+		telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
+		if telCfg.Provider == "" {
+			telCfg.Provider = cfg.otelProvider
+		}
+		if telCfg.Model == "" {
+			telCfg.Model = cfg.otelModel
+		}
+		var telErr error
+		collector, telErr = telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
+		if telErr != nil {
+			fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+		}
+		if collector != nil {
+			cfg.telCollector = collector // nested coord runs share this collector
+			defer func() {
+				if cerr := collector.Close(); cerr != nil {
+					fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
+				}
+			}()
+		}
+	}
+	var telRecord func(tool, decision string)
+	if collector != nil {
+		telRecord = func(tool, decision string) { collector.RecordDecision(cfg.runID, tool, decision) }
+	}
 	if cfg.checker == "" {
 		if _, err := os.Stat(filepath.Join(cfg.root, "go.mod")); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: no checker detected (no -checker and no go.mod) — runs stop on the model's claim only; pass -checker \"<test command>\" for verified stops")
 		}
 	}
+	// Agent mode (build|plan|readonly): resolved once per run; the prompt
+	// append, schema scoping and policy denial below all read this one
+	// value so every transport (run/TUI/REPL/API/RPC/ACP) behaves alike.
+	mode, modeOK := project.LookupMode(cfg.agentMode)
+	if cfg.agentMode != "" && !modeOK {
+		return agent.Result{}, fmt.Errorf("unknown agent mode %q (want %s)", cfg.agentMode, project.ModeNames())
+	}
+	if modeOK && mode.Name != project.ModeBuild && cfg.st != nil && cfg.runID != "" {
+		_ = cfg.st.Event(cfg.runID, "mode", map[string]any{"mode": mode.Name})
+	}
 	reg := tools.NewRegistry(cfg.root)
-	if cfg.sandbox {
-		if cfg.useMCP {
-			return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with -mcp (tools run in a subprocess the sandbox does not wrap)")
+	reg.Formatter = cfg.formatter
+	reg.FSRead, reg.FSWrite, reg.Terminal = cfg.fsReadHook, cfg.fsWriteHook, cfg.termHook
+	// Live shell streaming: chunks go to the run's event hook (TUI/RPC/
+	// stream-json clients) immediately and to the transcript store in
+	// batches. The buffered tool result the model sees is unchanged.
+	var shellBuf strings.Builder
+	var shellMu sync.Mutex
+	reg.OnShellOutput = func(chunk string) {
+		if cfg.onShellOutput != nil {
+			cfg.onShellOutput(chunk)
 		}
-		reg = reg.WithSandbox(true)
+		if cfg.eventHook != nil {
+			cfg.eventHook("shell_output", map[string]any{"chunk": chunk})
+		}
+		shellMu.Lock()
+		shellBuf.WriteString(chunk)
+		if shellBuf.Len() >= 8192 && cfg.st != nil && cfg.runID != "" {
+			_ = cfg.st.Event(cfg.runID, "shell_output", map[string]any{"chunk": shellBuf.String()})
+			shellBuf.Reset()
+		}
+		shellMu.Unlock()
+	}
+	// Flush the store-batched remainder so polling clients (serve-api SSE)
+	// see the tail of a command's output, not just full 8KB batches.
+	defer func() {
+		shellMu.Lock()
+		defer shellMu.Unlock()
+		if shellBuf.Len() > 0 && cfg.st != nil && cfg.runID != "" {
+			_ = cfg.st.Event(cfg.runID, "shell_output", map[string]any{"chunk": shellBuf.String()})
+			shellBuf.Reset()
+		}
+	}()
+	reg.Vision = clientSeesImages(client)
+	if cfg.sandbox {
+		// HTTP MCP servers cannot be wrapped (they run elsewhere over the
+		// network, which the sandbox forbids anyway): refuse loudly
+		// instead of silently running them outside the wrapper (#43).
+		// Stdio servers are wrapped per-process below; the self-MCP
+		// subprocess gets -sandbox so its tools run sandboxed server-side.
+		if cfg.useMCP && cfg.mcpHTTP != "" {
+			return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with -mcp-http (the MCP server runs outside the sandbox)")
+		}
+		for _, srv := range cfg.mcpServers {
+			if srv.URL != "" {
+				return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with HTTP MCP server %q (it runs outside the sandbox)", srv.Name)
+			}
+		}
+		reg = reg.WithSandbox(true).WithSandboxNet(cfg.sandboxNet)
 		mode := "on"
 		if _, serr := sandbox.Wrap(cfg.root, "true"); serr != nil {
 			mode = "unavailable: " + serr.Error()
@@ -615,7 +872,14 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			if err != nil {
 				return agent.Result{}, err
 			}
-			mc, err := mcp.Dial(ctx, exe, "serve-mcp", "-workspace", cfg.root)
+			mcpArgs := []string{"serve-mcp", "-workspace", cfg.root}
+			if cfg.sandbox {
+				mcpArgs = append(mcpArgs, "-sandbox")
+				if len(cfg.sandboxNet) > 0 {
+					mcpArgs = append(mcpArgs, "-sandbox-allow-net", strings.Join(cfg.sandboxNet, ","))
+				}
+			}
+			mc, err := mcp.Dial(ctx, exe, mcpArgs...)
 			if err != nil {
 				return agent.Result{}, fmt.Errorf("mcp dial: %w", err)
 			}
@@ -650,7 +914,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		inner := execFn
 		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
 			if learn.IsTool(call.Name) {
-				return learn.Call(ctx, lws, call)
+				return learn.CallScoped(ctx, lws, cfg.memScope, call)
 			}
 			return inner(ctx, call)
 		}
@@ -693,6 +957,8 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			var derr error
 			if srv.URL != "" {
 				conn, derr = mcp.DialHTTPToken(ctx, srv.URL, os.Getenv("GIF_MCP_HTTP_TOKEN"))
+			} else if cfg.sandbox {
+				conn, derr = mcp.DialSandboxed(ctx, cfg.root, srv.Command, cfg.sandboxNet, srv.Args...)
 			} else {
 				conn, derr = mcp.Dial(ctx, srv.Command, srv.Args...)
 			}
@@ -747,6 +1013,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		schemas = append(schemas, sk.Schema())
 		skill := sk
 		route[sk.Name] = func(ctx context.Context, tc llm.ToolCall) (string, error) {
+			if cfg.sandbox {
+				return skill.RunSandboxed(ctx, tc.Args, cfg.root, cfg.sandboxNet)
+			}
 			return skill.Run(ctx, tc.Args)
 		}
 	}
@@ -780,11 +1049,23 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	sysApp := cfg.systemAppend
+	if modeOK && mode.Prompt != "" {
+		if sysApp != "" {
+			sysApp += "\n\n"
+		}
+		sysApp += mode.Prompt
+	}
 	if cfg.noMemory {
 		sysApp = ""
 	}
 	if learning {
-		if lc := learn.Context(cfg.learnWS(), task); lc != "" {
+		var lc string
+		if cfg.memScope != "" {
+			lc = learn.ContextForAgent(cfg.learnWS(), task, strings.TrimPrefix(cfg.memScope, "agent:"))
+		} else {
+			lc = learn.Context(cfg.learnWS(), task)
+		}
+		if lc != "" {
 			if sysApp != "" {
 				sysApp += "\n\n"
 			}
@@ -834,12 +1115,27 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	home, _ := os.UserHomeDir()
+	// Load hooks once: they gate tool calls and decide whether a turn's calls
+	// may run in parallel (hook scripts may share external state).
+	hk, hookWarns := project.LoadHooks(cfg.root, home, cfg.trustHooks)
+	for _, w := range hookWarns {
+		fmt.Fprintln(os.Stderr, "[hooks]", w)
+	}
 	if ins := project.Instructions(cfg.root, home); ins != "" {
 		if sysApp != "" {
 			sysApp += "\n\n"
 		}
 		sysApp += ins
 	}
+	// pi parity: SYSTEM.md replaces the default preamble + guidelines,
+	// APPEND_SYSTEM.md is appended; the environment block (OS, shell, root,
+	// date) is always present so commands target the right shell.
+	sysOverride, sysAppendFile := project.SystemFiles(cfg.root, home)
+	preamble := project.Environment(cfg.root, time.Now())
+	if sysOverride == "" {
+		preamble = project.ToolGuidelines + "\n\n" + preamble
+	}
+	sysApp = joinNonEmpty("\n\n", preamble, sysApp, sysAppendFile)
 	// A tool scope (subagent definition or -allow-tools) also hides the tools
 	// the model may not use, so it never wastes turns proposing them.
 	if len(cfg.rules.Allow) > 0 {
@@ -847,6 +1143,18 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		var scoped []llm.ToolSchema
 		for _, sc := range schemas {
 			if keep[sc.Name] {
+				scoped = append(scoped, sc)
+			}
+		}
+		schemas = scoped
+	}
+	// Mode scoping hides tools the mode denies (plan: edits; readonly:
+	// everything but the read set) so the model never wastes turns on
+	// calls the policy gate would refuse anyway.
+	if modeOK && (len(mode.Allow) > 0 || len(mode.Deny) > 0) {
+		var scoped []llm.ToolSchema
+		for _, sc := range schemas {
+			if mode.AllowsTool(sc.Name) {
 				scoped = append(scoped, sc)
 			}
 		}
@@ -867,6 +1175,20 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	if cfg.perms != nil {
 		pol.Rules = cfg.perms.Decide
 	}
+	if modeOK && mode.Name != project.ModeBuild {
+		baseDecide := pol.Rules
+		pol.Rules = func(tool string, args json.RawMessage, dec string) (string, string) {
+			// mode.Decide returns a non-empty reason exactly when the
+			// mode denies the tool; its denial beats persisted allows.
+			if d, why := mode.Decide(tool, args, "deny"); d == "deny" && why != "" {
+				return "deny", why
+			}
+			if baseDecide != nil {
+				return baseDecide(tool, args, dec)
+			}
+			return dec, ""
+		}
+	}
 	if len(pluginTools) > 0 {
 		if pol.ExtraTools == nil {
 			pol.ExtraTools = map[string]bool{}
@@ -881,25 +1203,115 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			pol.ExtraMutating[n] = true
 		}
 	}
+	type extTarget struct {
+		ext  *extensions.Extension
+		orig string
+	}
+	extRoute := map[string]extTarget{}
+	if len(cfg.extensions) > 0 {
+		taken := map[string]bool{}
+		for _, s := range schemas {
+			taken[s.Name] = true
+		}
+		for _, ext := range cfg.extensions {
+			for _, ts := range ext.Tools() {
+				advertised := ts.Name
+				if taken[advertised] {
+					advertised = ext.Name + "__" + ts.Name
+				}
+				taken[advertised] = true
+				orig := ts.Name
+				ts.Name = advertised
+				schemas = append(schemas, ts)
+				extRoute[advertised] = extTarget{ext, orig}
+			}
+		}
+		if len(extRoute) > 0 {
+			// Extension tools are external tools to the policy gate: allow
+			// them by name (mutating-looking ones still Ask via
+			// guard.LooksMutating), copying the map so cfg.policy (shared
+			// across concurrent live sessions) is never mutated.
+			cp := map[string]bool{}
+			for k, v := range pol.ExtraTools {
+				cp[k] = v
+			}
+			for n := range extRoute {
+				cp[n] = true
+			}
+			pol.ExtraTools = cp
+			pol.TrustedTools = map[string]bool{}
+			for n := range extRoute {
+				pol.TrustedTools[n] = true
+			}
+			innerExec := execFn
+			execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
+				if r, ok := extRoute[call.Name]; ok {
+					return r.ext.Execute(ctx, r.orig, call.Args)
+				}
+				return innerExec(ctx, call)
+			}
+		}
+	}
+	toolFunc := hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, telRecord, execFn))
+	if len(cfg.extensions) > 0 {
+		baseTool := toolFunc
+		toolFunc = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			for _, ext := range cfg.extensions {
+				reason, herr := ext.RunToolCallHooks(ctx, call.Name, call.Args)
+				if herr != nil {
+					return "", herr
+				}
+				if reason != "" {
+					return reason, nil
+				}
+			}
+			return baseTool(ctx, call)
+		}
+		for _, ext := range cfg.extensions {
+			if err := ext.SessionStart(ctx, cfg.root); err != nil {
+				fmt.Fprintf(os.Stderr, "[extensions] session.start: %v\n", err)
+			}
+		}
+	}
 	opts := agent.Options{
 		Tools:            schemas,
 		Images:           cfg.images,
 		SystemAppend:     sysApp,
+		SystemOverride:   sysOverride,
+		ForceCompact:     cfg.forceCompact,
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),
+		Summarize:        withFocus(compactSummarizer(cfg, client), cfg.compactFocus),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
+		NoHealReflect:    cfg.noHealReflect,
+		ReflectClient:    cfg.reflectClient,
+		ReasoningEffort:  cfg.reasoningEffort,
 		NoLoopBlock:      cfg.noLoopBlock,
+		NoStallExit:      cfg.noStallExit,
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Inbox:            cfg.inbox,
-		Tool:             hooked(cfg, home, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
-		VerifyDetail:     verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
-		CheckAfterTurns:  hasChecker(cfg.root, cfg.checker),
+		UserInbox:        cfg.userInbox,
+		Tool:             toolFunc,
+		// Independent read-only calls in one turn run concurrently: only when
+		// no hook script can observe them, the tool is in the known read-only
+		// set, and the policy allows it outright (so no approval prompt and no
+		// checkpoint can race).
+		ParallelSafe: func(call llm.ToolCall) bool {
+			if !hk.Empty() || !ptcReadOnly(call.Name) {
+				return false
+			}
+			dec, _ := pol.Check(call.Name, call.Args)
+			return dec == guard.Allow
+		},
+		VerifyDetail:    verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID, cfg.sandbox, cfg.sandboxNet),
+		CheckAfterTurns: hasChecker(cfg.root, cfg.checker),
 		OnEvent: func(kind string, p map[string]any) {
 			_ = cfg.st.Event(cfg.runID, kind, p)
+			collector.OnEvent(cfg.runID, kind, p)
 			if cfg.eventHook != nil {
 				cfg.eventHook(kind, p)
 				return
@@ -981,7 +1393,47 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 		}
 	}
+	// Contract + judge freeze (doc 34): record the definition of done and
+	// hash the judge inputs BEFORE the agent acts. Every entrypoint
+	// (run/eval/REPL/ACP/coord subagent) funnels through runAgent, so the
+	// freeze covers all of them.
+	var frozen []store.JudgeInput
+	if cfg.st != nil && cfg.runID != "" {
+		var trunc bool
+		frozen, trunc = collectJudgeInputs(cfg.root, effectiveChecker(cfg.root, cfg.checker))
+		contract := buildContract(cfg, task, frozen, trunc)
+		_ = cfg.st.WriteContract(cfg.runID, contract)
+		_ = cfg.st.Event(cfg.runID, "contract", map[string]any{
+			"goal": task, "done_when": contract.DoneWhen, "checker": contract.Checker,
+			"checker_mode": contract.CheckerMode, "judge_inputs": len(frozen),
+		})
+		opts.DoneWhen = contract.DoneWhen
+	}
+	for _, ext := range cfg.extensions {
+		ext.SetCaller(func(ctx context.Context, name string, args json.RawMessage) (string, error) {
+			return toolFunc(ctx, llm.ToolCall{Name: name, Args: args})
+		})
+	}
 	res, err := agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)
+	if err == nil && cfg.st != nil && cfg.runID != "" {
+		// Judge check (doc 34): a "done" whose judge inputs changed mid-run
+		// is unproven — downgrade to partial for review (the change is
+		// still traced either way).
+		if len(frozen) > 0 {
+			if changed := judgeChanged(cfg.root, frozen); len(changed) > 0 {
+				downgraded := res.Status == agent.StatusDone
+				_ = cfg.st.Event(cfg.runID, "judge_changed", map[string]any{
+					"files": changed, "downgraded": downgraded,
+					"checker": effectiveChecker(cfg.root, cfg.checker),
+				})
+				if downgraded {
+					res.Status = agent.StatusPartial
+					res.Note = fmt.Sprintf("judge inputs changed during run (%s); checker passed but the judge was edited — verdict needs review", strings.Join(changed, ", "))
+				}
+			}
+		}
+		_ = cfg.st.WriteProgress(cfg.runID, string(res.Status), res.Note)
+	}
 	if err == nil && learning {
 		learnAfter(ctx, cfg, client, res)
 	}
@@ -999,26 +1451,43 @@ func cmdRun(args []string) error {
 	checker := fs.String("checker", "", "verifiable checker command (default go test ./... if go.mod present)")
 	useMCP := fs.Bool("mcp", false, "execute tools via MCP subprocess")
 	mcpHTTP := fs.String("mcp-http", "", "use a remote MCP server over HTTP at this URL instead of the stdio subprocess")
-	sandboxRun := fs.Bool("sandbox", false, "run the agent's run_command/run_tests in a sandbox (network off, filesystem read-only outside the workspace); refused if the host cannot sandbox (Linux/macOS)")
+	sandboxRun := fs.Bool("sandbox", false, "run the agent's shell/git tools, skill scripts, stdio MCP servers and checker in a sandbox (network off unless -sandbox-allow-net, filesystem read-only outside the workspace); refused if the host cannot sandbox (Linux/macOS)")
+	sandboxNetF := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only; refused elsewhere)")
 	trustCfg := fs.Bool("trust-config", false, "trust gif.yaml executable settings (checker, base_url, mcp_servers, system_append, approve) in this workspace")
 	approve := fs.Bool("approve", false, "auto-approve destructive-pattern commands (still audited + checkpointed)")
 	maxTurns := fs.Int("max-turns", 25, "max agent turns")
 	useTUI := fs.Bool("tui", false, "Bubble Tea TUI: compose screen (type/dictate/attach images) + live run screen")
 	useCompose := fs.Bool("compose", false, "open the compose screen (type/dictate/attach images) before the run; requires -tui")
 	planFlag := fs.Bool("plan", false, "plan-and-execute: planner splits task into steps, each run as a worker brief")
-	ablateF := fs.String("ablate", "", "ablation experiments (comma list): heal,retry,loopblock,detail,memory,rag")
+	ablateF := fs.String("ablate", "", "ablation experiments (comma list): heal,retry,loopblock,detail,memory,rag,stall")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD spend per run (0 = off; GIF_MAX_USD env)")
 	speak := fs.Bool("speak", false, "speak the final answer aloud (TTS)")
 	voice := fs.Bool("voice", false, "dictate the task by microphone (STT) instead of typing")
 	resume := fs.String("resume", "", "resume a past run id (see gif sessions): loads its local transcript as history")
+	continueF := fs.Bool("continue", false, "resume the most recent run in this workspace (pi --continue parity)")
 	var imagePaths listFlag
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
 	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
+	modeF := fs.String("mode", "", "run mode: rpc (JSONL commands on stdin/stdout, pi parity); empty = normal")
 	coordF := fs.Bool("coord", false, "coordinator mode: background task sessions (task_create/list/report/cancel/retry/review), FIFO queue, restart recovery")
+	otelExpF := fs.String("otel", "", "OpenTelemetry export: off|file|http (default GIF_OTEL_EXPORTER, off)")
+	otelEpF := fs.String("otel-endpoint", "", "OTLP/HTTP collector base URL (default GIF_OTEL_ENDPOINT or http://localhost:4318)")
+	otelFileF := fs.String("otel-file", "", "OTLP/JSON file exporter path (default <ws>/.gif/telemetry/otlp.jsonl)")
+	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
+	thinkingF := fs.String("thinking", "", "reasoning effort: off|minimal|low|medium|high|xhigh|max (pi --thinking parity; default: provider)")
+	formatterF := fs.String("formatter", "", "format-on-save command template ({file} placeholder; default: gif.yaml formatter)")
+	var extensionPaths listFlag
+	fs.Var(&extensionPaths, "extension", "load a JS extension file or dir (repeatable; workspace extensions need -trust-config)")
+	plannerModelF := fs.String("planner-model", "", "model for planner calls in -plan mode (per-role routing, issue #82; default: -model)")
+	var summariseModelF string
+	fs.StringVar(&summariseModelF, "summarise-model", "", "model for reflection/summarisation calls (per-role routing, issue #82; default: -model)")
+	fs.StringVar(&summariseModelF, "reflect-model", "", "alias of -summarise-model")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
+	agentModeF := fs.String("agent-mode", "", "agent mode: build (default)|plan (no edits)|readonly (read tools only); or GIF_AGENT_MODE")
+	modelsCycleF := fs.String("models", "", "TUI: comma list of models ctrl+x m cycles through (same provider), e.g. claude-opus-5-5,claude-sonnet-5-5")
 	_ = fs.Parse(args)
 	if *printTask != "" && *task == "" {
 		*task = *printTask
@@ -1033,6 +1502,7 @@ func cmdRun(args []string) error {
 		return err
 	}
 	tui.PasteRoot = root
+	tui.UpdateHandler = updateHandler
 	prof, err := config.Load(root)
 	if err != nil {
 		return fmt.Errorf("gif.yaml: %w", err)
@@ -1043,10 +1513,15 @@ func cmdRun(args []string) error {
 	// a malicious profile could otherwise run commands or exfiltrate keys.
 	trusted := *trustCfg || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != ""
 	if !trusted {
-		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve {
+		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve || len(prof.Providers) > 0 {
 			fmt.Fprintln(os.Stderr, "note: ignoring gif.yaml executable settings (untrusted workspace); pass -trust-config to apply them")
 		}
 		prof.BaseURL, prof.Checker, prof.MCPServers, prof.SystemAppend, prof.Approve = "", "", nil, "", false
+		prof.Providers = nil // a cloned repo must not redirect where API keys are sent
+	} else {
+		for _, e := range llm.RegisterDefs(prof.Providers) {
+			fmt.Fprintf(os.Stderr, "warning: gif.yaml providers: %v\n", e)
+		}
 	}
 	// Local skill tools execute workspace code too, so they follow the same
 	// trust decision as gif.yaml.
@@ -1081,7 +1556,65 @@ func cmdRun(args []string) error {
 		effMaxTurns = prof.MaxTurns
 	}
 	effApprove := *approve || (!set["approve"] && prof.Approve)
+	effThinking := *thinkingF
+	if effThinking == "" {
+		effThinking = os.Getenv("GIF_THINKING")
+	}
+	if effThinking == "" {
+		effThinking = prof.Thinking
+	}
+	if !llm.ValidThinkingLevel(effThinking) {
+		return fmt.Errorf("-thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", effThinking)
+	}
+	effFormatter := *formatterF
+	if effFormatter == "" {
+		effFormatter = os.Getenv("GIF_FORMATTER")
+	}
+	if effFormatter == "" {
+		effFormatter = prof.Formatter
+	}
+	extPaths, xerr := extensions.ExpandPaths([]string(extensionPaths))
+	if xerr != nil {
+		return xerr
+	}
+	extPaths = append(extPaths, extensions.Discover(root, homeDir(), trusted)...)
+	var loadedExts []*extensions.Extension
+	if len(extPaths) > 0 {
+		var bridge []extensions.ToolDef
+		for _, ts := range tools.Schemas() {
+			bridge = append(bridge, extensions.ToolDef{Name: ts.Name, Description: ts.Description, Parameters: ts.Parameters})
+		}
+		var warnings []string
+		loadedExts, warnings = extensions.LoadFiles(extPaths, extensions.Options{Tools: bridge})
+		for _, w := range warnings {
+			fmt.Fprintf(os.Stderr, "[extensions] %s\n", w)
+		}
+		if len(loadedExts) > 0 {
+			fmt.Fprintf(os.Stderr, "[extensions] loaded %d extension(s)\n", len(loadedExts))
+		}
+	}
+	effAgentMode := project.NormalizeModeName(*agentModeF)
+	if effAgentMode == project.ModeBuild && os.Getenv("GIF_AGENT_MODE") != "" {
+		effAgentMode = project.NormalizeModeName(os.Getenv("GIF_AGENT_MODE"))
+	}
+	if _, ok := project.LookupMode(effAgentMode); !ok {
+		return fmt.Errorf("-agent-mode: invalid mode %q (want %s)", *agentModeF, project.ModeNames())
+	}
+	if *planFlag && effAgentMode != project.ModeBuild {
+		return fmt.Errorf("-agent-mode %s cannot be combined with -plan (plan-and-execute steps must be able to edit)", effAgentMode)
+	}
 	var resumeHistory []llm.Message
+	if *continueF && *resume == "" {
+		// pi --continue parity: resume the newest run in this workspace.
+		if st0, serr := store.Open(root); serr == nil {
+			if runs, lerr := st0.ListRuns(); lerr == nil && len(runs) > 0 {
+				*resume = runs[0].ID
+			}
+		}
+		if *resume == "" {
+			return fmt.Errorf("-continue: no previous runs in %s (run `gif run` first)", root)
+		}
+	}
 	if *resume != "" {
 		h, prevTask, rerr := loadResume(root, *resume)
 		if rerr != nil {
@@ -1102,7 +1635,7 @@ func cmdRun(args []string) error {
 	if *useCompose && *useTUI { // opt-in pre-run compose screen (the session prompt is the default)
 		ttsC, _ := audio.FromEnv(os.Getenv("GIF_TTS_PROVIDER"))
 		sttC, _ := audio.FromEnv(os.Getenv("GIF_STT_PROVIDER"))
-		cs := &commands.State{MCP: *useMCP, Speak: *speak}
+		cs := &commands.State{MCP: *useMCP, Speak: *speak, Mode: effAgentMode}
 		// Flags and env win; otherwise reuse the last TUI session's choice.
 		if *provider != "" || os.Getenv("GIF_PROVIDER") != "" {
 			cs.Provider, cs.Model = providerName(effProvider), modelName(effModel)
@@ -1150,10 +1683,10 @@ func cmdRun(args []string) error {
 			*task += " " + text
 		}
 	}
-	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice {
-		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills)
+	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice && *modeF != "rpc" {
+		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills, effThinking, loadedExts, effFormatter, effAgentMode)
 	}
-	if strings.TrimSpace(*task) == "" && !*useTUI {
+	if strings.TrimSpace(*task) == "" && !*useTUI && *modeF != "rpc" {
 		// -voice already filled the task above; reaching here means no
 		// usable task source. (-tui is exempt: the session prompt starts
 		// idle and the user types their first task there.)
@@ -1174,6 +1707,19 @@ func cmdRun(args []string) error {
 	client, err := buildClient(effProvider, effModel, *fake, *script, effBase)
 	if err != nil {
 		return err
+	}
+	if *modeF == "rpc" {
+		// pi --mode rpc parity (#88): JSONL commands on stdin, events +
+		// responses on stdout (stderr stays for diagnostics).
+		return runRPCLoop(context.Background(), os.Stdin, os.Stdout, rpcOptions{
+			root: root, st: st, client: client, checker: effChecker,
+			maxTurns: effMaxTurns, sandbox: *sandboxRun, sandboxNet: splitCommaList(*sandboxNetF),
+			trust: trusted, thinking: effThinking, agentMode: effAgentMode, maxContext: contextTokenBudget(prof.ContextTokens),
+			perms: project.LoadPermissions(root, homeDir(), trusted), initHist: resumeHistory,
+		})
+	}
+	if *modeF != "" {
+		return fmt.Errorf("-mode: unknown mode %q (want rpc or empty)", *modeF)
 	}
 	images, err := loadImages(imagePaths)
 	if err != nil {
@@ -1201,12 +1747,31 @@ func cmdRun(args []string) error {
 		systemAppend:     systemAppend,
 		trustHooks:       trusted,
 		sandbox:          *sandboxRun,
+		sandboxNet:       splitCommaList(*sandboxNetF),
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
+		otelExporter:     *otelExpF,
+		reasoningEffort:  effThinking,
+		formatter:        effFormatter,
+		extensions:       loadedExts,
+		agentMode:        effAgentMode,
+		otelProvider:     providerName(effProvider),
+		otelModel:        modelName(effModel),
+		otelEndpoint:     *otelEpF,
+		otelFile:         *otelFileF,
+		otelContent:      *otelContentF,
 	}
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
 	cfg.clientFor = func(m string) (llm.Client, error) { return buildClient(effProvider, m, *fake, *script, effBase) }
 	cfg.coordAsync = *coordF || os.Getenv("GIF_COORD") == "on"
+	if *workerModel == "" {
+		// Profile/env worker routing (issue #82): flag wins, then env, then gif.yaml.
+		if os.Getenv("GIF_WORKER_MODEL") != "" {
+			*workerModel = os.Getenv("GIF_WORKER_MODEL")
+		} else {
+			*workerModel = prof.WorkerModel
+		}
+	}
 	if *workerModel != "" {
 		if wc, werr := buildClient(effProvider, *workerModel, *fake, *script, effBase); werr == nil {
 			cfg.workerClient = wc
@@ -1214,8 +1779,45 @@ func cmdRun(args []string) error {
 			fmt.Fprintln(os.Stderr, "worker-model:", werr)
 		}
 	}
+	// Per-role models (issue #82): flag > env > gif.yaml > main model.
+	// Fake/scripted runs keep the single scripted client so recordings stay
+	// deterministic; role clients are only built for real providers.
+	buildRoleClient := func(roleModel string) llm.Client {
+		if roleModel == "" || roleModel == effModel || *fake || *script != "" {
+			return nil
+		}
+		c, cerr := buildClient(effProvider, roleModel, false, "", effBase)
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "role model:", cerr)
+			return nil
+		}
+		return c
+	}
+	effPlannerModel := *plannerModelF
+	if effPlannerModel == "" {
+		effPlannerModel = os.Getenv("GIF_PLANNER_MODEL")
+	}
+	if effPlannerModel == "" {
+		effPlannerModel = prof.RoleModel("planner")
+	}
+	cfg.plannerClient = buildRoleClient(effPlannerModel)
+	effSummariseModel := summariseModelF
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_SUMMARISE_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_REFLECT_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = prof.RoleModel("reflect")
+	}
+	cfg.reflectClient = buildRoleClient(effSummariseModel)
 	cfg.perms = project.LoadPermissions(root, homeDir(), trusted)
 	tui.PermissionsHandler = permissionsHandler(cfg.perms, root)
+	tui.PermissionsSnapshot = func() (allow, ask, deny, sess []string) {
+		p := cfg.perms.Snapshot()
+		return p.Allow, p.Ask, p.Deny, cfg.perms.SessionSnapshot()
+	}
 	for _, w := range cfg.perms.Warn {
 		fmt.Fprintln(os.Stderr, "[permissions]", w)
 	}
@@ -1239,6 +1841,43 @@ func cmdRun(args []string) error {
 		}
 		var prog *tea.Program
 		var mu sync.Mutex
+		// Each submitted task resolves its client from the provider/model
+		// the TUI published at submit time (/model, the model picker, saved
+		// prefs), so a switch takes effect on the next task instead of only
+		// relabelling the sidebar.
+		sessClients := map[string]llm.Client{}
+		sessionClient := func() (llm.Client, error) {
+			if *fake || *script != "" {
+				return client, nil
+			}
+			sel := commands.Selected()
+			p, mdl := sel.Provider, sel.Model
+			if p == "" {
+				p = effProvider
+			}
+			if mdl == "" || mdl == "-" {
+				mdl = effModel
+			}
+			if providerName(p) == providerName(effProvider) && modelName(mdl) == modelName(effModel) {
+				return client, nil
+			}
+			key := providerName(p) + "|" + modelName(mdl)
+			mu.Lock()
+			defer mu.Unlock()
+			if c, ok := sessClients[key]; ok {
+				return c, nil
+			}
+			base := ""
+			if providerName(p) == providerName(effProvider) {
+				base = effBase
+			}
+			c, err := buildClient(p, mdl, false, "", base)
+			if err != nil {
+				return nil, fmt.Errorf("switch to %s/%s: %w", providerName(p), modelName(mdl), err)
+			}
+			sessClients[key] = c
+			return c, nil
+		}
 		var lastRes agent.Result
 		ranAny := false
 		// Per-session conversation history (concurrent live sessions each
@@ -1248,6 +1887,11 @@ func cmdRun(args []string) error {
 		wts := newWorktreeSessions(root)
 		ctl := newSessionControl(root, wts.rootFor)
 		send := func(sess string, msg tea.Msg) { prog.Send(tui.SessionEventMsg{Session: sess, Msg: msg}) }
+		var liveCS *commands.State // set below once cs exists; submit reads its Thinking live
+		// liveState mirrors the TUI commands.State so /mode switches made
+		// inside the session apply to the next submit (the CLI flag seeds
+		// cfg.agentMode; the state wins once the session is live).
+		var liveState *commands.State
 		submit := func(sess, task string, imgPaths []string, plan bool) {
 			runID2, serr := st.NewRun(task)
 			if serr != nil {
@@ -1256,6 +1900,11 @@ func cmdRun(args []string) error {
 			}
 			runSess.Store(runID2, sess)
 			defer runSess.Delete(runID2)
+			client, cerr := sessionClient()
+			if cerr != nil {
+				go send(sess, tui.DoneMsg{Status: "error", Note: cerr.Error()})
+				return
+			}
 			imgs, lerr := loadImages(imgPaths)
 			if lerr != nil {
 				go send(sess, tui.DoneMsg{Status: "error", Note: lerr.Error()})
@@ -1266,18 +1915,36 @@ func cmdRun(args []string) error {
 			defer ctl.startRun(sess, cancel2)()
 			cfg2 := cfg
 			cfg2.runID = runID2
+			if liveState != nil {
+				mu.Lock()
+				cfg2.agentMode = liveState.Mode
+				mu.Unlock()
+			}
+			if plan {
+				// Plan-and-execute steps must be able to edit.
+				cfg2.agentMode = project.ModeBuild
+			}
 			cfg2.images = imgs
+			if liveCS != nil && liveCS.Thinking != "" {
+				cfg2.reasoningEffort = liveCS.Thinking
+			}
 			if wroot := wts.rootFor(sess); wroot != cfg2.root {
 				cfg2.root = wroot // this session works in its own git worktree
 				cfg2.policy.Root = wroot
 			}
+			cfg2.compactFocus = commands.TakeCompactFocus()
+			if lv := commands.Thinking(); lv != "" {
+				cfg2.reasoningEffort = lv // /thinking override for this session's runs
+			}
 			if commands.TakeCompact() {
-				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
+				cfg2.forceCompact = true // compact this run's history once, keep the normal budget
 			}
 			cfg2.systemAppend = heal.ContextText(root, task)
 			if prof.SystemAppend != "" {
 				cfg2.systemAppend = prof.SystemAppend + "\n\n" + cfg2.systemAppend
 			}
+			commands.DrainSteer() // drop steering typed while idle: it targets a run
+			cfg2.userInbox = commands.DrainSteer
 			cfg2.onDelta = func(turn int, text string) {
 				send(sess, tui.FormatEvent("llm_delta", map[string]any{"turn": turn, "text": text}))
 			}
@@ -1289,6 +1956,9 @@ func cmdRun(args []string) error {
 						msg.Rule = rule
 						msg.Always = func(r string) error {
 							return cfg2.perms.Persist("allow", r, "user", root, homeDir())
+						}
+						msg.Remember = func(r string) error {
+							return cfg2.perms.AddSessionRule(r)
 						}
 					}
 				}
@@ -1311,7 +1981,7 @@ func cmdRun(args []string) error {
 			var e error
 			if plan {
 				var planOut agent.PlanResult
-				planOut, e = agent.RunPlan(rctx, client, task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+				planOut, e = agent.RunPlanOpts(rctx, plannerClientFor(cfg, client), task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 					subID, serr := st.NewRun(brief)
 					if serr != nil {
 						return agent.Result{}, serr
@@ -1324,7 +1994,7 @@ func cmdRun(args []string) error {
 					_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 					_ = heal.TrackOutcome(root, subID)
 					return sub, serr
-				}, func(kind string, p map[string]any) {
+				}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 					_ = st.Event(runID2, kind, p)
 					send(sess, tui.FormatEvent(kind, p))
 				})
@@ -1375,7 +2045,14 @@ func cmdRun(args []string) error {
 		}
 		defer func() { st.TapRun = nil }()
 		cs := &commands.State{Provider: provInfo, Model: modelInfo, MCP: *useMCP, Speak: *speak,
-			Plan: *planFlag, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
+			Plan: *planFlag, Thinking: effThinking, Mode: effAgentMode, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
+		liveCS = cs
+		liveState = cs
+		for _, mdl := range strings.Split(*modelsCycleF, ",") {
+			if mdl = strings.TrimSpace(mdl); mdl != "" {
+				cs.ModelCycle = append(cs.ModelCycle, mdl)
+			}
+		}
 		if effProvider == "" {
 			tui.ApplyPrefs(cs)
 			if cs.Provider == "" {
@@ -1429,7 +2106,7 @@ func cmdRun(args []string) error {
 		mu.Unlock()
 	} else if *planFlag {
 		var planOut agent.PlanResult
-		planOut, err = agent.RunPlan(ctx, client, *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+		planOut, err = agent.RunPlanOpts(ctx, plannerClientFor(cfg, client), *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 			subID, serr := st.NewRun(brief)
 			if serr != nil {
 				return agent.Result{}, serr
@@ -1441,7 +2118,7 @@ func cmdRun(args []string) error {
 			_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 			_ = heal.TrackOutcome(root, subID)
 			return sub, serr
-		}, func(kind string, p map[string]any) {
+		}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 			_ = st.Event(runID, kind, p)
 			if kind == "plan" {
 				fmt.Fprintf(os.Stderr, "plan steps: %v\n", p["steps"])
@@ -1457,6 +2134,11 @@ func cmdRun(args []string) error {
 	}
 	_ = st.Event(runID, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
 	_ = heal.TrackOutcome(root, runID)
+	// Local self-improvement: consolidate lessons and mine recurring failures
+	// into golden cards. Never on the scripted/fake path, and never fatal.
+	if autoLearnOn(prof.AutoLearn) && !*fake {
+		autoLearn(root)
+	}
 	switch *outFmt {
 	case "json", "stream-json":
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "status": string(res.Status), "turns": res.Turns,
@@ -1487,13 +2169,19 @@ func cmdServeMCP(args []string) error {
 	fs := flag.NewFlagSet("serve-mcp", flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
 	addr := fs.String("http", "", "serve MCP over HTTP at this address (e.g. :8765) instead of stdio")
+	sbxF := fs.Bool("sandbox", false, "run shell/git tools sandboxed (network off; refused per-call if the host cannot sandbox)")
+	sbxNetF := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only)")
 	_ = fs.Parse(args)
 	root, err := absRoot(*ws)
 	if err != nil {
 		return err
 	}
+	reg := tools.Registry{Root: root}
+	if *sbxF {
+		reg = reg.WithSandbox(true).WithSandboxNet(splitCommaList(*sbxNetF))
+	}
 	srv := &mcp.Server{
-		Reg:    tools.Registry{Root: root},
+		Reg:    reg,
 		Policy: guard.Policy{Root: root},
 	}
 	if *addr != "" {
@@ -1597,7 +2285,7 @@ func cmdEval(args []string) error {
 	model := fs.String("model", "", "real-eval model (with -real)")
 	fakeE := fs.Bool("fake", false, "use deterministic fake LLM for all tasks (ignores scripts)")
 	realE := fs.Bool("real", false, "run tasks with a real model instead of script.json (needs -provider/-model or env)")
-	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord")
+	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord,stall")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")
@@ -1607,10 +2295,12 @@ func cmdEval(args []string) error {
 	budget := fs.Float64("budget-usd", 0, "with -matrix: stop once cumulative estimated cost reaches this many USD (0 = no cap); partial rows are reported as such")
 	margin := fs.Float64("margin", 0.05, "with -matrix: non-inferiority margin in absolute pass-rate points (0.05 = 5pp)")
 	gateF := fs.Bool("gate", false, "with -matrix: exit non-zero if a mechanism (tool_search, ptc, compaction, coord) fails the non-inferiority gate")
+	modelsF := fs.String("models", "", "with -matrix -real: ';'-separated provider:model list to run the whole grid per model, e.g. 'ollama:qwen2.5:0.5b;ollama:qwen3.5-coder:latest' (bare model = -provider/GIF_PROVIDER); -budget-usd caps the TOTAL across models")
 	bloat := fs.Int("bloat", 0, "inject N synthetic extension tools so Tool Search has something to defer (the tool_search ablation is a null without this)")
 	splitF := fs.String("split", "all", "run only cards of this split: dev | heldout | all (held-out cards never feed lesson learning)")
 	repeatF := fs.Int("repeat", 1, "run every card k times and report pass@1, pass@k and flaky cards")
 	failFlaky := fs.Bool("fail-flaky", false, "with -repeat: exit non-zero when a card passes some runs and fails others")
+	quarantineFlaky := fs.Bool("quarantine-flaky", false, "with -repeat: append flaky cards to <tasks>/../quarantine.txt so later runs skip them")
 	inclQ := fs.Bool("include-quarantined", false, "also run cards listed in evals/quarantine.txt")
 	only := fs.String("only", "", "comma list of task ids to run (default: all)")
 	sleepDelta := fs.Bool("sleep-delta", false, "run the suite, sleep-consolidate, run it again, and report the before/after delta")
@@ -1638,8 +2328,15 @@ func cmdEval(args []string) error {
 	if err != nil {
 		return err
 	}
+	models, merr := parseModelList(*modelsF, *provider)
+	if merr != nil {
+		return merr
+	}
+	if len(models) > 0 && !*realE {
+		return fmt.Errorf("-models needs -real (it names real models per grid row)")
+	}
 	var evalClient llm.Client
-	if *realE || *fakeE {
+	if (*realE || *fakeE) && len(models) == 0 {
 		evalClient, err = buildClient(*provider, *model, *fakeE, "", "")
 		if err != nil {
 			return err
@@ -1651,7 +2348,7 @@ func cmdEval(args []string) error {
 		maxUSD: *maxUSDF, bloat: *bloat, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
 	}
 	if *matrix != "" {
-		mo := matrixOptions{budgetUSD: *budget, margin: *margin, gate: *gateF}
+		mo := matrixOptions{budgetUSD: *budget, margin: *margin, gate: *gateF, models: models}
 		if *mconfigs != "" {
 			for _, c := range strings.Split(*mconfigs, ";") {
 				c = strings.TrimSpace(c)
@@ -1708,6 +2405,14 @@ func cmdEval(args []string) error {
 		}
 		rs := summarizeRepeats(runs)
 		fmt.Println(rs)
+		if *quarantineFlaky && len(rs.Flaky) > 0 {
+			qpath := filepath.Join(filepath.Dir(*tasksDir), "quarantine.txt")
+			if err := appendQuarantine(qpath, rs.Flaky); err != nil {
+				fmt.Fprintln(os.Stderr, "quarantine:", err)
+			} else {
+				fmt.Printf("quarantined %d flaky card(s) in %s\n", len(rs.Flaky), qpath)
+			}
+		}
 		if *failFlaky && len(rs.Flaky) > 0 {
 			return fmt.Errorf("%d flaky card(s): %s", len(rs.Flaky), strings.Join(rs.Flaky, ", "))
 		}
@@ -1761,7 +2466,8 @@ func cmdEval(args []string) error {
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
 			"provider":     providerName(*provider), "model": modelName(*model),
 			"ablate": *ablateF, "scripted": !*realE, "total": len(ids), "passed": passed,
-			"tokens_in": totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
+			"config_hash": evalConfigHash(eopts, *ablateF, ids),
+			"tokens_in":   totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
 			"results": results,
 		}
 		data, merr := json.MarshalIndent(report, "", "  ")
@@ -1854,7 +2560,10 @@ func cmdModels(args []string) error {
 	defer cancel()
 	infos, err := llm.ListModelInfos(ctx, name)
 	if err != nil {
-		return fmt.Errorf("%w (for ollama: start `ollama serve`, pull with `ollama pull <model>`; endpoint honours OLLAMA_HOST)", err)
+		if lp, ok := llm.Lookup(name); ok && lp.Name == "ollama" {
+			return fmt.Errorf("%w (start `ollama serve`, pull with `ollama pull <model>`; endpoint honours OLLAMA_HOST)", err)
+		}
+		return err
 	}
 	p, _ := llm.Lookup(name)
 	fmt.Printf("%s (%s): %d models (catalog metadata may be approximate)\n", name, p.Label, len(infos))
@@ -1884,7 +2593,7 @@ func cmdModels(args []string) error {
 
 // cmdRepl is the plain-terminal interactive loop: type a task to run it,
 // slash commands manage provider/model/images/voice for the session.
-func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill) error {
+func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill, thinking string, exts []*extensions.Extension, formatter string, agentMode string) error {
 	st, err := store.Open(root)
 	if err != nil {
 		return err
@@ -1893,7 +2602,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 	if err != nil {
 		return err
 	}
-	state := &commands.State{Provider: providerName(provider), Model: modelName(model), MCP: useMCP, Speak: speakFlag, Workspace: root, Images: append([]string{}, initImages...)}
+	state := &commands.State{Provider: providerName(provider), Model: modelName(model), Thinking: thinking, MCP: useMCP, Speak: speakFlag, Workspace: root, Mode: agentMode, Images: append([]string{}, initImages...)}
 	cb := commands.Callbacks{
 		Models: func() ([]string, error) {
 			return llm.ListModelsFor(context.Background(), state.Provider)
@@ -1912,6 +2621,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 		},
 		Dictate: func() (string, error) { return recordTask(context.Background()) },
 		Clear:   func() { fmt.Print("\033[2J\033[H") },
+		Update:  updateHandler,
 	}
 	fmt.Println("GIF REPL — type a task to run it, /help for slash commands, /exit to quit")
 	for {
@@ -1943,6 +2653,27 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 		} else {
 			state.Task = line
 		}
+		// !shell (pi/OpenCode parity): run the command now; !cmd also feeds
+		// its output into the next model turn, !!cmd stays local-only.
+		if strings.HasPrefix(line, "!") {
+			silent := strings.HasPrefix(line, "!!")
+			cmdText := strings.TrimSpace(line[1:])
+			if silent {
+				cmdText = strings.TrimSpace(line[2:])
+			}
+			if cmdText == "" {
+				continue
+			}
+			out, serr := tools.RunShell(context.Background(), root, cmdText, 120*time.Second)
+			fmt.Printf("$ %s\n%s\n", cmdText, out)
+			if serr != nil {
+				fmt.Println("error:", serr)
+			}
+			if silent {
+				continue
+			}
+			state.Task = fmt.Sprintf("User ran this shell command in the workspace (output follows; act on it if relevant):\n$ %s\n%s", cmdText, out)
+		}
 		// One agent run for this task line.
 		runID, err := st.NewRun(state.Task)
 		if err != nil {
@@ -1965,8 +2696,12 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 			maxTurns:         maxTurns,
 			images:           images,
 			prompt:           true,
+			agentMode:        state.Mode,
 			systemAppend:     heal.ContextText(root, state.Task),
 			maxContextTokens: contextTokenBudget(ctxFallback),
+			reasoningEffort:  state.Thinking,
+			formatter:        formatter,
+			extensions:       exts,
 		}
 		applyAblate(&replCfg, ablate, maxUSD)
 		res, err := runAgent(ctx, replCfg, client, state.Task)
@@ -2208,7 +2943,7 @@ func cmdDelegate(args []string) error {
 
 func cmdProviders(args []string) error {
 	fmt.Printf("%-12s %-20s %-18s %-30s %s\n", "PROVIDER", "LABEL", "REGION", "KEY ENV", "NOTES")
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		keys := strings.Join(p.KeyEnvs, "/")
 		if keys == "" {
 			keys = "(none)"
@@ -2354,6 +3089,27 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 		if len(f) == 0 {
 			return "tool rules (deny > ask > allow):\n" + ps.Describe(), nil
 		}
+		if f[0] == "explain" {
+			// Dry run: /permissions explain <tool> <args...> names the
+			// rule that would decide the call.
+			if len(f) < 3 {
+				return "", fmt.Errorf("usage: /permissions explain <tool> <command-or-path>")
+			}
+			tool := f[1]
+			rest := f[2:]
+			if rest[len(rest)-1] == "workspace" && len(rest) > 1 {
+				rest = rest[:len(rest)-1]
+			}
+			var argsJSON []byte
+			switch tool {
+			case "write_file", "edit_file", "read_file", "patch":
+				argsJSON, _ = json.Marshal(map[string]string{"path": rest[0]})
+			default:
+				argsJSON, _ = json.Marshal(map[string]string{"command": strings.Join(rest, " ")})
+			}
+			base, _ := guard.Policy{Root: root}.Check(tool, argsJSON)
+			return ps.Explain(tool, argsJSON, base.String()), nil
+		}
 		scope := "user"
 		if f[len(f)-1] == "workspace" {
 			scope, f = "workspace", f[:len(f)-1]
@@ -2368,6 +3124,32 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 				return "", err
 			}
 			return fmt.Sprintf("%s rule saved (%s): %s", f[0], scope, rule), nil
+		case "remove-from":
+			// remove-from <session|persisted> <kind> <rule...> (issue #72):
+			// scoped removal so a session copy shadowing a persisted rule
+			// can be dropped without touching the persisted one.
+			if len(f) < 4 {
+				return "", fmt.Errorf("usage: remove-from <session|persisted> <kind> <rule>")
+			}
+			scopedRule := strings.Join(f[3:], " ")
+			ok, err := ps.RemoveScoped(f[1], f[2], scopedRule, root, homeDir())
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", fmt.Errorf("no such %s %s rule %q", f[1], f[2], scopedRule)
+			}
+			return "removed " + scopedRule, nil
+		case "setkind":
+			// setkind <session|persisted> <from> <to> <rule...> (issue #72).
+			if len(f) < 5 {
+				return "", fmt.Errorf("usage: setkind <session|persisted> <from> <to> <rule>")
+			}
+			setRule := strings.Join(f[4:], " ")
+			if err := ps.SetKindScoped(f[1], f[2], f[3], setRule, root, homeDir()); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("moved %s rule to %s: %s", f[2], f[3], setRule), nil
 		case "remove", "rm":
 			ok, err := ps.Remove(rule, root, homeDir())
 			if err != nil {
@@ -2385,7 +3167,7 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 // ptcReadOnly lists the tools a run_code dry run may really execute.
 func ptcReadOnly(name string) bool {
 	switch name {
-	case "read_file", "list_dir", "search", "code_context", "git_diff", "git_status":
+	case "read_file", "list_dir", "search", "find", "code_context", "git_diff", "git_status":
 		return true
 	}
 	return false

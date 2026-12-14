@@ -17,9 +17,10 @@
 Offline replay of every `.gif/runs/*/events.jsonl`:
 - **Extract** lessons by rule from checker failures (timeout / missing symbols /
   test failures / generic), wrong-path tool errors, loop-block escalations,
-  policy denials — each becomes `{pattern, lesson, evidence, source_run, uses}`.
-- **Consolidate** into `.gif/lessons.json`: dedupe by pattern, count uses,
-  cap 100 by uses. Fully inspectable/editable — deleting the file resets memory.
+  policy denials — each becomes `{pattern, lesson, evidence, source_run, uses, sources}`.
+- **Consolidate** into `.gif/lessons.json`: dedupe by pattern, count `uses` once
+  per distinct run (a `sources` ledger makes repeated sleeps idempotent), cap
+  100 by uses. Fully inspectable/editable — deleting the file resets memory.
 - **Refresh** the code index snapshot in the same cycle.
 - **Apply**: at run start, `ContextText(task)` picks lessons whose keywords
   overlap the task and injects them into the agent system prompt

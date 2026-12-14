@@ -13,12 +13,13 @@ import (
 
 	"github.com/KunjShah95/gif/internal/agent"
 	"github.com/KunjShah95/gif/internal/coord"
+	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/worktree"
 )
 
-var coordToolNames = map[string]bool{"task": true, "task_create": true, "task_list": true, "task_report": true,
+var coordToolNames = map[string]bool{"task": true, "fan_out": true, "task_create": true, "task_list": true, "task_report": true,
 	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true, "task_message": true}
 
 func objSchema(props string, required ...string) json.RawMessage {
@@ -37,23 +38,28 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 		agentDesc = " Named subagents are available: pass agent to use one."
 	}
 	isoProp := `,"isolate":{"type":"boolean","description":"run in its own git worktree so parallel tasks cannot clobber each other; its changes come back as a patch you merge with task_apply"}`
+	budgetProp := `,"max_turns":{"type":"integer","description":"per-task turn budget; cumulative across retries (omit/0 = coordinator default). Exceeding it ends the task partial, not failed"},"max_usd":{"type":"number","description":"per-task USD budget; cumulative across retries (omit/0 = coordinator default)"}`
 	s := []llm.ToolSchema{{
 		Name: "task",
 		Description: "Delegate a self-contained subtask to an isolated sub-agent and wait for its report. The sub-agent starts with a fresh context (it cannot see this conversation), so the brief must contain everything it needs. " +
 			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context." + agentDesc,
-		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp, "brief"),
+		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "brief"),
+	}, {
+		Name:        "fan_out",
+		Description: "Run the same brief over N inputs in parallel (bounded by the task queue: at most 3 run at once) and return the merged reports in INPUT order. Use brief_template with a {} placeholder per input, e.g. \"Compare {} against the current interface\". For mutating work pass isolate:true so the parallel sessions cannot clobber each other." + agentDesc,
+		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"},"wait_seconds":{"type":"integer","description":"optional overall wait budget for the whole fan-out; on timeout siblings are cancelled and finished reports are returned merged with failure notes"}`+agentProp+isoProp+budgetProp, "inputs"),
 	}}
 	if !async {
 		return s
 	}
 	return append(s,
 		llm.ToolSchema{Name: "task_create", Description: "Start a task session in the background (FIFO queue, ≤3 run at once, ≤20 queued) and return its id immediately. Continue working; check with task_list / task_report.",
-			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp+isoProp, "brief")},
+			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "brief")},
 		llm.ToolSchema{Name: "task_list", Description: "Show the task ledger (id, status, title) and any finished reports not yet delivered.", Parameters: objSchema(``)},
 		llm.ToolSchema{Name: "task_report", Description: "Get a task's report (waits up to wait_seconds if it is still running).",
 			Parameters: objSchema(`"id":{"type":"string"},"wait_seconds":{"type":"integer"}`, "id")},
 		llm.ToolSchema{Name: "task_cancel", Description: "Cancel one queued or running task; others are untouched.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
-		llm.ToolSchema{Name: "task_retry", Description: "Re-queue a failed, cancelled or interrupted task.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
+		llm.ToolSchema{Name: "task_retry", Description: "Re-queue a failed, cancelled, interrupted or partial task; it resumes from its saved transcript with its prior context. Pass max_turns/max_usd for a fresh allowance (resets that budget's spent counter); omit to keep the cumulative budget.", Parameters: objSchema(`"id":{"type":"string"},"max_turns":{"type":"integer"},"max_usd":{"type":"number"}`, "id")},
 		llm.ToolSchema{Name: "task_apply", Description: "Merge a finished isolated task's patch into the workspace. It is checked first: on a conflict nothing is changed and the conflicting paths are reported.",
 			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_message", Description: "Send a steering message to ONE queued or running task (e.g. correct its approach or narrow its scope); it reads it before its next step. Other tasks are untouched.",
@@ -79,12 +85,54 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 	}
 	var mgr *coord.Manager
 	runner := func(rctx context.Context, t coord.Task) (string, error) {
-		id, err := cfg.st.NewRun(t.Brief)
-		if err != nil {
-			return "", err
-		}
 		c := cfg
-		c.runID, c.depth, c.history, c.images = id, cfg.depth+1, nil, nil
+		// Per-task budget: the remaining allowance is the limit minus what
+		// earlier attempts already spent (spend is cumulative and persisted
+		// per turn). A retry carrying a new limit reset the counter, so its
+		// allowance is fresh.
+		if t.MaxTurns > 0 {
+			rem := t.MaxTurns - t.SpentTurns
+			if rem <= 0 {
+				return "", coord.NewPartial(fmt.Sprintf("turn budget already spent (%d/%d turns); retry with a larger max_turns to continue", t.SpentTurns, t.MaxTurns))
+			}
+			if c.maxTurns <= 0 || rem < c.maxTurns {
+				c.maxTurns = rem
+			}
+		}
+		if t.MaxUSD > 0 {
+			rem := t.MaxUSD - t.SpentUSD
+			if rem <= 0 {
+				return "", coord.NewPartial(fmt.Sprintf("USD budget already spent ($%.4f/$%.4f); retry with a larger max_usd to continue", t.SpentUSD, t.MaxUSD))
+			}
+			if c.maxUSD <= 0 || rem < c.maxUSD {
+				c.maxUSD = rem
+			}
+		}
+		// Resume: a task that already has a run reuses it, so the transcript
+		// spans attempts and history can be rebuilt from it.
+		runID := t.RunID
+		var hist []llm.Message
+		resumed := false
+		if runID != "" {
+			if h, _, herr := loadResume(cfg.root, runID); herr == nil && len(h) > 0 {
+				hist, resumed = h, true
+			}
+		}
+		if !resumed {
+			id, err := cfg.st.NewRun(t.Brief)
+			if err != nil {
+				return "", err
+			}
+			runID = id
+		}
+		// Link the task to its transcript before the agent starts, so a
+		// process killed mid-task still leaves a resumable ledger entry.
+		mgr.LinkRun(t.ID, runID)
+		if cfg.telCollector != nil {
+			// One trace tree for coordinator + subagents (issue #70).
+			cfg.telCollector.LinkChildRun(runID, cfg.runID)
+		}
+		c.runID, c.depth, c.history, c.images = runID, cfg.depth+1, hist, nil
 		parentHook := cfg.eventHook
 		c.inbox = func() []string { return mgr.TakeMessages(t.ID) }
 		c.eventHook = func(kind string, p map[string]any) {
@@ -93,6 +141,8 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			case "llm":
 				n, _ := p["turn"].(int)
 				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) { pr.Turn = n })
+				cost, _ := p["cost_usd"].(float64)
+				mgr.AddUsage(t.ID, 1, cost)
 			case "tool":
 				name, _ := p["tool"].(string)
 				mgr.UpdateProgress(t.ID, func(pr *coord.Progress) { pr.LastTool = name })
@@ -118,50 +168,112 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		var tree *worktree.Tree
 		note := ""
 		if t.Isolate {
-			tr, terr := worktree.Create(cfg.root)
 			switch {
-			case terr == nil:
-				tree = tr
+			case t.Worktree != "" && reusableWorktree(t.Worktree):
+				// The previous attempt was killed before its patch was
+				// captured, so its worktree (and edits) is still on disk.
+				tree = &worktree.Tree{Repo: cfg.root, Dir: t.Worktree}
 				defer tree.Remove()
 				c.root = tree.Dir
 				c.policy.Root = tree.Dir
-				c.systemAppend += "\n\nYou are working in an isolated copy of the repository; your changes are returned to the coordinator as a patch."
+				c.systemAppend += "\n\nYou are working in an isolated copy of the repository; your changes are returned to the coordinator as a patch. This is the same isolated workspace your previous attempt used and your earlier edits are still there; check git status/diff before redoing anything."
 			default:
-				note = "\n[isolation unavailable: " + terr.Error() + "; the task ran in the shared workspace]"
+				tr, terr := worktree.Create(cfg.root)
+				switch {
+				case terr == nil:
+					tree = tr
+					defer tree.Remove()
+					mgr.SetWorktree(t.ID, tr.Dir)
+					c.root = tree.Dir
+					c.policy.Root = tree.Dir
+					c.systemAppend += "\n\nYou are working in an isolated copy of the repository; your changes are returned to the coordinator as a patch."
+					switch {
+					case t.Patch != "" && applyPatchToDir(tree.Dir, t.Patch) == nil:
+						c.systemAppend += "\n\nYour previous attempt's changes were restored into this fresh worktree from its saved patch; verify them with git status/diff."
+					case t.Patch != "":
+						c.systemAppend += "\n\nThis is a fresh isolated workspace: your previous attempt's saved patch did not apply cleanly, so its edits are NOT present. Use the history above for what was done and re-check the files."
+					case resumed:
+						c.systemAppend += "\n\nThis is a fresh isolated workspace: the previous attempt's workspace is gone and no patch was saved, so its edits are NOT present. Use the history above for what was done, and verify the current files before continuing."
+					}
+				default:
+					note = "\n[isolation unavailable: " + terr.Error() + "; the task ran in the shared workspace]"
+				}
 			}
 		}
 		if def, ok := project.FindAgent(agents, t.Agent); ok {
 			// Named subagent: its own prompt, tool scope (enforced by the gate
 			// AND by hiding other tools), model and turn budget.
 			c.systemAppend += "\n\n## Subagent: " + def.Name + "\n" + def.Prompt
+			// Preloaded learned skills (issue #47): full bodies go into the
+			// prompt up front instead of progressive disclosure. An unknown
+			// skill fails the task loudly rather than running unprepared.
+			for _, skName := range def.Skills {
+				sk, serr := learn.LoadSkill(cfg.learnWS(), skName)
+				if serr != nil {
+					mgr.SetWorktree(t.ID, "")
+					return "", fmt.Errorf("subagent %s: preload skill %q: %w", def.Name, skName, serr)
+				}
+				c.systemAppend += "\n\n## Skill: " + sk.Name + "\n" + sk.Body
+			}
+			if def.Memory {
+				c.memScope = "agent:" + def.Name
+				// Agent memory lives in the real workspace even when the
+				// task runs in a throwaway worktree (which has no .gif/).
+				c.learnRoot = cfg.learnWS()
+			}
 			if def.MaxTurns > 0 && def.MaxTurns < c.maxTurns {
 				c.maxTurns = def.MaxTurns
 			}
 			if len(def.Tools) > 0 {
 				c.rules = project.Rules{Allow: def.Tools, Deny: cfg.rules.Deny}
 			}
+			if def.Mode != "" {
+				// The definition's agent mode overrides the parent
+				// run's posture for this subagent only.
+				c.agentMode = def.Mode
+			}
 			if def.Model != "" && cfg.clientFor != nil {
 				if mc, merr := cfg.clientFor(def.Model); merr == nil {
 					wk = mc
 				} else {
+					mgr.SetWorktree(t.ID, "")
 					return "", fmt.Errorf("subagent %s: model %q: %w", def.Name, def.Model, merr)
 				}
 			}
 		}
-		res, err := runAgent(rctx, c, wk, t.Brief)
-		_ = cfg.st.Event(id, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
-		out := res.Final
-		if out == "" {
-			out = res.Note
+		runBrief := t.Brief
+		if resumed {
+			runBrief = "Continue this task; you were interrupted and are resuming from your earlier work in the history above. Do not redo finished steps: verify the workspace state first.\n\nOriginal brief:\n" + t.Brief
 		}
-		if err == nil && res.Status != agent.StatusDone {
-			err = fmt.Errorf("task ended %s: %s", res.Status, res.Note)
+		// Typed handoff (doc 34): propagate the contract to the worker node
+		// instead of relying on the brief's free text to carry done_when.
+		if checker := effectiveChecker(c.root, cfg.checker); checker != "" && !strings.Contains(strings.ToLower(runBrief), "done_when") {
+			runBrief += fmt.Sprintf("\n\nContract:\n- goal: %s\n- done_when: checker `%s` exits 0\n- your final report must include: checker evidence, files touched, anything unresolved", t.Title, checker)
+		}
+		res, err := runAgent(rctx, c, wk, runBrief)
+		_ = cfg.st.Event(runID, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
+		out := res.Final
+		if err == nil && res.Status == agent.StatusPartial {
+			// Budget/ceiling stop with work intact: the task ends partial
+			// with the reason in its report, not failed.
+			err = coord.NewPartial(res.Note)
+		} else {
+			if out == "" {
+				out = res.Note
+			}
+			if err == nil && res.Status != agent.StatusDone {
+				err = fmt.Errorf("task ended %s: %s", res.Status, res.Note)
+			}
 		}
 		if tree != nil {
 			patch, derr := tree.Diff()
 			if derr != nil {
 				return out, fmt.Errorf("capture isolated changes: %w", derr)
 			}
+			// The patch (or its absence) is now in the ledger; clear the
+			// worktree pointer so a later retry restores from the patch
+			// instead of pointing at the directory removed on return.
+			mgr.SetWorktree(t.ID, "")
 			if patch != "" {
 				files, warns := mgr.SetPatch(t.ID, patch)
 				out += "\n[isolated: " + fmt.Sprint(len(files)) + " file(s) changed: " + strings.Join(files, ", ") + "; merge with task_apply " + t.ID + "]"
@@ -177,6 +289,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		return out + note, err
 	}
+
 	var err error
 	statePath := ""
 	if async {
@@ -207,11 +320,25 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		var a struct {
 			Brief, Title, ID, Agent string
+			BriefTemplate           string   `json:"brief_template"`
+			Inputs                  []string `json:"inputs"`
 			Isolate                 bool
 			Message                 string
-			WaitSeconds             int `json:"wait_seconds"`
+			WaitSeconds             int      `json:"wait_seconds"`
+			MaxTurns                *int     `json:"max_turns"`
+			MaxUSD                  *float64 `json:"max_usd"`
 		}
 		_ = json.Unmarshal(call.Args, &a)
+		budget := coord.Budget{}
+		if a.MaxTurns != nil {
+			budget.MaxTurns = *a.MaxTurns
+		}
+		if a.MaxUSD != nil {
+			budget.MaxUSD = *a.MaxUSD
+		}
+		if budget.MaxTurns < 0 || budget.MaxUSD < 0 {
+			return "", fmt.Errorf("max_turns and max_usd must be >= 0")
+		}
 		switch call.Name {
 		case "task":
 			if a.Agent != "" {
@@ -219,7 +346,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateOpts(a.Title, a.Brief, a.Agent, a.Isolate)
+			t, err := mgr.CreateBudget(a.Title, a.Brief, a.Agent, a.Isolate, budget)
 			if err != nil {
 				return "", err
 			}
@@ -229,22 +356,119 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				return "", err
 			}
 			return coord.FormatReport(done), nil
+		case "fan_out":
+			if a.Agent != "" {
+				if _, ok := project.FindAgent(agents, a.Agent); !ok {
+					return "", fmt.Errorf("unknown subagent %q", a.Agent)
+				}
+			}
+			template := a.BriefTemplate
+			if template == "" {
+				template = a.Brief
+			}
+			if template == "" {
+				return "", fmt.Errorf("fan_out needs brief_template (with a {} placeholder) or brief")
+			}
+			if len(a.Inputs) == 0 {
+				return "", fmt.Errorf("fan_out needs at least one input")
+			}
+			queued := 0
+			for _, t := range mgr.List() {
+				if t.Status == coord.Queued {
+					queued++
+				}
+			}
+			if len(a.Inputs) > coord.MaxQueued-queued {
+				return "", fmt.Errorf("fan_out of %d exceeds the queue (max %d queued, %d already queued)", len(a.Inputs), coord.MaxQueued, queued)
+			}
+			baseTitle := a.Title
+			if baseTitle == "" {
+				baseTitle = "fan_out"
+			}
+			var ids []string
+			for i, in := range a.Inputs {
+				brief := strings.ReplaceAll(template, "{}", in)
+				if !strings.Contains(template, "{}") {
+					brief = template + "\n\nInput:\n" + in
+				}
+				title := fmt.Sprintf("%s [%d/%d]", baseTitle, i+1, len(a.Inputs))
+				t, err := mgr.CreateBudget(title, brief, a.Agent, a.Isolate, budget)
+				if err != nil {
+					return "", err
+				}
+				ids = append(ids, t.ID)
+			}
+			// Wait in INPUT order: the merged report follows the caller's
+			// list, not completion order (parallelism is bounded by the
+			// queue's pump, at most DefaultParallel running).
+			//
+			// Failure semantics (issue #69): on any wait failure (context
+			// cancelled, or the optional wait_seconds budget expiring)
+			// cancel EVERY fan_out task -- never just the one being waited
+			// on, which would orphan its siblings -- then return whatever
+			// finished, merged in input order with per-input failure
+			// notes, instead of discarding successful work.
+			wctx := c
+			if a.WaitSeconds > 0 {
+				var cancel context.CancelFunc
+				wctx, cancel = context.WithTimeout(c, secs(a.WaitSeconds))
+				defer cancel()
+			}
+			results := make([]coord.Task, len(ids))
+			var waitErr error
+			for i, id := range ids {
+				task, err := mgr.Wait(wctx, id)
+				if err != nil {
+					waitErr = err
+					for _, oid := range ids {
+						_ = mgr.Cancel(oid)
+					}
+					for j, oid := range ids {
+						if j < i {
+							continue // already collected above
+						}
+						if gt, ok := mgr.Get(oid); ok {
+							results[j] = gt
+						} else {
+							results[j] = coord.Task{ID: oid, Title: baseTitle, Status: coord.Failed, Error: err.Error()}
+						}
+						if j == i && results[j].Error == "" {
+							results[j].Error = fmt.Sprintf("fan_out waiting on %s: %v", oid, err)
+						}
+					}
+					break
+				}
+				results[i] = task
+			}
+			merged := coord.MergeReports(results)
+			if waitErr != nil {
+				merged += fmt.Sprintf("\n<fan_out note> waiting failed (%v): all fan_out tasks were cancelled where still running; finished reports above are preserved in input order.</fan_out note>", waitErr)
+			}
+			return merged, nil
 		case "task_create":
 			if a.Agent != "" {
 				if _, ok := project.FindAgent(agents, a.Agent); !ok {
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateOpts(a.Title, a.Brief, a.Agent, a.Isolate)
+			t, err := mgr.CreateBudget(a.Title, a.Brief, a.Agent, a.Isolate, budget)
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("started %s (%s). Continue; use task_report to collect it.", t.ID, t.Status), nil
+			msg := fmt.Sprintf("started %s (%s). Continue; use task_report to collect it.", t.ID, t.Status)
+			if budget.MaxTurns > 0 {
+				msg += fmt.Sprintf(" max_turns=%d.", budget.MaxTurns)
+			}
+			if budget.MaxUSD > 0 {
+				msg += fmt.Sprintf(" max_usd=$%.4f.", budget.MaxUSD)
+			}
+			return msg, nil
 		case "task_list":
 			out := mgr.Ledger()
 			if out == "" {
 				out = "no tasks"
 			}
+			out += "\n" + mgr.BudgetSummary()
 			if p := mgr.Pending(); len(p) > 0 {
 				out += "\n" + coord.MergeReports(p)
 			}
@@ -273,10 +497,14 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			}
 			return "cancelled " + a.ID, nil
 		case "task_retry":
-			if err := mgr.Retry(a.ID); err != nil {
+			if err := mgr.RetryWithBudget(a.ID, budget); err != nil {
 				return "", err
 			}
-			return "re-queued " + a.ID, nil
+			msg := "re-queued " + a.ID + "; it resumes from its saved transcript"
+			if budget.MaxTurns > 0 || budget.MaxUSD > 0 {
+				msg += " with a fresh budget allowance"
+			}
+			return msg + ".", nil
 		case "task_message":
 			if err := mgr.Message(a.ID, a.Message); err != nil {
 				return "", err
@@ -286,7 +514,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			return applyTaskPatch(mgr, cfg.root, a.ID)
 		case "task_review":
 			t, ok := mgr.Get(a.ID)
-			if !ok || t.Status != coord.Done {
+			if !ok || (t.Status != coord.Done && t.Status != coord.Partial) {
 				return "", fmt.Errorf("task %s is not finished", a.ID)
 			}
 			rev, err := mgr.Create("review "+t.ID, "Independently review the work claimed below. Do NOT trust the report: inspect the workspace (read files, run tests, git diff) and verify each claim. Do not modify files. Answer on the first line with PASS or FAIL, then give evidence.\n\nOriginal brief:\n"+t.Brief+"\n\nClaimed report:\n"+t.Report)
@@ -298,6 +526,41 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		return "", fmt.Errorf("unknown task tool %s", call.Name)
 	}
 	return coordSchemas(async, agents), exec, extra, nil
+}
+
+// reusableWorktree reports whether a recorded isolated worktree still exists
+// and is a git work tree. Only directories under the OS temp dir qualify (that
+// is where worktree.Create puts them), so a stale or corrupt ledger entry can
+// never steer a task into an arbitrary directory.
+func reusableWorktree(dir string) bool {
+	tmp, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return false
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(tmp, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(abs, ".git")); err != nil {
+		return false
+	}
+	return worktree.IsRepo(abs)
+}
+
+// applyPatchToDir applies a saved task patch inside dir (best effort).
+func applyPatchToDir(dir, patch string) error {
+	cmd := exec.Command("git", "-C", dir, "apply", "--whitespace=nowarn", "-")
+	cmd.Stdin = strings.NewReader(patch + "\n")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git apply: %v: %s", err, strings.TrimSpace(out.String()))
+	}
+	return nil
 }
 
 func secs(n int) time.Duration {
@@ -315,7 +578,7 @@ func applyTaskPatch(mgr *coord.Manager, root, id string) (string, error) {
 		return "", fmt.Errorf("no task %s", id)
 	}
 	switch {
-	case t.Status != coord.Done:
+	case t.Status != coord.Done && t.Status != coord.Partial:
 		return "", fmt.Errorf("task %s is %s, not done", id, t.Status)
 	case !t.Isolate:
 		return "", fmt.Errorf("task %s was not isolated; its edits are already in the workspace", id)

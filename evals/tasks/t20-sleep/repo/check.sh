@@ -1,3 +1,0 @@
-#!/bin/sh
-# Known quirk of this repo: the supported test command is vet + uncached tests, not bare `go test`.
-go vet ./... && go test -count=1 ./...

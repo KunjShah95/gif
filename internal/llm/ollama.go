@@ -30,9 +30,10 @@ func (c *OllamaClient) nativeBase() string {
 }
 
 type oaMsg struct {
-	Role    string   `json:"role"`
-	Content string   `json:"content"`
-	Images  []string `json:"images,omitempty"`
+	Role      string           `json:"role"`
+	Content   string           `json:"content"`
+	Images    []string         `json:"images,omitempty"`
+	ToolCalls []ollamaToolCall `json:"tool_calls,omitempty"`
 }
 
 type ollamaToolCall struct {
@@ -46,6 +47,15 @@ func (c *OllamaClient) payload(req Request, stream bool) ([]byte, error) {
 	msgs := []oaMsg{{Role: "system", Content: req.System}}
 	for _, m := range req.Messages {
 		om := oaMsg{Role: m.Role, Content: m.Content}
+		for _, tc := range m.ToolCalls {
+			var otc ollamaToolCall
+			otc.Function.Name = tc.Name
+			otc.Function.Arguments = tc.Args
+			if len(otc.Function.Arguments) == 0 || !json.Valid(otc.Function.Arguments) {
+				otc.Function.Arguments = json.RawMessage("{}")
+			}
+			om.ToolCalls = append(om.ToolCalls, otc)
+		}
 		for _, im := range m.Images {
 			om.Images = append(om.Images, im.DataB64)
 		}
@@ -70,6 +80,9 @@ func (c *OllamaClient) payload(req Request, stream bool) ([]byte, error) {
 			})
 		}
 		body["tools"] = tools
+	}
+	if e := normalizeThinking(req.ReasoningEffort); e == "high" || e == "xhigh" || e == "max" {
+		body["think"] = true
 	}
 	return json.Marshal(body)
 }

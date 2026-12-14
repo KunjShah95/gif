@@ -7,13 +7,13 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://gif.kunjsh
 );
 
 export const REPO_URL = "https://github.com/KunjShah95/gif";
-export const VERSION = "0.11";
-export const UPDATED = "2026-12-07";
+export const VERSION = "0.13";
+export const UPDATED = "2026-12-12";
 
 export const SITE_TITLE = "GIF: the open-source, self-healing AI coding agent for your terminal";
 
 export const SITE_DESCRIPTION =
-  "GIF is an open-source terminal coding agent written in Go. It checkpoints every edit, heals failed runs, works with 28 providers or local Ollama models, and sends no telemetry.";
+  "GIF is an open-source terminal coding agent written in Go. It checkpoints every edit, heals failed runs, improves itself behind an eval gate, works with 28 providers or local Ollama models, and sends no telemetry.";
 
 export const KEYWORDS = [
   "AI coding agent",
@@ -53,7 +53,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "Can GIF run fully offline with local models like Ollama?",
-    a: "Yes. Run gif run -tui -provider ollama -model qwen3.5-coder:latest and the model runs on your machine, so no code leaves it. GIF also supports vLLM and llama.cpp. Its own test suite uses a deterministic fake model, so you can build and test it with no API key at all.",
+    a: "Yes. Run gif run -tui -provider ollama -model qwen3.5-coder:latest and the model runs on your machine, so no code leaves it. GIF also supports vLLM, llama.cpp and LM Studio. Its own test suite uses a deterministic fake model, so you can build and test it with no API key at all.",
   },
   {
     q: "What does a self-healing coding agent do?",
@@ -61,7 +61,7 @@ export const FAQS: Faq[] = [
   },
   {
     q: "Does GIF send telemetry or upload my repository?",
-    a: "No. GIF has no telemetry. Sessions, traces and lessons are stored in a local SQLite database, and the gif privacy command lists exactly what can leave your machine. The only outbound traffic is the model call to the provider you chose, and with a local model there is none.",
+    a: "No. GIF has no telemetry. Runs, audit logs, checkpoints, indexes and lessons are plain files under a local .gif/ directory, and the gif privacy command lists exactly what can leave your machine. The only outbound traffic is the model call to the provider you chose, and with a local model there is none.",
   },
   {
     q: "How does GIF undo a bad edit?",
@@ -80,8 +80,28 @@ export const FAQS: Faq[] = [
     a: "Yes, in both directions. GIF connects to external Model Context Protocol tool servers over stdio or streamable HTTP, and it ships its own MCP server so other clients can use its tools. Plugins declared in gif.yaml join the same tool interface as the built-in tools.",
   },
   {
+    q: "Is GIF self-improving?",
+    a: "Yes, with a gate. gif improve proposes edits to its skills, memory and playbook, re-runs the golden tasks, and keeps them only if the score improves; marginal one-task gains are re-confirmed first, and held-out cards are never trained on. With auto_learn enabled, the model-free half (sleep lessons plus card mining) runs locally after each run. Everything is plain text under .gif, versioned and reversible.",
+  },
+  {
+    q: "Can I use GIF from my editor?",
+    a: "Yes. gif acp serves the agent over the Agent Client Protocol on stdio, so an editor can open a session, stream messages and tool calls, show file diffs and answer permission requests. The implementation is a documented protocol subset, verified with a reference client rather than a specific editor build.",
+  },
+  {
+    q: "Does GIF sandbox the commands it runs?",
+    a: "Optionally. gif run -sandbox and gif acp -sandbox run shell and test tools with the network off and the filesystem read-only outside the workspace. Where no operating-system sandbox exists, such as on Windows, a running Docker or Podman container takes over, workspace as its only mount, after a self-test proves it. Without a sandbox, commands still pass the policy engine, approvals and audit log.",
+  },
+  {
+    q: "How does GIF stay efficient with hundreds of tools?",
+    a: "Tool Search keeps extension tool schemas out of every prompt until the model asks for them, and run_code batches several tool calls into one sandboxed program. Usage is reported in cache-aware weighted tokens (τ: uncached + 0.2×cached + 4×output), so the token cost of a run is visible instead of guessed.",
+  },
+  {
+    q: "Can GIF work in parallel with sub-agents?",
+    a: "Yes. The task tool delegates to an isolated sub-agent with a fresh context and a bounded report. With -coord, background tasks get a FIFO queue, per-task budgets, retry and resume, isolated git worktrees whose patches merge back with conflicts reported, and task_message steering for a task already running.",
+  },
+  {
     q: "How do I install GIF?",
-    a: "With Go 1.24 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. No Node, Python or virtualenv is needed.",
+    a: "With Go 1.27 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. Already installed? gif update downloads the latest release, verifies its checksum, and replaces the binary. No Node, Python or virtualenv is needed.",
   },
 ];
 
@@ -108,6 +128,6 @@ export const FITS: Fit[] = [
   },
   {
     name: "GIF",
-    pick: "you want recovery built in (checkpoint restore and six healing levels), no telemetry, local models as a first-class path, one Go binary, and an eval harness that proves what helps.",
+    pick: "you want recovery built in (checkpoint restore and six healing levels), no telemetry, local models as a first-class path, one Go binary, an eval harness that proves what helps, and tool search that keeps a large tool set cheap.",
   },
 ];

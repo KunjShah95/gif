@@ -36,7 +36,7 @@ const bootLines: OutLine[] = [
 ];
 
 const helpLines: OutLine[] = [
-  { kind: "output", text: "GIF 0.11.0 · Go Intelligent Fixer", tone: "ok" },
+  { kind: "output", text: "GIF 0.13.0 · Go Intelligent Fixer", tone: "ok" },
   { kind: "output", text: "", tone: "dim" },
   { kind: "output", text: "  gif run -tui     start an interactive session", tone: "base" },
   { kind: "output", text: "  gif doctor       check provider, model, checker, TTY", tone: "base" },
@@ -44,7 +44,10 @@ const helpLines: OutLine[] = [
   { kind: "output", text: "  gif models       browse the model catalog", tone: "base" },
   { kind: "output", text: "  gif privacy      what stays local, what leaves", tone: "base" },
   { kind: "output", text: "  gif sleep        consolidate lessons offline", tone: "base" },
-  { kind: "output", text: "", tone: "dim" },
+  { kind: "output", text: "  gif improve      self-improve, gated by evals", tone: "base" },
+  { kind: "output", text: "  gif skills       inspect what it has learned", tone: "base" },
+  { kind: "output", text: "  gif acp          serve the agent to an editor", tone: "base" },
+  { kind: "output", text: "  gif update       install latest release, checksum-verified", tone: "base" },
   { kind: "output", text: "  clear            clear the screen", tone: "dim" },
   { kind: "output", text: "  ls · pwd         inspect this workspace", tone: "dim" },
 ];
@@ -57,17 +60,17 @@ const doctorLines: OutLine[] = [
   { kind: "output", text: "  checker    go test ./...            ✓ go.mod found" },
   { kind: "output", text: "  tty        interactive             ✓" },
   { kind: "output", text: "  workspace  C:\\RELAYOPS              ✓ writable" },
-  { kind: "output", text: "  binary     gif 0.11.0               ✓ current" },
+  { kind: "output", text: "  binary     gif 0.13.0               ✓ current" },
   { kind: "output", text: "all checks passed", tone: "ok" },
 ];
 
 const providerLines: OutLine[] = [
   { kind: "output", text: "provider registry · 28 registered", tone: "ok" },
   { kind: "output", text: "  US       openai · anthropic · gemini · groq · xai" },
-  { kind: "output", text: "  China    deepseek · qwen · glm · kimi" },
+  { kind: "output", text: "  China    deepseek · qwen · glm · kimi · minimax" },
   { kind: "output", text: "  Europe   mistral" },
   { kind: "output", text: "  India    sarvam" },
-  { kind: "output", text: "  Local    ollama · vllm · llama.cpp" },
+  { kind: "output", text: "  Local    ollama · vllm · llama.cpp · lmstudio" },
   { kind: "output", text: "gif models to browse the catalog", tone: "dim" },
 ];
 
@@ -82,7 +85,7 @@ const modelLines: OutLine[] = [
 
 const privacyLines: OutLine[] = [
   { kind: "output", text: "data stays on this machine", tone: "ok" },
-  { kind: "output", text: "  sessions · traces · lessons   local sqlite store" },
+  { kind: "output", text: "  sessions · traces · lessons   .gif/ plain files, local" },
   { kind: "output", text: "  config                        gif.yaml" },
   { kind: "output", text: "leaves the device" },
   { kind: "output", text: "  only the prompts and file context you send to your provider" },
@@ -97,6 +100,40 @@ const sleepLines: OutLine[] = [
   { kind: "output", text: "  re-index     refresh the code graph" },
   { kind: "output", text: "  probe        cheap self-tests" },
   { kind: "output", text: "  report       next run injects the top lessons" },
+  { kind: "output", text: "  auto-learn   same, after each run · no model calls", tone: "dim" },
+];
+
+const improveLines: OutLine[] = [
+  { kind: "output", text: "gif improve · dry run", tone: "ok" },
+  { kind: "output", text: "  needs       mined from real usage" },
+  { kind: "output", text: "  propose     tighten the loop-guard skill" },
+  { kind: "output", text: "  evaluate    dev split · held-out never trained on" },
+  { kind: "output", text: "  decision    keep on a real improvement only" },
+  { kind: "output", text: "  write       nothing applied in dry run", tone: "dim" },
+];
+
+const skillLines: OutLine[] = [
+  { kind: "output", text: "skills · .gif/skills", tone: "ok" },
+  { kind: "output", text: "  go-test-timeout     ✓ kept" },
+  { kind: "output", text: "  loop-guard          ✓ kept" },
+  { kind: "output", text: "  mcp-tool-repair     ⚠ failing" },
+  { kind: "output", text: "gif skills view go-test-timeout", tone: "dim" },
+];
+
+const evalLines: OutLine[] = [
+  { kind: "output", text: "eval · golden tasks", tone: "ok" },
+  { kind: "output", text: "  cards       60 · checkers run on Windows/macOS/Linux" },
+  { kind: "output", text: "  split       dev (held-out never feeds learning)" },
+  { kind: "output", text: "  repeat      pass@1/pass@k per card" },
+  { kind: "output", text: "  flaky       quarantined to evals/quarantine.txt" },
+  { kind: "output", text: "  report      JSON written to evals/reports", tone: "dim" },
+];
+
+const updateLines: OutLine[] = [
+  { kind: "output", text: "gif update", tone: "ok" },
+  { kind: "output", text: "  latest      gif 0.13.0 (current)" },
+  { kind: "output", text: "  check       sha256 verified against checksums.txt" },
+  { kind: "output", text: "  install     binary replaced in place · -check to only look", tone: "dim" },
 ];
 
 const shellCompletions = ["gif", "help", "clear", "ls", "pwd"];
@@ -107,6 +144,11 @@ const gifCompletions = [
   "gif models",
   "gif privacy",
   "gif sleep",
+  "gif improve",
+  "gif skills",
+  "gif eval",
+  "gif acp",
+  "gif update",
   "gif --version",
 ];
 
@@ -228,8 +270,23 @@ export function Terminal() {
       if (key === "gif models") return play(modelLines, 45);
       if (key === "gif privacy") return play(privacyLines, 45);
       if (key === "gif sleep") return play(sleepLines, 45);
+      if (key === "gif improve" || key === "gif improve -dry-run") return play(improveLines, 45);
+      if (key === "gif skills") return play(skillLines, 45);
+      if (key === "gif eval") return play(evalLines, 45);
+      if (key === "gif update" || key === "gif update -check") return play(updateLines, 45);
+      if (key === "gif acp") {
+        return play(
+          [
+            { kind: "output", text: "gif acp · Agent Client Protocol on stdio", tone: "ok" },
+            { kind: "output", text: "  initialize   protocol v1" },
+            { kind: "output", text: "  session      workspace opened" },
+            { kind: "output", text: "  waiting for the editor to send a prompt", tone: "dim" },
+          ],
+          45,
+        );
+      }
       if (key === "gif --version" || key === "gif -v") {
-        return play([{ kind: "output", text: "gif 0.11.0 · go1.24.2 windows/amd64", tone: "ok" }]);
+        return play([{ kind: "output", text: "gif 0.13.0 · go1.27.4 windows/amd64", tone: "ok" }]);
       }
 
       if (key === "help" || key === "gif" || key === "gif --help") return play(helpLines, 30);

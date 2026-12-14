@@ -1,9 +1,8 @@
 "use client";
 
 import { motion } from "framer-motion";
+import { EASE } from "@/lib/motion";
 import { Terminal } from "./Terminal";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 const rise = (delay: number) => ({
   initial: { opacity: 0, y: 16 },
@@ -50,7 +49,7 @@ function Session() {
         <div className="budget-bar">
           <i style={{ width: "28%" }} />
         </div>
-        <p className="session-meta">14.2k of 50k tok · $0.03</p>
+        <p className="session-meta">within the turn budget</p>
       </div>
     </aside>
   );
@@ -76,8 +75,8 @@ export function Hero() {
           <motion.div className="hero-side" {...rise(0.26)}>
             <p className="lede">
               GIF is an open-source AI coding agent for your terminal, written from scratch in Go. It
-              plans, edits, runs your tests, and when a run goes wrong it restores a checkpoint and
-              tries again from what it learned.
+              plans, edits, and runs your checker — and a task only counts as done when the checker
+              passes. When a run goes wrong it restores a checkpoint and tries again from what it learned.
             </p>
             <div className="cta-row">
               <a className="btn btn-primary" href="#install">
@@ -98,11 +97,6 @@ export function Hero() {
         >
           <div className="window">
             <div className="window-bar" aria-hidden="true">
-              <span className="dots">
-                <i />
-                <i />
-                <i />
-              </span>
               <span className="window-title">~/gif · interactive session</span>
               <span className="window-model">ollama · qwen3.5-coder</span>
             </div>
@@ -125,7 +119,7 @@ export function Hero() {
             <b>28</b> model providers
           </li>
           <li>
-            <b>6</b> levels of recovery
+            <b>60</b> golden evals
           </li>
           <li>
             <b>0</b> telemetry

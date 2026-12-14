@@ -35,14 +35,21 @@ What leaves this device:
   - Your prompts, file excerpts and tool results are sent ONLY to the
     LLM provider endpoint you selected (and to a TTS/STT provider when
     you enable voice). GIF has no telemetry, analytics, crash upload or
-    cloud sync of its own.
+    cloud sync of its own. (Opt-in exception: GIF_OTEL_EXPORTER=file|http
+    exports OpenTelemetry spans/metrics - names, counts and durations only,
+    unless you also set GIF_OTEL_INCLUDE_CONTENT=1; see docs/23. It's off by
+    default and no endpoint/token can come from gif.yaml.)
   - Web access is OFF by default. Only if you opt in (GIF_WEBSEARCH=
     duckduckgo|searxng|brave|tavily|exa, or websearch: in gif.yaml) can the
     agent send search queries (and fetch public pages) to that service.
     Queries or URLs that contain secret-looking files or API-key shapes are
     refused, and private/loopback addresses are never fetched.
-  - API keys are read from environment variables; they are never written
-    to .gif or to gif.yaml.
+  - API keys come from environment variables or, if you ran gif auth login
+    (or /connect), from the user-config auth store (0600 / owner-only ACL,
+    outside the workspace). They are never written to .gif or gif.yaml.
+  - 'gif catalog refresh' downloads the public models.dev model list (limits,
+    prices) once, when YOU run it. It sends no prompts or keys; nothing is
+    fetched in the background.
 
 Keep it private / wipe it:
   - .gif/ is git-ignored by default; do not commit it.

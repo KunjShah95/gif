@@ -3,9 +3,8 @@
 import { motion, useScroll, useSpring } from "framer-motion";
 import { useRef } from "react";
 import { healingLevels } from "@/lib/data";
+import { EASE, REVEAL_S, REVEAL_Y } from "@/lib/motion";
 import { SectionHead } from "./SectionHead";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 export function Healing() {
   const ladderRef = useRef<HTMLOListElement>(null);
@@ -34,10 +33,10 @@ export function Healing() {
             <motion.li
               key={level.level}
               className="rung"
-              initial={{ opacity: 0, y: 14 }}
+              initial={{ opacity: 0, y: REVEAL_Y }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, margin: "0px 0px -10% 0px" }}
-              transition={{ duration: 0.7, delay: index * 0.04, ease: EASE }}
+              transition={{ duration: REVEAL_S, delay: index * 0.04, ease: EASE }}
             >
               <span className="rung-lvl">{level.level}</span>
               <div>

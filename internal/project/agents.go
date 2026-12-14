@@ -17,18 +17,33 @@ import (
 //	name: reviewer
 //	description: Reviews diffs for bugs; use after code changes
 //	tools: read_file, search, run_command(go test*)
+//	mode: readonly                      (agent mode: build|plan|readonly)
 //	model: gpt-5-mini
 //	max_turns: 12
+//	skills: fix-go-tests, review-checklist   (learned skills preloaded into the prompt)
+//	memory: isolated                          (own memory file, never shared)
 //	---
 //	You are a meticulous reviewer. ...
 type Agent struct {
 	Name        string
 	Description string
 	Tools       []string // allow-list (rules: tool or tool(glob)); empty = all tools
-	Model       string
-	MaxTurns    int
-	Prompt      string
-	Path        string
+	// Mode, when set, is the agent mode this subagent runs in
+	// (build|plan|readonly, see LookupMode); empty = inherit the
+	// parent run's mode.
+	Mode     string
+	Model    string
+	MaxTurns int
+	// Skills lists learned skills (.gif/skills/<name>/SKILL.md, see
+	// internal/learn) whose full body is preloaded into the subagent's
+	// system prompt at spawn (issue #47).
+	Skills []string
+	// Memory requests an isolated per-agent memory file
+	// (<ws>/.gif/memory/<name>.md): the subagent neither reads nor writes
+	// the shared project/user memory (issue #47).
+	Memory bool
+	Prompt string
+	Path   string
 }
 
 var agentNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,40}$`)
@@ -83,9 +98,20 @@ func LoadAgents(root, home string) ([]Agent, []string) {
 			case strings.TrimSpace(body) == "":
 				warns = append(warns, fmt.Sprintf("%s: empty prompt", p))
 				continue
+			case strings.TrimSpace(meta["mode"]) != "" && !func() bool { _, ok := LookupMode(meta["mode"]); return ok }():
+				warns = append(warns, fmt.Sprintf("%s: invalid mode %q (want %s)", p, meta["mode"], ModeNames()))
+				continue
 			}
 			a := Agent{Name: name, Description: meta["description"], Model: meta["model"], Prompt: strings.TrimSpace(body), Path: p,
-				Tools: ParseList(meta["tools"])}
+				Tools:  ParseList(meta["tools"]),
+				Skills: ParseList(meta["skills"])}
+			if strings.TrimSpace(meta["mode"]) != "" {
+				a.Mode = NormalizeModeName(meta["mode"])
+			}
+			switch strings.ToLower(strings.TrimSpace(meta["memory"])) {
+			case "isolated", "true", "yes", "1":
+				a.Memory = true
+			}
 			if n, err := strconv.Atoi(meta["max_turns"]); err == nil && n > 0 {
 				a.MaxTurns = n
 			}

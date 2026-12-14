@@ -18,8 +18,14 @@ import (
 	"strings"
 )
 
+// excludeDirs are never snapshotted, restored into, or deleted from by the
+// copy-based checkpoint (the git-backed path doesn't use this). Dependency
+// trees and tool caches are huge and regenerable; excluding them on both
+// sides keeps snapshots small and rollback from touching them.
 var excludeDirs = map[string]bool{
 	".git": true, ".gif": true, "node_modules": true, "vendor": true,
+	".venv": true, "venv": true, "__pycache__": true, ".pytest_cache": true,
+	".tox": true, ".mypy_cache": true, ".next": true, ".gradle": true,
 }
 
 // gitTreeMarker stores the tree hash for a git-based checkpoint.

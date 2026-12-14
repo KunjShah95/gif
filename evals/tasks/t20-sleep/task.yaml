@@ -1,4 +1,4 @@
 goal: Fix Load in config.go. It panics with 'assignment to entry in nil map' when given key=value pairs. This repo's supported test command is `sh check.sh` (vet + uncached tests), not bare `go test`.
-checker: sh check.sh
+checker: go vet ./... && go test -count=1 ./...
 script: script.json
 max_turns: 10

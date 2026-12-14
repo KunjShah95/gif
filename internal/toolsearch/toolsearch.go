@@ -199,11 +199,37 @@ type Index struct {
 	gdf     map[string]int
 	emb     Embedder
 	vecs    [][]float32
+	// Fusion weights (BM25, trigram, embedding) and the RRF constant.
+	// Defaults are the tuned values from the real-embedder eval (issue #44,
+	// docs/32); SetWeights/SetRRFK override per index (eval grid search).
+	wBM25, wGram, wEmbed float64
+	rrfK                 float64
 }
+
+// defaultWeights/defaultRRFK are tuned on the real-embedder synonym eval
+// (bge-m3 via Ollama, 2026-12-13; numbers in docs/32): grid-searched on a
+// 6-server tune split, validated on the held-out 5 servers. The tune winner
+// (1/0/4, k=30) zeroed the trigram ranker; (1/1/4, k=30) matched its
+// held-out recall@5 (0.958) while keeping trigram typo resilience, so the
+// compromise was (1/1/4); the finally adopted (2/1/4, k=30) keeps the
+// lexical BM25:trigram ratio at 2:1 (1:1 measurably regressed the
+// no-embedder path) at held-out recall@5 0.938 (tune 0.979).
+var defaultWeights = [3]float64{2, 1, 4}
+
+var defaultRRFK = 30.0
+
+// SetWeights overrides the fusion weights (BM25, trigram, embedding).
+func (ix *Index) SetWeights(bm25, gram, embed float64) {
+	ix.wBM25, ix.wGram, ix.wEmbed = bm25, gram, embed
+}
+
+// SetRRFK overrides the RRF constant (k in w/(k+rank)).
+func (ix *Index) SetRRFK(k float64) { ix.rrfK = k }
 
 // NewIndex builds the index.
 func NewIndex(ts []llm.ToolSchema) *Index {
-	ix := &Index{schemas: ts, df: map[string]int{}, gdf: map[string]int{}}
+	ix := &Index{schemas: ts, df: map[string]int{}, gdf: map[string]int{},
+		wBM25: defaultWeights[0], wGram: defaultWeights[1], wEmbed: defaultWeights[2], rrfK: defaultRRFK}
 	total := 0
 	for _, s := range ts {
 		text := s.Name + " " + s.Name + " " + s.Description + " " + paramText(s.Parameters)
@@ -471,6 +497,22 @@ func (ix *Index) SetEmbedder(ctx context.Context, e Embedder) error {
 	if e == nil || len(ix.schemas) == 0 {
 		return nil
 	}
+	// Disk cache (issues #44/#71): keyed by endpoint-aware embedder
+	// identity + schema hash. A hit skips every schema embed call; query
+	// embeds still happen per search.
+	if modelID := embedderID(e); modelID != "" {
+		dir := embedCacheDir()
+		key := schemasKey(modelID, ix.schemas)
+		if vecs, ok := loadVecCache(dir, modelID, key, len(ix.schemas)); ok {
+			ix.emb, ix.vecs = e, vecs
+			return nil
+		}
+		defer func() {
+			if len(ix.vecs) == len(ix.schemas) {
+				storeVecCache(dir, modelID, key, ix.vecs)
+			}
+		}()
+	}
 	texts := make([]string, len(ix.schemas))
 	for i, s := range ix.schemas {
 		texts[i] = schemaText(s)
@@ -618,14 +660,14 @@ func cosine32(a, b []float32) float64 {
 	return dot / (math.Sqrt(na) * math.Sqrt(nb))
 }
 
-// fuse combines rankings with reciprocal-rank fusion (k=60): robust to the
-// rankers' incomparable score scales. BM25 counts double: exact matches are
-// the strongest signal and must not be diluted by fuzzier rankers.
-func fuse(weights []float64, ranks ...[]int) []int {
+// fuse combines rankings with reciprocal-rank fusion: robust to the
+// rankers' incomparable score scales. Weights and k are the tuned values
+// (issue #44): BM25 counts double so exact matches are not diluted.
+func fuse(k float64, weights []float64, ranks ...[]int) []int {
 	score := map[int]float64{}
 	for ri, r := range ranks {
 		for pos, idx := range r {
-			score[idx] += weights[ri] / float64(60+pos+1)
+			score[idx] += weights[ri] / (k + float64(pos+1))
 		}
 	}
 	type kv struct {
@@ -661,19 +703,19 @@ func (ix *Index) search(query string, n int, useGrams, useEmbed bool) []llm.Tool
 		n = 5
 	}
 	ranks := [][]int{ix.bm25Rank(query)}
-	weights := []float64{2}
+	weights := []float64{ix.wBM25}
 	if useGrams {
 		ranks = append(ranks, ix.gramRank(query))
-		weights = append(weights, 1)
+		weights = append(weights, ix.wGram)
 	}
 	if useEmbed {
 		if er := ix.embedRank(query); er != nil {
 			ranks = append(ranks, er)
-			weights = append(weights, 2)
+			weights = append(weights, ix.wEmbed)
 		}
 	}
 	var out []llm.ToolSchema
-	for _, i := range fuse(weights, ranks...) {
+	for _, i := range fuse(ix.rrfK, weights, ranks...) {
 		if len(out) == n {
 			break
 		}

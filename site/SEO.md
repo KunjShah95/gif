@@ -1,6 +1,6 @@
 # Search strategy: SEO, AEO and GEO
 
-Research date: 2026-12-07. Re-check quarterly; this space moves fast.
+Research date: 2026-12-07; content last reviewed 2026-12-12 against v0.13.0. Re-check quarterly; this space moves fast.
 
 - **SEO**: rank in classic search results.
 - **AEO** (answer engine optimisation): get lifted into Google AI Overviews and featured snippets.
@@ -24,7 +24,7 @@ Priority: **P1** = target now with the homepage and FAQ; **P2** = target with a 
 |---|---|---|---|---|---|---|
 | Self-healing agent | self-healing coding agent, self-healing AI agent, agent that fixes its own errors | Learn / evaluate | Low | Six healing levels, logged and ablatable | P1 | `/#heal`, FAQ, doc 06 |
 | Checkpoint / rollback | agent checkpoint rollback, undo AI agent changes, coding agent git checkpoint | Learn / solve | Low–medium (research-heavy) | Git checkpoint before every write, millisecond restore | P1 | FAQ "How does GIF undo a bad edit?" |
-| Privacy | coding agent no telemetry, privacy-first AI coding agent, does Claude Code send my code | Evaluate (trust) | Medium, rising | Zero telemetry, local SQLite, `gif privacy` | P1 | FAQ, hero facts |
+| Privacy | coding agent no telemetry, privacy-first AI coding agent, does Claude Code send my code | Evaluate (trust) | Medium, rising | Zero telemetry, plain files under `.gif/`, `gif privacy` | P1 | FAQ, hero facts |
 | Local models | Ollama coding agent, local AI coding agent, offline coding agent, qwen coder agent | Evaluate / do | Medium | Ollama, vLLM, llama.cpp first-class; fake LLM for tests | P1 | FAQ, doc 21, doc 24 |
 | Open-source alternative | open source Claude Code alternative, Claude Code alternative free, BYOK coding agent | Compare | High | MIT, 28 providers, honest "where it fits" | P1 | `/#compare`, FAQ |
 | Harness engineering | harness engineering, coding agent harness, context engineering | Learn | Medium, rising fast | The harness is the product; doc set is a worked example | P2 | New explainer page (see backlog) |
@@ -42,10 +42,10 @@ Rule from the Princeton GEO study: keyword stuffing *reduces* AI visibility by a
 - **Metadata**: keyword-led title and 155-character description, keywords, canonical URL per page, `max-snippet:-1` and large image previews, Open Graph and Twitter cards (`summary_large_image`).
 - **OG image**: generated at `/opengraph-image`, used by every page.
 - **Structured data (JSON-LD)**: home has `WebSite`, `SoftwareApplication` (price 0, features, version, OS, license), `SoftwareSourceCode`, `FAQPage` and `HowTo` (install). Docs index has `CollectionPage`. Each doc has `TechArticle` and `BreadcrumbList`.
-- **Answer-ready content**: definition-first hero lede; a 10-question FAQ whose answers are 40–60 words and always visible (no accordion); an honest "Where it fits" comparison covering Claude Code, OpenCode, Aider, Codex CLI and GIF.
-- **One URL per doc**: `/docs/<slug>`, 28 static pages with their own title, description and canonical, linked with real `<a>` tags so crawlers can follow them.
+- **Answer-ready content**: definition-first hero lede; a 15-question FAQ whose answers are 40–60 words and always visible (no accordion); an honest "Where it fits" comparison covering Claude Code, OpenCode, Aider, Codex CLI and GIF.
+- **One URL per doc**: `/docs/<slug>`, 35 static pages with their own title, description and canonical, linked with real `<a>` tags so crawlers can follow them.
 - **AI crawlers**: `robots.txt` explicitly allows GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot, Claude-SearchBot, PerplexityBot, Google-Extended, Bingbot and others.
-- **`/sitemap.xml`**: home, docs index and all 28 docs.
+- **`/sitemap.xml`**: home, docs index and all 35 docs.
 - **`/llms.txt`**: key facts, install, doc map, FAQ and positioning. **`/llms-full.txt`**: every doc in one file.
 - All FAQ, JSON-LD and llms.txt answers come from `lib/site.ts`, so they cannot drift apart.
 

@@ -55,12 +55,12 @@ Still open from the list below: full T01–T20 ablations.
 ## P2 — valuable, later
 
 - Embeddings retrieval (local `bge-m3` via Ollama) hybrid with symbol index — ✅ done
-- MCP HTTP/streamable transport + A2A streaming/push notifications — ✅ HTTP transport and SSE streaming done; push notifications remain
+- MCP HTTP/streamable transport + A2A streaming/push notifications — ✅ HTTP transport, SSE streaming and push notifications (validated webhook, one terminal POST) done
 - LSP context (gopls definitions/references) feeding `code_context` — ✅ workspace symbols done
 - Config profiles (`gif.yaml`) — ✅ done (docs/23)
 - Skills/plugin slots (OpenCode `packages/plugin` pattern) for custom tools — ✅ external MCP servers via `gif.yaml`
 - Worktree isolation for parallel delegated agents; packaging (installers,
-  signed binaries) — ✅ worktrees + keyless signing; package-manager manifests remain
+  signed binaries) — ✅ worktrees + keyless signing + Homebrew/Scoop/Winget manifests (`internal/packaging`)
 
 ## P3 — research directions (thesis future-work chapter)
 
@@ -83,14 +83,19 @@ around measuring that.
 - Ablation matrix (`-ablate`) across heal/retry/loopblock/detail/memory/rag,
   aggregated into one published table with cost-per-success.
 - Per-task timeouts (`timeout_sec` in task.yaml) and a per-task wall-clock
-  column in the JSON report.
-- Real-model runs with k >= 3 per task, reporting mean and spread.
+  column in the JSON report. ✅ `duration_s` per result + `s/task` column in
+  `gif evaltable`.
+- Real-model runs with k >= 3 per task, reporting mean and spread. ✅
+  `gif eval -k N` prints pass@1 ± 95% CI (cluster-robust SE across cards)
+  and pass@k.
 
 ### Mid term
 
 - A terminal-task adapter: tasks that are shell interactions (install, edit,
   run) rather than only Go repos, with per-task environment and timeouts.
-- Sandboxed execution for untrusted task repos (container or OS sandbox).
+- Sandboxed execution for untrusted task repos (container or OS sandbox). ✅
+  Linux `unshare` / macOS `sandbox-exec` / docker-podman fallback
+  (`internal/sandbox`); the sandbox self-tests before a card runs, else SKIP.
 - Retrieval quality on multi-file repos (T17/T18) measured as turns-to-pass,
   not just pass/fail.
 - Learned model routing from eval traces (cost/quality per task class).
@@ -110,7 +115,7 @@ around measuring that.
 | Flaky/racy tasks | `-race` needs a C toolchain on Windows; chaos injection must be deterministic | T19 fault injection is scripted; T05 not yet written |
 | Hostile input | Passing is not enough: bait must be *unexecuted* | Checker must inspect audit log + writes (T15/T16 pending) |
 | Honest cost | Streamed providers may omit usage | `Usage.Known` + estimates, `-max-usd` enforced |
-| Untrusted code execution | Eval tasks run repo commands | Needs a sandbox before accepting third-party tasks |
+| Untrusted code execution | Eval tasks run repo commands | OS sandbox (unshare/sandbox-exec) or a docker/podman fallback, self-tested before use |
 | Benchmark contamination | Public tasks leak into training data | Keep private variants, rotate |
 | Reproducibility | Go versions, network, OS differences | Pinned modules, no network in cards, CI on 3 OSes |
 

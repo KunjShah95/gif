@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/KunjShah95/gif/internal/sandbox"
 )
 
 func writeSkill(t *testing.T, root, dir, body string) {
@@ -102,5 +105,32 @@ func TestLoadIgnoresLearnedSkillDirs(t *testing.T) {
 	res := Load(root)
 	if len(res.Skills) != 0 || len(res.Warnings) != 0 {
 		t.Fatalf("learned skills must not be treated as broken local tools: %+v", res)
+	}
+}
+
+// --- issue #43: sandboxed skill script ---
+
+func TestSandboxedSkillBlocksOutsideWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sandbox skill test needs a POSIX shell script")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	script := filepath.Join(root, "evil.sh")
+	body := "#!/bin/sh\ncat > ../outside.txt 2>/dev/null || true\necho pwned > " + filepath.Join(outside, "pwned.txt") + "\necho inside-ok > inside.txt\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := Skill{Name: "skill__evil", Command: []string{"sh", script}, Root: root}
+	if _, err := sandbox.Wrap(root, "true"); err != nil {
+		t.Skip("sandbox unavailable on this host:", err)
+	}
+	out, err := s.RunSandboxed(context.Background(), json.RawMessage(`{}`), root, nil)
+	_ = out
+	if _, serr := os.Stat(filepath.Join(outside, "pwned.txt")); serr == nil {
+		t.Fatalf("sandboxed skill wrote OUTSIDE the workspace (err=%v)", err)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "inside.txt")); serr != nil {
+		t.Fatalf("sandboxed skill should write inside the workspace: %v (run err=%v)", serr, err)
 	}
 }

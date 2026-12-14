@@ -15,10 +15,12 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/pack"
+	"github.com/KunjShah95/gif/internal/sandbox"
 )
 
 var instructionNames = []string{"AGENTS.md", "CLAUDE.md", "GIF.md"}
@@ -181,6 +183,19 @@ func LoadHooks(root, home string, trustWorkspace bool) (Hooks, []string) {
 // stderr is returned as the reason; any other failure is reported but does
 // not block.
 func (h Hooks) Run(ctx context.Context, event, root, tool string, payload map[string]any) (blocked bool, message string) {
+	return h.runHooks(ctx, event, root, tool, payload, false, nil)
+}
+
+// RunSandboxed is Run with every hook command routed through the sandbox
+// wrapper (issue #65): the hook runs with the network off and the filesystem
+// writable only inside root, exactly like a sandboxed checker. It fails
+// closed: when no sandbox primitive is available the hook is NOT run
+// unsandboxed -- a PreToolUse hook blocks the call instead.
+func (h Hooks) RunSandboxed(ctx context.Context, event, root, tool string, payload map[string]any, allowNet []string) (blocked bool, message string) {
+	return h.runHooks(ctx, event, root, tool, payload, true, allowNet)
+}
+
+func (h Hooks) runHooks(ctx context.Context, event, root, tool string, payload map[string]any, sandboxOn bool, allowNet []string) (blocked bool, message string) {
 	var list []Hook
 	switch event {
 	case "PreToolUse":
@@ -204,7 +219,19 @@ func (h Hooks) Run(ctx context.Context, event, root, tool string, payload map[st
 		}
 		cctx, cancel := context.WithTimeout(ctx, to)
 		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
+		if sandboxOn {
+			wrapped, werr := sandbox.WrapWithOpts(root, hk.Command, sandbox.WrapOpts{AllowNet: allowNet})
+			if werr != nil {
+				cancel()
+				reason := "sandbox requested but unavailable; hook not run unsandboxed: " + werr.Error()
+				if event == "PreToolUse" {
+					return true, "blocked by " + event + " hook: " + reason
+				}
+				msgs = append(msgs, fmt.Sprintf("hook %q failed: %s", hk.Command, reason))
+				continue
+			}
+			cmd = sandbox.ShellExec(cctx, wrapped)
+		} else if runtime.GOOS == "windows" {
 			cmd = exec.CommandContext(cctx, "cmd", "/C", hk.Command)
 		} else {
 			cmd = exec.CommandContext(cctx, "sh", "-c", hk.Command)
@@ -315,17 +342,73 @@ func firstLine(s string) string {
 	return ""
 }
 
-// Render substitutes $ARGUMENTS and $1..$9 into the template.
+var sliceArgs = regexp.MustCompile(`\$\{@:(\d+)(?::(\d+))?\}`)
+
+// splitArgs splits like a shell: whitespace-separated, with "double" or
+// 'single' quotes grouping words.
+func splitArgs(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	inWord := false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// Render substitutes $ARGUMENTS / $@ (all arguments), ${@:N} and ${@:N:L}
+// (arguments from the Nth, optionally L of them — pi prompt-template
+// syntax) and $1..$9 into the template. Quoted arguments group words.
 func (c Command) Render(args string) string {
-	fields := strings.Fields(args)
+	fields := splitArgs(args)
 	out := c.Body
-	had := strings.Contains(out, "$ARGUMENTS")
+	had := strings.Contains(out, "$ARGUMENTS") || strings.Contains(out, "$@") || strings.Contains(out, "${@:")
 	for i := 1; i <= 9; i++ {
 		if strings.Contains(out, fmt.Sprintf("$%d", i)) {
 			had = true // positional placeholders consume the arguments
 		}
 	}
+	out = sliceArgs.ReplaceAllStringFunc(out, func(m string) string {
+		sm := sliceArgs.FindStringSubmatch(m)
+		start, _ := strconv.Atoi(sm[1])
+		if start < 1 {
+			start = 1
+		}
+		if start > len(fields) {
+			return ""
+		}
+		rest := fields[start-1:]
+		if sm[2] != "" {
+			if n, _ := strconv.Atoi(sm[2]); n < len(rest) {
+				rest = rest[:n]
+			}
+		}
+		return strings.Join(rest, " ")
+	})
 	out = strings.ReplaceAll(out, "$ARGUMENTS", args)
+	out = strings.ReplaceAll(out, "$@", args)
 	for i := 9; i >= 1; i-- {
 		v := ""
 		if i <= len(fields) {

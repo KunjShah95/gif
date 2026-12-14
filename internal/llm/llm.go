@@ -5,6 +5,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 // Image is an attached picture (TUI paste/drop, -image flag, API callers).
@@ -26,6 +27,16 @@ type Message struct {
 	Role    string // "system" | "user" | "assistant" | "tool"
 	Content string
 	Images  []Image // vision attachments; providers without vision ignore/error upstream
+	// ToolCalls are the calls an assistant message made. ToolCallID links a
+	// "tool" message to the call it answers. Strict OpenAI-compatible APIs
+	// reject history without them; wireMessages repairs any shape.
+	ToolCalls  []ToolCall
+	ToolCallID string
+	// Reasoning holds provider reasoning blocks (Anthropic thinking /
+	// redacted_thinking, raw JSON) from an assistant turn. They are replayed
+	// verbatim on later requests, as the API requires; other providers
+	// ignore them.
+	Reasoning []json.RawMessage
 }
 
 type ToolSchema struct {
@@ -35,6 +46,7 @@ type ToolSchema struct {
 }
 
 type ToolCall struct {
+	ID   string          `json:"id,omitempty"` // provider-assigned (or loop-assigned) call id
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
 }
@@ -60,12 +72,65 @@ type Request struct {
 	System   string // stable prefix — byte-identical across turns (prompt cache)
 	Messages []Message
 	Tools    []ToolSchema
+	// ReasoningEffort is the thinking level (pi --thinking parity):
+	// off|minimal|low|medium|high|xhigh|max, "" = provider default.
+	// Providers map it to their native knob (reasoning_effort, thinking
+	// budget, ollama think) and clamp to what they accept.
+	ReasoningEffort string
+}
+
+// ValidThinkingLevel reports whether s is an accepted thinking level.
+func ValidThinkingLevel(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "off", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
+func normalizeThinking(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+// openAIThinking maps a level onto OpenAI-compatible reasoning_effort
+// values ("" = omit the field).
+func openAIThinking(level string) string {
+	switch normalizeThinking(level) {
+	case "minimal", "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high", "xhigh", "max":
+		return "high"
+	}
+	return ""
+}
+
+// anthropicThinkingBudget maps a level onto a Messages thinking budget in
+// tokens (0 = disabled).
+func anthropicThinkingBudget(level string) int {
+	switch normalizeThinking(level) {
+	case "minimal":
+		return 1024
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	case "xhigh":
+		return 16384
+	case "max":
+		return 32768
+	}
+	return 0
 }
 
 type Response struct {
 	Text      string
 	ToolCalls []ToolCall // empty => model believes it is done (loop must still verify)
 	Usage     Usage
+	Reasoning []json.RawMessage // raw reasoning blocks to replay (see Message.Reasoning)
 }
 
 type Client interface {

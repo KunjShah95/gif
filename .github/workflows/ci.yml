@@ -68,3 +68,23 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
+
+  site:
+    name: site build and typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Install (site/)
+        working-directory: site
+        run: npm ci
+      - name: Typecheck (site/)
+        working-directory: site
+        run: npm run typecheck
+      - name: Build (site/)
+        working-directory: site
+        run: npm run build

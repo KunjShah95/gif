@@ -45,6 +45,14 @@ var modelCatalog = []ModelInfo{
 	{ID: "codestral-latest", Name: "Codestral", Provider: "mistral", Context: 256000, Output: 8192, ToolCall: true, CostIn: 0.30, CostOut: 0.90},
 }
 
+// vendorProvider maps the vendor segment of an aggregator model id to the
+// built-in provider name used by the catalog rules.
+var vendorProvider = map[string]string{
+	"openai": "openai", "anthropic": "anthropic", "google": "google",
+	"x-ai": "xai", "deepseek": "deepseek", "mistralai": "mistral",
+	"moonshotai": "kimi", "z-ai": "zai", "zhipuai": "glm",
+}
+
 type catalogRule struct {
 	prefix    string
 	provider  string // "" = any
@@ -93,10 +101,24 @@ func CatalogLookup(provider, id string) (ModelInfo, bool) {
 	if strings.Contains(lower, "embed") || strings.Contains(lower, "bge-") || strings.Contains(lower, "nomic-") {
 		return ModelInfo{ID: id, Provider: prov, Context: 8192, ToolCall: false, Name: id}, true
 	}
+	// The opt-in models.dev cache (`gif catalog refresh`) is authoritative when
+	// it knows the model: real limits and pricing. Looked up with the original
+	// provider and full id, before aggregator ids are split below.
+	if info, ok := devLookup(prov, id); ok {
+		return info, true
+	}
+	// Aggregators (OpenRouter, Together, GitHub Models, ...) list models as
+	// "vendor/model". Match on the bare model name and treat the vendor as the
+	// provider, so "openai/gpt-4o-mini" resolves like "gpt-4o-mini".
+	bare := lower
+	if i := strings.LastIndex(lower, "/"); i > 0 {
+		bare = lower[i+1:]
+		prov = vendorProvider[lower[:strings.Index(lower, "/")]] // "" when unknown
+	}
 	best := ModelInfo{}
 	bestLen := -1
 	for _, m := range modelCatalog {
-		if strings.EqualFold(m.ID, id) && (m.Provider == prov || prov == "") {
+		if strings.EqualFold(m.ID, bare) && (m.Provider == prov || prov == "") {
 			out := m
 			out.Provider = provOr(m.Provider, prov)
 			return out, true
@@ -106,7 +128,7 @@ func CatalogLookup(provider, id string) (ModelInfo, bool) {
 		if r.provider != "" && prov != "" && r.provider != prov {
 			continue
 		}
-		if strings.HasPrefix(lower, r.prefix) && len(r.prefix) > bestLen {
+		if strings.HasPrefix(bare, r.prefix) && len(r.prefix) > bestLen {
 			bestLen = len(r.prefix)
 			best = ModelInfo{
 				ID: id, Name: id, Provider: provOr(r.provider, prov),

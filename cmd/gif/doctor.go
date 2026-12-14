@@ -42,6 +42,9 @@ func cmdDoctor(args []string) error {
 	modelF := fs.String("model", "", "model to check exists (default GIF_LLM_MODEL)")
 	ws := fs.String("workspace", ".", "workspace to check")
 	trustF := fs.Bool("trust-config", false, "evaluate gif.yaml as if -trust-config were passed to `gif run`")
+	plannerModelF := fs.String("planner-model", "", "planner-role model to resolve (issue #82)")
+	summariseModelF := fs.String("summarise-model", "", "summarise/reflect-role model to resolve (issue #82)")
+	workerModelF := fs.String("worker-model", "", "worker-role model to resolve (issue #82)")
 	_ = fs.Parse(args)
 
 	var checks []doctorCheck
@@ -82,6 +85,24 @@ func cmdDoctor(args []string) error {
 	if *modelF == "" && os.Getenv("GIF_LLM_MODEL") == "" && prof.Model != "" {
 		model = prof.Model
 	}
+	// Per-role models (issue #82): flag > env > gif.yaml > main model.
+	roleModel := func(flagVal, envName, profVal string) string {
+		if flagVal != "" {
+			return flagVal
+		}
+		if v := os.Getenv(envName); v != "" {
+			return v
+		}
+		if profVal != "" {
+			return profVal
+		}
+		return model
+	}
+	pass("role models", fmt.Sprintf("planner=%s summarise/reflect=%s worker=%s (main=%s)",
+		orDash(roleModel(*plannerModelF, "GIF_PLANNER_MODEL", prof.PlannerModel)),
+		orDash(roleModel(*summariseModelF, "GIF_SUMMARISE_MODEL", prof.RoleModel("reflect"))),
+		orDash(roleModel(*workerModelF, "GIF_WORKER_MODEL", prof.WorkerModel)),
+		orDash(model)))
 	if profErr != nil {
 		warn("profile", "gif.yaml could not be read: "+profErr.Error(), "fix the YAML or remove the file")
 	} else if _, err := os.Stat(filepath.Join(*ws, "gif.yaml")); err == nil {
@@ -270,7 +291,9 @@ func profileReport(p config.Config, trusted bool) (applied, ignored []string) {
 		name string
 		set  bool
 	}{{"provider", p.Provider != ""}, {"model", p.Model != ""}, {"max_turns", p.MaxTurns != 0},
-		{"context_tokens", p.ContextTokens != 0}, {"websearch", p.Websearch != ""}}
+		{"context_tokens", p.ContextTokens != 0}, {"websearch", p.Websearch != ""},
+		{"planner_model", p.PlannerModel != ""}, {"summarise_model", p.SummariseModel != ""},
+		{"reflect_model", p.ReflectModel != ""}, {"worker_model", p.WorkerModel != ""}}
 	for _, h := range harmless {
 		if h.set {
 			applied = append(applied, h.name)

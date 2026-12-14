@@ -17,6 +17,7 @@ type evalReport struct {
 	Provider    string       `json:"provider"`
 	Model       string       `json:"model"`
 	Ablate      string       `json:"ablate"`
+	ConfigHash  string       `json:"config_hash,omitempty"` // issue #78 stable config fingerprint
 	Fake        bool         `json:"scripted"`
 	Total       int          `json:"total"`
 	Passed      int          `json:"passed"`
@@ -28,8 +29,14 @@ type tableRow struct {
 	Config, Mode              string
 	Tasks, Pass               int
 	Turns, Tokens, Tau        float64
+	Secs                      float64 // mean wall-clock seconds per task
 	CostUSD                   float64
 	Recovered, Failed         int
+	FailCap, FailHarness      int // failure taxonomy counts (issue #78)
+	FailPolicy, FailBudget    int
+	LoopIncidents             int
+	PolicyBlocks              int
+	WrongFiles                int
 	CostPerSuccess, PassRatio float64
 	Cached                    float64 // provider-reported cache-hit input tokens
 	Lo, Hi                    float64 // Wilson 95% interval on the pass rate
@@ -69,6 +76,7 @@ func summarize(r evalReport) tableRow {
 		row.Turns += float64(x.Turns)
 		row.Tokens += float64(x.TokensIn + x.TokensOut)
 		row.Tau += x.Tau
+		row.Secs += x.DurationSec
 		row.Cached += float64(x.CachedIn)
 		row.CostUSD += x.CostUSD
 		if x.Pass {
@@ -77,11 +85,28 @@ func summarize(r evalReport) tableRow {
 		if x.Recovered {
 			row.Recovered++
 		}
+		row.LoopIncidents += x.LoopIncidents
+		row.PolicyBlocks += x.PolicyBlocks
+		row.WrongFiles += x.WrongFileEdits
+		switch taxonomyOf(x) {
+		case failCapability:
+			row.FailCap++
+		case failHarness:
+			row.FailHarness++
+		case failPolicy:
+			row.FailPolicy++
+		case failBudget:
+			row.FailBudget++
+		}
+		if !x.Pass {
+			row.Failed++
+		}
 	}
 	if row.Tasks > 0 {
 		row.PassRatio = float64(row.Pass) / float64(row.Tasks)
 		row.Lo, row.Hi = wilson(row.Pass, row.Tasks)
 		row.Turns /= float64(row.Tasks)
+		row.Secs /= float64(row.Tasks)
 	}
 	if row.Pass > 0 {
 		row.CostPerSuccess = row.CostUSD / float64(row.Pass)
@@ -111,8 +136,8 @@ func renderTable(reports []evalReport) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | Δ pass vs baseline |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | s/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | failures cap/harness/policy/budget | loop | policy blk | wrong-file | Δ pass vs baseline |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range rows {
 		delta := "—"
 		if bs, ok := base[r.Mode]; ok && r.Config != "baseline" {
@@ -128,8 +153,8 @@ func renderTable(reports []evalReport) string {
 		if r.Pass > 0 && r.CostUSD > 0 {
 			cps = fmt.Sprintf("$%.4f", r.CostPerSuccess)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
-			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, delta)
+		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %d/%d/%d/%d | %d | %d | %d | %s |\n",
+			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Secs, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, r.FailCap, r.FailHarness, r.FailPolicy, r.FailBudget, r.LoopIncidents, r.PolicyBlocks, r.WrongFiles, delta)
 	}
 	for _, r := range rows {
 		if r.Tasks > 0 && r.Tasks < 20 {
@@ -190,8 +215,54 @@ var matrixConfigs = []string{"", "heal", "retry", "loopblock", "detail", "memory
 // mechanismConfigs are the report mechanisms the non-inferiority gate covers.
 var mechanismConfigs = map[string]bool{"tool_search": true, "ptc": true, "compaction": true, "coord": true}
 
+// modelSpec is one -models entry (provider:model) for a multi-model matrix.
+type modelSpec struct {
+	provider string
+	model    string
+}
+
+// modelSlug makes a filesystem-safe per-model directory name.
+func modelSlug(spec modelSpec) string {
+	s := spec.provider + "-" + spec.model
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, s)
+	return strings.Trim(s, "-")
+}
+
+// parseModelList parses the -models flag value: ';'-separated entries, each
+// "provider:model" (split on the FIRST colon, so ollama tags like
+// "qwen3.5-coder:latest" survive) or a bare model (provider defaults).
+func parseModelList(s, defProvider string) ([]modelSpec, error) {
+	var out []modelSpec
+	for _, part := range strings.Split(s, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		prov, model, has := strings.Cut(part, ":")
+		if !has {
+			prov, model = defProvider, part
+		}
+		prov = providerName(strings.TrimSpace(prov))
+		model = strings.TrimSpace(model)
+		if model == "" {
+			return nil, fmt.Errorf("bad -models entry %q: model is empty", part)
+		}
+		out = append(out, modelSpec{provider: prov, model: model})
+	}
+	return out, nil
+}
+
 // runEvalMatrix runs every task once per configuration, writes one JSON
 // report per configuration into dir, and prints the merged markdown table.
+// With -models (issue #28) the whole grid repeats per model, each model's
+// reports in dir/<provider>-<model>/, under ONE shared -budget-usd cap.
 func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bool, mo matrixOptions) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -200,38 +271,84 @@ func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bo
 	if len(mo.configs) > 0 {
 		configs = mo.configs
 	}
-	var reps []evalReport
-	spent := 0.0
-	for _, cfgName := range configs {
-		label := cfgName
-		if label == "" {
-			label = "baseline"
+	type modelRun struct {
+		opts   evalOptions
+		subdir string
+		label  string
+	}
+	var runs []modelRun
+	multi := len(mo.models) > 1
+	if len(mo.models) == 0 {
+		runs = []modelRun{{opts: base, subdir: dir, label: modelName(base.model)}}
+	} else {
+		// Preflight: build every client up front so a missing key/model
+		// fails fast, before any (billable) task runs.
+		for _, spec := range mo.models {
+			client, err := buildClient(spec.provider, spec.model, fake, "", "")
+			if err != nil {
+				return fmt.Errorf("eval -models %s:%s: %w", spec.provider, spec.model, err)
+			}
+			o := base
+			o.provider, o.model, o.client = spec.provider, spec.model, client
+			sub := dir
+			if multi {
+				sub = filepath.Join(dir, modelSlug(spec))
+				if err := os.MkdirAll(sub, 0o755); err != nil {
+					return err
+				}
+			}
+			runs = append(runs, modelRun{opts: o, subdir: sub, label: spec.provider + ":" + spec.model})
 		}
-		if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
-			fmt.Fprintf(os.Stderr, "[matrix] budget $%.2f reached (spent $%.4f); skipping %s and the remaining configurations\n", mo.budgetUSD, spent, label)
+	}
+	fmt.Fprintf(os.Stderr, "[matrix] %d model(s) x %d configuration(s) x %d tasks = %d runs%s\n",
+		len(runs), len(configs), len(ids), len(runs)*len(configs)*len(ids),
+		map[bool]string{true: fmt.Sprintf(" (budget $%.2f total)", mo.budgetUSD), false: ""}[mo.budgetUSD > 0])
+	var reps []evalReport
+	spent := 0.0 // shared across ALL models + configurations (#28)
+	budgetHit := false
+	for _, mr := range runs {
+		if budgetHit {
 			break
 		}
-		opts := base
-		opts.ablate = parseAblate(cfgName)
-		rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(base.provider), Model: modelName(base.model)}
-		fmt.Fprintf(os.Stderr, "[matrix] %s …\n", label)
-		for _, id := range ids {
-			if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
-				fmt.Fprintf(os.Stderr, "[matrix] budget reached mid-configuration; %s is partial (%d/%d tasks)\n", label, len(rep.Results), len(ids))
+		for _, cfgName := range configs {
+			if budgetHit {
 				break
 			}
-			r := evalOneFull(id, filepath.Join(tasksDir, id), opts)
-			spent += r.CostUSD
-			if r.Pass {
-				rep.Passed++
+			label := cfgName
+			if label == "" {
+				label = "baseline"
 			}
-			rep.Results = append(rep.Results, r)
+			if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
+				fmt.Fprintf(os.Stderr, "[matrix] budget $%.2f reached (spent $%.4f); skipping %s and the remaining configurations\n", mo.budgetUSD, spent, label)
+				budgetHit = true
+				break
+			}
+			opts := mr.opts
+			opts.ablate = parseAblate(cfgName)
+			rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(mr.opts.provider), Model: modelName(mr.opts.model), ConfigHash: evalConfigHash(opts, cfgName, ids)}
+			prefix := ""
+			if multi {
+				prefix = "[" + mr.label + "] "
+			}
+			fmt.Fprintf(os.Stderr, "[matrix] %s%s …\n", prefix, label)
+			for _, id := range ids {
+				if mo.budgetUSD > 0 && spent >= mo.budgetUSD {
+					fmt.Fprintf(os.Stderr, "[matrix] budget reached mid-configuration; %s%s is partial (%d/%d tasks)\n", prefix, label, len(rep.Results), len(ids))
+					break
+				}
+				r := evalOneFull(id, filepath.Join(tasksDir, id), opts)
+				spent += r.CostUSD
+				if r.Pass {
+					rep.Passed++
+				}
+				rep.Results = append(rep.Results, r)
+			}
+			data, _ := json.MarshalIndent(rep, "", "  ")
+			if err := os.WriteFile(filepath.Join(mr.subdir, label+".json"), data, 0o644); err != nil {
+				return err
+			}
+			reps = append(reps, rep)
 		}
-		data, _ := json.MarshalIndent(rep, "", "  ")
-		if err := os.WriteFile(filepath.Join(dir, label+".json"), data, 0o644); err != nil {
-			return err
-		}
-		reps = append(reps, rep)
 	}
 	t := renderTable(reps)
 	gate := noninferiority(reps, mo.margin)
@@ -243,7 +360,7 @@ func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bo
 	if mo.gate {
 		for _, g := range gate {
 			if !g.OK {
-				return fmt.Errorf("non-inferiority gate failed for %s", g.Mechanism)
+				return fmt.Errorf("non-inferiority gate failed for %s (mode %s)", g.Mechanism, g.Model)
 			}
 		}
 	}
@@ -252,15 +369,17 @@ func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bo
 
 // matrixOptions controls an ablation matrix run.
 type matrixOptions struct {
-	configs   []string // ablation configs ("" = baseline); default matrixConfigs
-	budgetUSD float64  // stop starting work once cumulative estimated cost reaches this (0 = off)
-	margin    float64  // non-inferiority margin, absolute pass-rate points (0.05 = 5pp)
-	gate      bool     // exit non-zero when a mechanism fails the gate
+	configs   []string    // ablation configs ("" = baseline); default matrixConfigs
+	budgetUSD float64     // stop starting work once cumulative estimated cost reaches this (0 = off); caps the TOTAL across all models
+	margin    float64     // non-inferiority margin, absolute pass-rate points (0.05 = 5pp)
+	gate      bool        // exit non-zero when a mechanism fails the gate
+	models    []modelSpec // -models list (issue #28); empty = the single -provider/-model
 }
 
-// gateRow is one non-inferiority verdict for a mechanism.
+// gateRow is one non-inferiority verdict for a mechanism (per model/mode).
 type gateRow struct {
 	Mechanism string
+	Model     string // summarize() mode, e.g. "real: qwen3.5-coder:latest"
 	OnPass    int
 	OffPass   int
 	Tasks     int
@@ -274,24 +393,25 @@ type gateRow struct {
 // 0.05 = 5 points). It is a point-estimate gate: with few tasks it cannot
 // prove non-inferiority, and says so.
 func noninferiority(reports []evalReport, margin float64) []gateRow {
-	var base *tableRow
+	// Per-mode: a mechanism row is judged ONLY against its own model's
+	// baseline (#28 — the previous single-baseline version silently used
+	// the last baseline for every model).
 	rows := make([]tableRow, len(reports))
+	bases := map[string]*tableRow{}
 	for i, r := range reports {
 		rows[i] = summarize(r)
 		if rows[i].Ablate == "" {
 			b := rows[i]
-			base = &b
+			bases[b.Mode] = &b
 		}
-	}
-	if base == nil || base.Tasks == 0 {
-		return nil
 	}
 	var out []gateRow
 	for _, r := range rows {
-		if !mechanismConfigs[r.Ablate] || r.Tasks == 0 {
+		base := bases[r.Mode]
+		if !mechanismConfigs[r.Ablate] || r.Tasks == 0 || base == nil || base.Tasks == 0 {
 			continue
 		}
-		g := gateRow{Mechanism: r.Ablate, OnPass: base.Pass, OffPass: r.Pass, Tasks: base.Tasks, Margin: margin}
+		g := gateRow{Mechanism: r.Ablate, Model: r.Mode, OnPass: base.Pass, OffPass: r.Pass, Tasks: base.Tasks, Margin: margin}
 		g.OK = base.PassRatio >= r.PassRatio-margin
 		switch {
 		case !g.OK:
@@ -310,18 +430,55 @@ func renderGate(rows []gateRow) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "\nNon-inferiority gate (mechanism ON must not lower pass rate by more than %.0f points):\n", rows[0].Margin*100)
+	modes := map[string]bool{}
+	for _, g := range rows {
+		modes[g.Model] = true
+	}
 	for _, g := range rows {
 		verdict := "PASS"
 		if !g.OK {
 			verdict = "FAIL"
 		}
-		fmt.Fprintf(&b, "- %-12s on %d/%d vs off %d/%d: %s", g.Mechanism, g.OnPass, g.Tasks, g.OffPass, g.Tasks, verdict)
+		prefix := ""
+		if len(modes) > 1 {
+			prefix = "[" + g.Model + "] "
+		}
+		fmt.Fprintf(&b, "- %s%-12s on %d/%d vs off %d/%d: %s", prefix, g.Mechanism, g.OnPass, g.Tasks, g.OffPass, g.Tasks, verdict)
 		if g.Note != "" {
 			b.WriteString(" — " + g.Note)
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// appendQuarantine adds ids to the quarantine file (one per line, deduped,
+// keeping existing comments and entries). filterCards reads the same format.
+func appendQuarantine(path string, ids []string) error {
+	existing := map[string]bool{}
+	var b strings.Builder
+	if data, err := os.ReadFile(path); err == nil {
+		b.Write(data)
+		if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+			b.WriteString("\n")
+		}
+		for _, ln := range strings.Split(string(data), "\n") {
+			if i := strings.Index(ln, "#"); i >= 0 {
+				ln = ln[:i]
+			}
+			if ln = strings.TrimSpace(ln); ln != "" {
+				existing[ln] = true
+			}
+		}
+	}
+	for _, id := range ids {
+		if existing[id] {
+			continue
+		}
+		fmt.Fprintf(&b, "%s  # flaky (auto-quarantined)\n", id)
+		existing[id] = true
+	}
+	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
 // filterCards applies -split (dev|heldout|all) and the quarantine list
@@ -366,6 +523,7 @@ type repeatStats struct {
 	Cards      int
 	PassAt1    float64
 	PassAtK    float64
+	PassSE     float64 // cluster-robust standard error of pass@1 across cards
 	Flaky      []string
 	AlwaysFail []string
 }
@@ -378,6 +536,7 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 	}
 	sort.Strings(ids)
 	sum1, anyPass := 0.0, 0
+	var rates []float64
 	for _, id := range ids {
 		rs := runs[id]
 		n, pass := 0, 0
@@ -397,7 +556,9 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 		if n > st.K {
 			st.K = n
 		}
-		sum1 += float64(pass) / float64(n)
+		rate := float64(pass) / float64(n)
+		rates = append(rates, rate)
+		sum1 += rate
 		if pass > 0 {
 			anyPass++
 		}
@@ -411,12 +572,33 @@ func summarizeRepeats(runs map[string][]evalResult) repeatStats {
 	if st.Cards > 0 {
 		st.PassAt1 = sum1 / float64(st.Cards)
 		st.PassAtK = float64(anyPass) / float64(st.Cards)
+		// Spread: cards are the independent unit, so the standard error of
+		// pass@1 is the between-card standard deviation over sqrt(cards).
+		if st.Cards > 1 {
+			var sq float64
+			for _, r := range rates {
+				d := r - st.PassAt1
+				sq += d * d
+			}
+			st.PassSE = math.Sqrt(sq/float64(st.Cards-1)) / math.Sqrt(float64(st.Cards))
+		}
 	}
 	return st
 }
 
 func (s repeatStats) String() string {
-	out := fmt.Sprintf("repeat: %d cards × k=%d · pass@1=%.3f · pass@%d=%.3f", s.Cards, s.K, s.PassAt1, s.K, s.PassAtK)
+	out := fmt.Sprintf("repeat: %d cards × k=%d · pass@1=%.3f", s.Cards, s.K, s.PassAt1)
+	if s.PassSE > 0 {
+		lo, hi := s.PassAt1-1.96*s.PassSE, s.PassAt1+1.96*s.PassSE
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > 1 {
+			hi = 1
+		}
+		out += fmt.Sprintf(" ±%.3f (95%% CI %.3f–%.3f)", 1.96*s.PassSE, lo, hi)
+	}
+	out += fmt.Sprintf(" · pass@%d=%.3f", s.K, s.PassAtK)
 	if len(s.Flaky) > 0 {
 		out += "\nflaky (passed some runs, failed others — add to evals/quarantine.txt): " + strings.Join(s.Flaky, ", ")
 	}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/KunjShah95/gif/internal/agent"
+	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -33,6 +34,31 @@ func (cfg runConfig) learnWS() string {
 	return cfg.root
 }
 
+// autoLearnOn resolves the auto-learn switch: env GIF_AUTO_LEARN wins over
+// the gif.yaml profile (true/false), which wins over the default (off).
+func autoLearnOn(fromProfile bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("GIF_AUTO_LEARN"))) {
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	}
+	return fromProfile
+}
+
+// autoLearn runs the local, model-free half of the self-improvement loop
+// after a run: sleep consolidation and golden-card mining. The gated
+// improver (which spends model tokens) stays a scheduled, opt-in step.
+func autoLearn(root string) {
+	if rep, err := heal.Consolidate(root); err == nil {
+		fmt.Fprintf(os.Stderr, "auto-learn: lessons +%d new, %d reinforced, %d pruned (%d total)\n",
+			rep.Added, rep.Reinforced, rep.Pruned, rep.TotalLessons)
+	}
+	if cards, err := learn.MineCards(root, learn.MineOptions{}); err == nil && len(cards) > 0 {
+		fmt.Fprintf(os.Stderr, "auto-learn: mined %d golden card(s) from recurring failures\n", len(cards))
+	}
+}
+
 // learnAfter closes the loop once a run ends: credit/debit the skills it
 // used, then (for non-trivial runs) ask the model to reflect and save what
 // is reusable. Failures here never affect the run.
@@ -48,7 +74,13 @@ func learnAfter(ctx context.Context, cfg runConfig, client llm.Client, res agent
 	}
 	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	applied, refused, err := learn.ReflectWith(rctx, client, ws, cfg.runID, status)
+	// Per-role routing (issue #82): reflection/summarisation runs on the
+	// configured cheap model when set; coding used the main client above.
+	reflectClient := client
+	if cfg.reflectClient != nil {
+		reflectClient = cfg.reflectClient
+	}
+	applied, refused, err := learn.ReflectScoped(rctx, reflectClient, ws, cfg.runID, status, cfg.memScope)
 	report := func(kind string, p map[string]any) {
 		if cfg.st != nil {
 			_ = cfg.st.Event(cfg.runID, kind, p)

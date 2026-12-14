@@ -131,12 +131,52 @@ T15/T16 declare `audit_forbid:` in `task.yaml`. After the run the policy audit i
 
 ### Untrusted cards and sandboxing
 
-`gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
+`gif eval -sandbox` (or `sandbox: true` in a card's `task.yaml`) runs the checker in a disposable sandbox: network off and the filesystem read-only except the task directory (Linux: user+mount+net namespaces via `unshare`; macOS: `sandbox-exec`; elsewhere, or when those are unavailable, a running docker/podman with the work dir as the only mount, `GIF_SANDBOX_IMAGE` selecting the toolchain image, default `golang:1.27`). If the host cannot sandbox, the card is reported `SKIP`, never run unsandboxed and never counted as a failure. The default (trusted, bundled cards) stays on the fast local path.
 
 ### Sandboxing the agent's own shell (`gif run -sandbox`, `gif acp -sandbox`)
 
-Beyond checkers, `-sandbox` runs the agent's `run_command` and `run_tests` with the network off and the filesystem read-only except the workspace (same primitives and self-test as above). If the host cannot sandbox, the command is **refused** (never run unsandboxed) and the model is told why. The run's transcript records a `sandbox` event (`mode: on` or the reason it is unavailable). Not covered: `git_*`, web tools, MCP/plugin tools and skills (they run outside the wrapper), `-mcp` mode (rejected with `-sandbox`), Windows, and anything the workspace itself can reach with its own write access.
+Beyond checkers, `-sandbox` runs the agent's `run_command` and `run_tests` with the network off and the filesystem read-only except the workspace (same primitives and self-test as above). If the host cannot sandbox, the command is **refused** (never run unsandboxed) and the model is told why. The run's transcript records a `sandbox` event (`mode: on` or the reason it is unavailable). Not covered: `git_*`, web tools, MCP/plugin tools and skills (they run outside the wrapper), `-mcp` mode (rejected with `-sandbox`), and anything the workspace itself can reach with its own write access. On Windows, sandboxing goes through the container fallback and therefore needs a running docker/podman.
 
 ### T20 and the sleep delta
 
 `t20-sleep` repeats T02 on a repo whose supported test command is a quirk (`sh check.sh`). `gif eval -sleep-delta` runs the suite, consolidates lessons, runs it again and prints the before/after delta.
+
+
+### Real-model ablation (issue #28, 2026-12-14)
+
+First real-model matrix (replaces scripted nulls for these mechanisms): `gif eval -real -models ollama:qwen2.5:0.5b;ollama:qwen3.5-coder:latest -bloat 70 -matrix docs/reports/real-matrix -matrix-configs 'baseline;tool_search;ptc;compaction' -budget-usd 5`. Reports (with `config_hash`, failure taxonomy and incident metrics per result) are committed under `docs/reports/real-matrix/<provider>-<model>/*.json` plus the merged `table.md`.
+
+Scope and caveats, honestly: **4-card subset** (`demo-fixadd`, `demo-fixsub`, `t01-pagination`, `t02-nilconfig`) ? with 4 tasks per configuration the 95% CIs are wide and the non-inferiority gate explicitly cannot establish non-inferiority at a 5-point margin. Both models are local Ollama ($0.00), and wall-clock durations were measured while another local eval shared the machine, so `s/task` is not comparable across runs. `qwen2.5:0.5b` sits at a 0/4 floor in every configuration (mostly budget-class failures: it loops to the turn cap), so mechanisms cannot differentiate on it. `qwen3.5-coder:latest` passes 4/4 everywhere and recovers mid-run failures in all configurations; the visible signal is cost-side: with tool_search off it spends ~155k tokens vs ~43k baseline on these cards.
+
+| mode | configuration | pass | pass rate (95% CI) | turns/task | s/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | failures cap/harness/policy/budget | loop | policy blk | wrong-file | Δ pass vs baseline |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| real: qwen2.5:0.5b | baseline | 0/4 | 0% (0–49%) | 4.8 | 177.0 | 62267 | 64478 | 0 | $0.0000 | 0 | — | 2/0/0/2 | 6 | 0 | 0 | — |
+| real: qwen2.5:0.5b | −tool_search | 0/4 | 0% (0–49%) | 7.5 | 185.3 | 360837 | 371496 | 0 | $0.0000 | 0 | — | 0/0/0/4 | 0 | 0 | 0 | 0 (null) |
+| real: qwen2.5:0.5b | −ptc | 0/4 | 0% (0–49%) | 7.8 | 58.1 | 129970 | 141643 | 0 | $0.0000 | 0 | — | 1/0/0/3 | 2 | 0 | 0 | 0 (null) |
+| real: qwen2.5:0.5b | −compaction | 0/4 | 0% (0–49%) | 4.2 | 10.1 | 59696 | 61919 | 0 | $0.0000 | 0 | — | 3/0/0/1 | 8 | 0 | 0 | 0 (null) |
+| real: qwen3.5-coder:latest | baseline | 4/4 | 100% (51–100%) | 2.8 | 19.5 | 43271 | 46286 | 0 | $0.0000 | 4 | — | 0/0/0/0 | 0 | 0 | 0 | — |
+| real: qwen3.5-coder:latest | −tool_search | 4/4 | 100% (51–100%) | 3.0 | 23.2 | 154724 | 157919 | 0 | $0.0000 | 4 | — | 0/0/0/0 | 0 | 0 | 0 | 0 (null) |
+| real: qwen3.5-coder:latest | −ptc | 4/4 | 100% (51–100%) | 2.8 | 25.5 | 36374 | 39296 | 0 | $0.0000 | 4 | — | 0/0/0/0 | 0 | 0 | 0 | 0 (null) |
+| real: qwen3.5-coder:latest | −compaction | 4/4 | 100% (51–100%) | 2.8 | 22.1 | 43271 | 46286 | 0 | $0.0000 | 4 | — | 0/0/0/0 | 0 | 0 | 0 | 0 (null) |
+
+> 4 tasks per configuration: intervals are wide; a difference of a few tasks is not significant.
+
+Non-inferiority gate (mechanism ON must not lower pass rate by more than 5 points):
+- [real: qwen2.5:0.5b] tool_search  on 0/4 vs off 0/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+- [real: qwen2.5:0.5b] ptc          on 0/4 vs off 0/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+- [real: qwen2.5:0.5b] compaction   on 0/4 vs off 0/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+- [real: qwen3.5-coder:latest] tool_search  on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+- [real: qwen3.5-coder:latest] ptc          on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+- [real: qwen3.5-coder:latest] compaction   on 4/4 vs off 4/4: PASS — passes, but 4 tasks cannot establish non-inferiority at this margin
+
+
+### Pi vs GIF head-to-head (2026-12-14)
+
+Same local model (`ollama/qwen3.5-coder:latest`), same 6 golden-task cards, same checker per card, sequential runs. GIF via `gif eval -real` (checker-feedback loop active); Pi 0.78.1 via `pi --print --mode json --no-session` in a fresh copy of each card repo with the checker run externally afterwards. Full data: `docs/reports/pi-vs-gif/report.json` + `table.md`.
+
+| agent | pass | mean s/card | mean tokens/card |
+|---|---|---|---|
+| GIF | 6/6 | 17.9s | 10,561 (in+out, incl. prompt+schema per turn) |
+| Pi | 6/6 | 26.6s | 6,014 (in+out excl. cache reads; accounting differs — see report caveats) |
+
+GIF's edge on these cards is the in-loop checker feedback (failed checks come back as model-visible output within the same run) and fewer, more targeted turns; Pi often spends extra turns reading/test-running before editing. Token counts are not directly comparable (Pi reports cache reads separately; summing them double-counts the cumulative prefix). n=6: directional only. Pi's demo-edit-greet first automated attempt failed at invocation (cmd-shim quoting of embedded quotes in the goal) and passed on rerun with the exact goal; marked in the report.

@@ -12,6 +12,7 @@ All commands are subcommands of the single `gif` binary. Run `gif help` for the 
 | `gif run -plan -task "..."` | Plan-and-execute: a planner splits the task, workers run each step. |
 | `gif run -p "..." -output-format json` | Headless mode for scripts and CI. |
 | `gif run -resume RUNID` | Continue a past run from its local transcript. |
+| `gif run -agent-mode plan` | Modes: `build` (default), `plan` (no edits), `readonly` (read tools only). Also `GIF_AGENT_MODE`. |
 
 ### `gif run` flags
 
@@ -31,6 +32,7 @@ All commands are subcommands of the single `gif` binary. Run `gif help` for the 
 | `-image FILE` | Attach an image (repeatable). |
 | `-speak`, `-voice` | Speak the answer, or dictate the task. |
 | `-ablate LIST` | Switch off mechanisms (heal, retry, loopblock, detail, memory, rag) for experiments. |
+| `-extension FILE` | Load a JavaScript extension (repeatable). Workspace extensions need `-trust-config`. See [JavaScript extensions](/docs/35-extensions). |
 | `-trust-config` | Trust executable fields in the workspace `gif.yaml`. |
 | `-fake`, `-script FILE` | Deterministic fake LLM for demos and tests. |
 
@@ -39,6 +41,7 @@ All commands are subcommands of the single `gif` binary. Run `gif help` for the 
 | Command | Purpose |
 |---|---|
 | `gif sessions [-json]` | List past runs. |
+| `gif replay RUNID` | Re-run a recorded run offline in a disposable copy and diff it. |
 | `gif stats [-json]` | Token, cost and token-savings totals. |
 | `gif restore -run RUNID -seq N` | Restore the workspace to a checkpoint. |
 | `gif privacy` | Show where data is stored and what leaves the device. |
@@ -51,7 +54,8 @@ All commands are subcommands of the single `gif` binary. Run `gif help` for the 
 | `gif models [-provider NAME]` | List model ids (Ollama: local tags). |
 | `gif doctor [-provider NAME -model ID]` | Diagnose keys, model, server, voice and terminal. |
 | `gif auth login\|list\|logout` | Manage stored API keys. |
-| `gif update [-check]` | Check GitHub releases for a newer version. |
+| `gif catalog [refresh\|info]` | Opt-in models.dev catalog with real limits and prices for budgets. |
+| `gif update [-check] [-y] [-force]` | Check for and install the latest release. |
 
 ## Learning and skills
 
@@ -69,6 +73,9 @@ All commands are subcommands of the single `gif` binary. Run `gif help` for the 
 | `gif serve-mcp` | Serve GIF's tools over MCP. |
 | `gif mcp list\|add\|remove` | Manage external MCP servers in `gif.yaml`. |
 | `gif acp` | Editor integration over the Agent Client Protocol. See [Editor integration](/docs/33-ide-integration). |
+| `gif serve-api [-port N]` | Token-protected loopback HTTP API with an OpenAPI spec: start runs, stream events. |
+| `gif rpc` | Newline-JSON RPC over stdin/stdout (prompt, abort). |
+| `gif attach [-task ... \| -run ID \| -list]` | Thin client for `gif serve-api`. |
 | `gif serve-a2a`, `gif a2a-card`, `gif delegate` | Agent-to-agent serving and delegation. |
 | `gif package validate\|install\|list\|remove\|cost\|catalog` | Plugin packages: skills, commands, hooks and MCP servers. |
 

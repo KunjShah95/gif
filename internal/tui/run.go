@@ -39,6 +39,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
+	"github.com/KunjShah95/gif/internal/llm"
 )
 
 // EventMsg is one agent-loop event rendered as a transcript entry.
@@ -58,7 +59,19 @@ type EventMsg struct {
 	TokensIn   int
 	TokensOut  int
 	Delta      bool           // a streamed fragment: update the previous entry, don't append
+	ShellDelta bool           // a live shell-output chunk: accumulate in the shell entry
 	LLM        map[string]any // raw payload of a finished llm turn (usage accounting)
+	// Foldable blocks (run_code traces, task progress): Summary is the
+	// collapsed one-liner, Detail the expanded body. Text stays the summary
+	// for the log/console.
+	Fold      bool
+	Collapsed bool
+	Summary   string
+	Detail    string
+	// FoldID, when set, is the block's stable identity: later events with
+	// the same FoldID update the block in place instead of appending a new
+	// one (task_progress: one live row per task, not one per turn).
+	FoldID string
 }
 
 // DoneMsg ends the run (status done|partial|error). The screen stays open
@@ -82,6 +95,9 @@ type ApprovalMsg struct {
 	// persists it when the user presses "a".
 	Rule   string
 	Always func(rule string) error
+	// Remember, when set, allows Rule for this session only (the "s" key,
+	// issue #46): in-memory, never written to settings.json.
+	Remember func(rule string) error
 }
 
 // approvalState is the pending dialog rendered above the transcript.
@@ -90,6 +106,7 @@ type approvalState struct {
 	reply              chan<- bool
 	rule               string
 	always             func(rule string) error
+	remember           func(rule string) error
 }
 
 // colorizeDiff renders diff-ish text: full Diff renderer when it contains a
@@ -156,34 +173,40 @@ type Model struct {
 	diffAdd      int
 	diffDel      int
 	// Session-screen picker dialog + help overlay + prompt mentions
-	pickMode       bool
-	pickKind       string // "model" | "provider"
-	pickLbl        string
-	picker         Select
-	showHelp       bool
-	dlg            *textDialog // status / MCP dialog
-	diffV          *diffViewer // full-screen diff viewer
-	sessTabs       []sessTab   // reopened past sessions (GIF session tabs)
-	sessTab        int         // 0 = live session, i>0 = sessTabs[i-1]
-	placeholderIdx int
-	leader         bool // ctrl+x pressed: the next key is a chord (GIF leader)
-	sideHidden     bool // ctrl+x b toggles the sidebar
-	sessionNo      int
-	mentionUses    map[string]int
-	mentionIdx     int
-	stream         string // accumulated text of the in-flight streamed reply
-	approval       *approvalState
-	approvalQ      []*approvalState // further approvals waiting behind the visible one
-	live           []*liveSess      // concurrent live sessions (live_sessions.go)
-	cur            int              // index into live of the foreground session
-	submitSess     func(sess, task string, images []string, plan bool)
-	resumeSess     func(sess, id string) error
-	wtCreate       func(sess string) (string, error)
-	wtClose        func(sess string) (string, error)
-	forkFn         func(from, to string) error
-	undoFn, redoFn func(sess string) (string, error)
-	interruptFn    func(sess string) bool
-	escAt          time.Time
+	pickMode          bool
+	pickKind          string // "model" | "provider"
+	permsAddKind      string // pending rule kind while composing a new rule in the prompt (issue #72)
+	lastSuggestedRule string // last approval-suggested rule, prefilled by the panel add flow
+	pickLbl           string
+	picker            Select
+	showHelp          bool
+	conn              *connectState // /connect masked API-key dialog
+	dlg               *textDialog   // status / MCP dialog
+	diffV             *diffViewer   // full-screen diff viewer
+	sessTabs          []sessTab     // reopened past sessions (GIF session tabs)
+	sessTab           int           // 0 = live session, i>0 = sessTabs[i-1]
+	placeholderIdx    int
+	leader            bool // ctrl+x pressed: the next key is a chord (GIF leader)
+	sideHidden        bool // ctrl+x b toggles the sidebar
+	sessionNo         int
+	mentionUses       map[string]int
+	mentionIdx        int
+	foldSeq           int    // ids for foldable transcript blocks
+	stream            string // accumulated text of the in-flight streamed reply
+	shellStream       string // accumulated live shell output (display tail only)
+	shellOpen         bool   // shellStream currently owns the last transcript entry
+	approval          *approvalState
+	approvalQ         []*approvalState // further approvals waiting behind the visible one
+	live              []*liveSess      // concurrent live sessions (live_sessions.go)
+	cur               int              // index into live of the foreground session
+	submitSess        func(sess, task string, images []string, plan bool)
+	resumeSess        func(sess, id string) error
+	wtCreate          func(sess string) (string, error)
+	wtClose           func(sess string) (string, error)
+	forkFn            func(from, to string) error
+	undoFn, redoFn    func(sess string) (string, error)
+	interruptFn       func(sess string) bool
+	escAt             time.Time
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -270,6 +293,9 @@ func (m Model) Init() tea.Cmd {
 	}
 	if m.autoTask != "" && m.submitFn != nil {
 		task, fn := m.autoTask, m.submitter()
+		if m.cmdState != nil {
+			commands.PublishSelection(m.cmdState.Provider, m.cmdState.Model)
+		}
 		imgs := append([]string{}, m.attachments...)
 		plan := m.cmdState != nil && m.cmdState.Plan
 		cmds = append(cmds, func() tea.Msg {
@@ -320,6 +346,30 @@ func (m *Model) activeBox() *ScrollBox {
 		return &m.sessTabs[m.sessTab-1].box
 	}
 	return &m.transcript
+}
+
+// boxTopRow is the screen row of the content Box's top border (header, rail,
+// session tabs, tab strip).
+func (m Model) boxTopRow() int {
+	top := 1 + m.railH()
+	if len(m.sessTabs) > 0 || len(m.live) > 1 {
+		top++
+	}
+	return top + m.tabs.Height()
+}
+
+// foldRowAt maps a mouse position to a content row of the active box, for
+// click-to-toggle on foldable blocks.
+func (m Model) foldRowAt(x, y, mainW int) (int, bool) {
+	if m.tabs.Index == tabSession || x < 1 || x >= mainW-1 {
+		return 0, false
+	}
+	sb := m.activeBox()
+	row := y - m.boxTopRow() - 1
+	if row < 0 || row >= sb.height {
+		return 0, false
+	}
+	return sb.Offset() + row, true
 }
 
 func (m Model) elapsed() time.Duration {
@@ -392,6 +442,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case SessionEventMsg:
 		return m.routeSessionMsg(msg)
+	case shellBangMsg:
+		out := msg.out
+		if msg.err != nil {
+			out += "\n" + msg.err.Error()
+		}
+		m.transcript.Append(fg(theme.Muted).Render("$ " + msg.cmd + "\n" + truncate(out, 4000)))
+		if msg.silent {
+			return m, nil
+		}
+		task := fmt.Sprintf("User ran this shell command in the workspace (output follows; act on it if relevant):\n$ %s\n%s", msg.cmd, out)
+		return m, m.startSubmit(task)
 	case editorDoneMsg:
 		if msg.err != nil {
 			return m, m.showToast("editor: "+truncate(msg.err.Error(), 80), true)
@@ -401,7 +462,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focus = focusPrompt
 		return m, m.prompt.Focus()
 	case ApprovalMsg:
-		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always}
+		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always, remember: msg.Remember}
+		if msg.Rule != "" {
+			m.lastSuggestedRule = msg.Rule
+		}
 		if m.approval == nil {
 			m.approval = a
 		} else {
@@ -524,6 +588,25 @@ func (m *Model) onEvent(ev EventMsg) {
 		m.transcript.UpdateLast(fg(theme.Text).Render(m.stream))
 		return
 	}
+	// Live shell output: extend one faint entry in place (tail-capped;
+	// the full output is in the tool result and the transcript store).
+	if ev.ShellDelta {
+		m.shellStream += ev.Text
+		if lines := strings.Split(m.shellStream, "\n"); len(lines) > 40 {
+			m.shellStream = strings.Join(lines[len(lines)-40:], "\n")
+		}
+		rendered := fg(theme.Faint).Render("$ " + m.shellStream)
+		if m.shellOpen {
+			m.transcript.UpdateLast(rendered)
+		} else {
+			m.shellOpen = true
+			m.transcript.Append(rendered)
+		}
+		return
+	}
+	// Any other event closes the shell entry: the next chunk starts fresh.
+	m.shellOpen = false
+	m.shellStream = ""
 	if ev.Kind == "llm" && ev.LLM != nil {
 		m.usage.AddLLM(ev.LLM)
 	}
@@ -568,7 +651,23 @@ func (m *Model) onEvent(ev EventMsg) {
 		Logf(LevelDebug, "%s %s", ev.Kind, ansi.Strip(firstLine(ev.Text)))
 		return
 	}
-	if ev.Text != "" {
+	switch {
+	case ev.Fold:
+		collapsed, summary, detail := ev.Collapsed, ev.Summary, ev.Detail
+		sumFn := func(int) string { return summary }
+		detFn := func(int) string { return detail }
+		if ev.FoldID != "" && m.transcript.UpdateFold(ev.FoldID, sumFn, detFn) {
+			// Stable-id block (one per task): updated in place, keeping its
+			// collapsed/expanded state and its transcript position.
+			break
+		}
+		id := ev.FoldID
+		if id == "" {
+			m.foldSeq++
+			id = fmt.Sprintf("%s-%d", ev.Kind, m.foldSeq)
+		}
+		m.transcript.AppendFold(id, collapsed, sumFn, detFn)
+	case ev.Text != "":
 		m.transcript.Append(colorizeDiff(ev.Text))
 	}
 	switch {
@@ -640,6 +739,15 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.resolveApproval(true)
 				return m, m.showToast("always allowed: "+rule, false)
 			}
+		case "s", "S":
+			if m.approval.rule != "" && m.approval.remember != nil {
+				rule := m.approval.rule
+				if err := m.approval.remember(rule); err != nil {
+					return m, m.showToast("could not remember rule: "+truncate(err.Error(), 80), true)
+				}
+				m.resolveApproval(true)
+				return m, m.showToast("allowed this session: "+rule, false)
+			}
 		case "n", "N", "esc":
 			m.resolveApproval(false)
 		case "ctrl+c":
@@ -647,6 +755,10 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.quit()
 		}
 		return m, nil
+	}
+	// The key-entry dialog owns the keyboard (and never echoes input).
+	if m.conn != nil {
+		return m.connectKey(msg)
 	}
 	// Picker/help dialogs own the keyboard while open.
 	if m.pickMode {
@@ -669,8 +781,16 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			if sel, ok := m.picker.Selected(); ok && m.cmdState != nil {
 				if m.pickKind == "provider" {
+					if m.cmdState.Provider != sel.Value {
+						// a model id from another vendor is meaningless here
+						m.cmdState.Model = ""
+						m.model = ""
+					}
 					m.cmdState.Provider = sel.Value
 					m.provider = sel.Value
+					if p, ok := llm.Lookup(sel.Value); ok {
+						m.cmdState.BaseURL = p.BaseURL
+					}
 				} else {
 					m.cmdState.Model = sel.Value
 					m.model = sel.Value
@@ -919,6 +1039,11 @@ func (m Model) sessionText(w int, heading bool) string {
 	key("pgup/dn", "half page")
 	key("home/end", "top / follow")
 	key("/ ctrl+f", "find · n/N next")
+	if m.transcript.FoldCount() > 0 || m.changes.FoldCount() > 0 {
+		key("{ }", "select block")
+		key("z", "toggle block")
+		key("e/w", "expand/collapse all")
+	}
 	key("wheel", "scroll · click tabs")
 	if !m.running {
 		key("y", "copy final answer")
@@ -1046,6 +1171,9 @@ func (m Model) View() string {
 	if m.diffV != nil {
 		view = m.overlayDiffViewer(view, w, h)
 	}
+	if m.conn != nil {
+		view = m.overlayConnect(view, w, h)
+	}
 	return overlayConsole(view, &m.console, w, h)
 }
 
@@ -1066,6 +1194,9 @@ func (m Model) overlayApproval(view string, w int) string {
 	}
 	if m.approval.rule != "" && m.approval.always != nil {
 		body = append(body, fg(theme.Accent).Render("a always allow ")+fg(theme.Faint).Render(truncate(m.approval.rule, inner-16)))
+	}
+	if m.approval.rule != "" && m.approval.remember != nil {
+		body = append(body, fg(theme.Accent).Render("s allow this session ")+fg(theme.Faint).Render(truncate(m.approval.rule, inner-22)))
 	}
 	box := Box(strings.Join(body, "\n"), bw, len(body)+2, BoxOpts{
 		Title: "Approve tool call?", BorderStyle: "rounded", BorderColor: theme.Warn, PadX: 1,

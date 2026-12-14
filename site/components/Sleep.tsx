@@ -2,9 +2,8 @@
 
 import { motion, type Variants } from "framer-motion";
 import { sleepSteps } from "@/lib/data";
+import { EASE, REVEAL_S, REVEAL_Y } from "@/lib/motion";
 import { SectionHead } from "./SectionHead";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 const cycle: Variants = {
   hidden: {},
@@ -12,8 +11,8 @@ const cycle: Variants = {
 };
 
 const step: Variants = {
-  hidden: { opacity: 0, y: 14 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.6, ease: EASE } },
+  hidden: { opacity: 0, y: REVEAL_Y },
+  show: { opacity: 1, y: 0, transition: { duration: REVEAL_S, ease: EASE } },
 };
 
 export function Sleep() {
@@ -27,7 +26,7 @@ export function Sleep() {
               Between runs, it <em>thinks it over.</em>
             </>
           }
-          lede="The expensive reflection happens offline. GIF replays its traces, turns each failed step into a lesson, prunes the contradictions, re-indexes the code and probes itself, so the next run starts ahead."
+          lede="The expensive reflection happens offline. GIF replays its traces, turns each failed step into a lesson, prunes the contradictions, re-indexes the code and probes itself, so the next run starts ahead. Run gif sleep by hand, or switch on auto_learn and the same consolidation happens locally after each run — no model calls."
         />
 
         <motion.ol

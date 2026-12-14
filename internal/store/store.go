@@ -22,6 +22,10 @@ type Store struct {
 	Root string // <ws>/.gif/runs
 	mu   sync.Mutex
 	seq  map[string]int
+	// RetentionKeep, when >0, caps retained runs: NewRun prunes older runs
+	// beyond the newest RetentionKeep (issue #76). Set from
+	// GIF_RUN_RETENTION_KEEP by Open; 0 disables retention.
+	RetentionKeep int
 	// Tap, if set, observes every recorded event (e.g. to mirror policy,
 	// checker and checkpoint events into the TUI). Called after the write.
 	Tap func(kind string, payload map[string]any)
@@ -35,7 +39,32 @@ func Open(ws string) (*Store, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Store{Root: root, seq: map[string]int{}}, nil
+	// Run transcripts and checkpoint copies can hold file contents (and
+	// secrets) and get large: keep them out of `git add .` without touching
+	// the user's own .gitignore. Only runs/ is ignored, so anything else
+	// under .gif (skills, memory) stays committable.
+	ignore := filepath.Join(root, ".gitignore")
+	if _, err := os.Stat(ignore); os.IsNotExist(err) {
+		_ = os.WriteFile(ignore, []byte("# GIF run transcripts and checkpoints: local only\n*\n"), 0o644)
+	}
+	s := &Store{Root: root, seq: map[string]int{}}
+	if v := strings.TrimSpace(os.Getenv("GIF_RUN_RETENTION_KEEP")); v != "" {
+		if n, err := parseRetentionKeep(v); err == nil && n > 0 {
+			s.RetentionKeep = n
+		}
+	}
+	return s, nil
+}
+
+func parseRetentionKeep(v string) (int, error) {
+	n := 0
+	for _, r := range v {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("invalid retention keep %q", v)
+		}
+		n = n*10 + int(r-'0')
+	}
+	return n, nil
 }
 
 func newRunID() string {
@@ -54,6 +83,11 @@ func (s *Store) NewRun(task string) (string, error) {
 	data, _ := json.Marshal(meta)
 	if err := os.WriteFile(filepath.Join(dir, "meta.json"), data, 0o644); err != nil {
 		return "", err
+	}
+	if s.RetentionKeep > 0 {
+		// Best-effort retention cap (issue #76): never fail a run start
+		// because pruning old runs failed.
+		_, _ = s.PruneRuns(PruneOptions{Keep: s.RetentionKeep, Apply: true})
 	}
 	return id, nil
 }
@@ -85,6 +119,9 @@ type RunInfo struct {
 	StartedAt string `json:"started_at"`
 	Status    string `json:"status"`
 	Turns     int    `json:"turns"`
+	// ForkedFrom is the parent run id for forks/clones (pi session-tree
+	// parity, #89); empty for original runs.
+	ForkedFrom string `json:"forked_from,omitempty"`
 }
 
 // ListRuns scans <ws>/.gif/runs and returns runs newest first.
@@ -104,16 +141,22 @@ func (s *Store) ListRuns() ([]RunInfo, error) {
 		info := RunInfo{ID: e.Name()}
 		if data, err := os.ReadFile(filepath.Join(s.Root, e.Name(), "meta.json")); err == nil {
 			var meta struct {
-				Task      string `json:"task"`
-				StartedAt string `json:"started_at"`
+				Task       string `json:"task"`
+				StartedAt  string `json:"started_at"`
+				ForkedFrom string `json:"forked_from"`
 			}
 			_ = json.Unmarshal(data, &meta)
-			info.Task, info.StartedAt = meta.Task, meta.StartedAt
+			info.Task, info.StartedAt, info.ForkedFrom = meta.Task, meta.StartedAt, meta.ForkedFrom
 		}
 		info.Status = "unfinished"
-		if evs, err := s.ReadEvents(e.Name()); err == nil {
+		if st, ok := s.readStatusCache(e.Name()); ok {
+			info.Status, info.Turns = st.Status, st.Turns
+		} else if evs, err := s.ReadEvents(e.Name()); err == nil {
 			for _, ev := range evs {
-				if ev.Kind == "finished" {
+				// serve-api records its terminal event as api_finished
+				// (same {status, turns} payload); both count as finished
+				// here, or API runs list as unfinished forever.
+				if ev.Kind == "finished" || ev.Kind == "api_finished" {
 					info.Status, _ = ev.Payload["status"].(string)
 					if n, ok := ev.Payload["turns"].(float64); ok {
 						info.Turns = int(n)
@@ -122,6 +165,9 @@ func (s *Store) ListRuns() ([]RunInfo, error) {
 						info.Status = "done"
 					}
 				}
+			}
+			if info.Status != "unfinished" {
+				_ = s.writeStatusCache(e.Name(), info.Status, info.Turns)
 			}
 		}
 		out = append(out, info)
@@ -192,6 +238,20 @@ func (s *Store) appendLocked(runID, file string, ev map[string]any) error {
 func (s *Store) Event(runID, kind string, payload map[string]any) error {
 	ev := map[string]any{"kind": kind, "payload": payload}
 	err := s.appendLocked(runID, "events.jsonl", ev)
+	if err == nil && (kind == "finished" || kind == "api_finished") {
+		status, _ := payload["status"].(string)
+		if status == "" {
+			status = "done"
+		}
+		turns := 0
+		switch n := payload["turns"].(type) {
+		case int:
+			turns = n
+		case float64:
+			turns = int(n)
+		}
+		_ = s.writeStatusCache(runID, status, turns)
+	}
 	if s.Tap != nil {
 		s.Tap(kind, payload)
 	}
@@ -236,4 +296,111 @@ func (s *Store) ReadAudit(runID string) ([]AuditEntry, error) {
 		}
 	}
 	return out, sc.Err()
+}
+
+// runStatusCache is a cheap per-run status cache (issue #76) so ListRuns
+// does not re-parse every events.jsonl on every listing. It is written when
+// a run finishes (and lazily for pre-cache runs); a missing or corrupt cache
+// simply falls back to scanning the transcript.
+type runStatusCache struct {
+	Status string `json:"status"`
+	Turns  int    `json:"turns"`
+}
+
+func (s *Store) statusCachePath(runID string) string {
+	return filepath.Join(s.RunDir(runID), "status.json")
+}
+
+func (s *Store) readStatusCache(runID string) (runStatusCache, bool) {
+	data, err := os.ReadFile(s.statusCachePath(runID))
+	if err != nil {
+		return runStatusCache{}, false
+	}
+	var c runStatusCache
+	if json.Unmarshal(data, &c) != nil || c.Status == "" {
+		return runStatusCache{}, false
+	}
+	return c, true
+}
+
+func (s *Store) writeStatusCache(runID, status string, turns int) error {
+	data, err := json.Marshal(runStatusCache{Status: status, Turns: turns})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.statusCachePath(runID), data, 0o644)
+}
+
+// PruneOptions selects run-retention candidates (issue #76). Keep wins over
+// OlderThan when both are set. Active run ids are never candidates.
+type PruneOptions struct {
+	Keep      int           // >=0: retain this many newest runs (-1 = unset)
+	OlderThan time.Duration // >0: candidates started before now-OlderThan
+	Apply     bool          // false = dry-run (list only)
+	Active    map[string]bool
+	Now       time.Time // tests may pin the clock
+}
+
+// PruneRuns returns the ids selected for removal (newest first, as ListRuns
+// orders them) and, when Apply is set, deletes those run directories.
+// Dry-run by default: nothing is removed unless Apply is true.
+func (s *Store) PruneRuns(opts PruneOptions) ([]string, error) {
+	if opts.Keep < 0 && opts.OlderThan <= 0 {
+		return nil, fmt.Errorf("prune needs -keep N or -older-than D")
+	}
+	runs, err := s.ListRuns()
+	if err != nil {
+		return nil, err
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var candidates []string
+	if opts.Keep >= 0 {
+		kept := 0
+		for _, r := range runs {
+			if opts.Active[r.ID] {
+				continue // live runs are always retained and do not consume keep slots
+			}
+			if kept < opts.Keep {
+				kept++
+				continue
+			}
+			candidates = append(candidates, r.ID)
+		}
+	} else {
+		cutoff := now.Add(-opts.OlderThan)
+		for _, r := range runs {
+			if opts.Active[r.ID] {
+				continue
+			}
+			started, ok := s.runStarted(r)
+			if ok && started.Before(cutoff) {
+				candidates = append(candidates, r.ID)
+			}
+		}
+	}
+	if !opts.Apply {
+		return candidates, nil
+	}
+	for _, id := range candidates {
+		if !ValidRunID(id) {
+			continue
+		}
+		if err := os.RemoveAll(s.RunDir(id)); err != nil {
+			return candidates, err
+		}
+	}
+	return candidates, nil
+}
+
+func (s *Store) runStarted(r RunInfo) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339, r.StartedAt); err == nil {
+		return t, true
+	}
+	if fi, err := os.Stat(s.RunDir(r.ID)); err == nil {
+		return fi.ModTime(), true
+	}
+	return time.Time{}, false
 }

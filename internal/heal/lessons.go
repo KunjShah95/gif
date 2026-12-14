@@ -13,15 +13,19 @@ import (
 
 // Lesson is one consolidated memory from sleep-time replay (doc 06 §3).
 type Lesson struct {
-	Pattern   string `json:"pattern"`
-	Lesson    string `json:"lesson"`
-	Evidence  string `json:"evidence,omitempty"`
-	SourceRun string `json:"source_run,omitempty"`
-	Uses      int    `json:"uses"`
-	Successes int    `json:"successes,omitempty"` // runs that used this lesson and passed the checker
-	Failures  int    `json:"failures,omitempty"`  // runs that used it and still failed
-	LastSeen  string `json:"last_seen,omitempty"`
+	Pattern   string   `json:"pattern"`
+	Lesson    string   `json:"lesson"`
+	Evidence  string   `json:"evidence,omitempty"`
+	SourceRun string   `json:"source_run,omitempty"`
+	Uses      int      `json:"uses"`
+	Successes int      `json:"successes,omitempty"` // runs that used this lesson and passed the checker
+	Failures  int      `json:"failures,omitempty"`  // runs that used it and still failed
+	LastSeen  string   `json:"last_seen,omitempty"`
+	Sources   []string `json:"sources,omitempty"` // runs that contributed evidence; keeps Uses honest across repeated sleeps
 }
+
+// maxSources bounds the run ledger per lesson so lessons.json stays small.
+const maxSources = 200
 
 // Score is the lesson's net track record (successes − failures).
 func (l Lesson) Score() int { return l.Successes - l.Failures }
@@ -84,6 +88,32 @@ type rawEvent struct {
 	Payload map[string]any `json:"payload"`
 }
 
+// candidate is one pattern's evidence from a single consolidation pass:
+// the latest lesson text plus every run that produced it.
+type candidate struct {
+	lesson Lesson
+	runs   map[string]bool
+}
+
+func containsString(xs []string, want string) bool {
+	for _, x := range xs {
+		if x == want {
+			return true
+		}
+	}
+	return false
+}
+
+// trimSources keeps the run ledger bounded. Run IDs are timestamp-sorted,
+// so dropping from the front discards the oldest evidence.
+func trimSources(l *Lesson) {
+	sort.Strings(l.Sources)
+	if len(l.Sources) <= maxSources {
+		return
+	}
+	l.Sources = l.Sources[len(l.Sources)-maxSources:]
+}
+
 func classifyText(patternHints string) (pattern, lesson string) {
 	t := strings.ToLower(patternHints)
 	first := ""
@@ -117,6 +147,13 @@ func classifyText(patternHints string) (pattern, lesson string) {
 	}
 }
 
+// PatternOf classifies a failure message into a stable lesson pattern, so
+// callers outside this package can group failures the same way sleep does.
+func PatternOf(msg string) string {
+	p, _ := classifyText(msg)
+	return p
+}
+
 // Consolidate replays all run traces under <ws>/.gif/runs, extracts lessons,
 // merges them into lessons.json (deduped by pattern, uses counted), prunes
 // beyond the cap, saves, and returns a human-readable report. This is the
@@ -136,7 +173,7 @@ func Consolidate(ws string) (SleepReport, error) {
 	runsRoot := filepath.Join(ws, ".gif", "runs")
 	entries, _ := os.ReadDir(runsRoot)
 	now := time.Now().UTC().Format(time.RFC3339)
-	extracted := map[string]Lesson{} // pattern -> candidate (last wins for evidence)
+	extracted := map[string]*candidate{} // pattern -> evidence + distinct runs
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -156,7 +193,13 @@ func Consolidate(ws string) (SleepReport, error) {
 			rep.Events++
 			p := ev.Payload
 			add := func(pattern, lesson, evidence string) {
-				extracted[pattern] = Lesson{Pattern: pattern, Lesson: lesson, Evidence: evidence, SourceRun: e.Name(), LastSeen: now}
+				c := extracted[pattern]
+				if c == nil {
+					c = &candidate{runs: map[string]bool{}}
+					extracted[pattern] = c
+				}
+				c.lesson = Lesson{Pattern: pattern, Lesson: lesson, Evidence: evidence, SourceRun: e.Name(), LastSeen: now}
+				c.runs[e.Name()] = true
 			}
 			switch ev.Kind {
 			case "checker_fail":
@@ -187,14 +230,39 @@ func Consolidate(ws string) (SleepReport, error) {
 	}
 	for pattern, cand := range extracted {
 		if old, ok := byPattern[pattern]; ok {
-			old.Uses++
 			old.LastSeen = now
-			old.Evidence = cand.Evidence
-			rep.Reinforced++
+			old.Evidence = cand.lesson.Evidence
+			// Count evidence once per distinct run: re-running sleep over the
+			// same traces must not inflate Uses (and with it the prune bar).
+			if len(old.Sources) == 0 && old.Uses > 0 {
+				// Legacy entry from before the run ledger: adopt these runs
+				// without double-counting the Uses it already has.
+				for run := range cand.runs {
+					old.Sources = append(old.Sources, run)
+				}
+				sort.Strings(old.Sources)
+			} else {
+				newRuns := 0
+				for run := range cand.runs {
+					if !containsString(old.Sources, run) {
+						old.Sources = append(old.Sources, run)
+						newRuns++
+					}
+				}
+				if newRuns > 0 {
+					old.Uses += newRuns
+					rep.Reinforced++
+				}
+				trimSources(old)
+			}
 		} else {
-			c := cand
-			c.Uses = 1
-			byPattern[pattern] = &c
+			l := cand.lesson
+			for run := range cand.runs {
+				l.Sources = append(l.Sources, run)
+			}
+			sort.Strings(l.Sources)
+			l.Uses = len(l.Sources)
+			byPattern[pattern] = &l
 			rep.Added++
 		}
 	}

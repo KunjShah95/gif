@@ -1,8 +1,8 @@
 // Package commands implements GIF's slash-command system (OpenTUI
 // command-palette pattern): /help /provider /providers /model /models
 // /attach /image /speak /tts /voice /tools /status /clear /plan /sessions
-// /run /exit. One registry drives the TUI compose screen, the Ctrl+P palette,
-// and the plain-terminal REPL, so behaviour is identical everywhere.
+// /run /update /exit. One registry drives the TUI compose screen, the Ctrl+P
+// palette, and the plain-terminal REPL, so behaviour is identical everywhere.
 package commands
 
 import (
@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -32,6 +33,29 @@ type State struct {
 	Files     []string // workspace-relative file paths for @-mention completion
 	Lessons   int      // sleep-consolidation lessons available
 	Plan      bool     // plan-and-execute mode for submitted tasks
+	Thinking  string   // reasoning-effort level for submitted tasks ("" = provider default)
+	Mode      string   // agent mode: build|plan|readonly (project.LookupMode)
+	// ModelCycle is the scoped model list ctrl+x m cycles through
+	// (gif run -models a,b,c; pi --models + Ctrl+P parity).
+	ModelCycle []string
+}
+
+// NextModel advances st.Model to the next entry of st.ModelCycle (wrapping;
+// a model not in the list jumps to the first) and returns it, "" when no
+// cycle is configured.
+func NextModel(st *State) string {
+	if st == nil || len(st.ModelCycle) == 0 {
+		return ""
+	}
+	next := st.ModelCycle[0]
+	for i, m := range st.ModelCycle {
+		if m == st.Model {
+			next = st.ModelCycle[(i+1)%len(st.ModelCycle)]
+			break
+		}
+	}
+	st.Model = next
+	return next
 }
 
 // Callbacks supply context-specific effects. Nil callbacks fall back to
@@ -53,6 +77,9 @@ type Callbacks struct {
 	Restore func(runID string, seq int, apply bool) (string, error)
 	// Cost reports this session's real token/cost totals.
 	Cost func() string
+	// Update checks for and installs a newer gif release, returning a
+	// human-readable summary.
+	Update func() (string, error)
 	// Permissions lists or edits persisted tool rules (args: "" | "allow RULE" | ...).
 	Permissions func(args string) (string, error)
 }
@@ -69,6 +96,7 @@ var All = []Command{
 	{"providers", "list providers (US/China/EU/India/local)", "/providers"},
 	{"model", "show/set model", "/model [name]"},
 	{"models", "list models available from the current provider", "/models"},
+	{"connect", "add/replace an API key for a provider, then pick a model", "/connect [provider]"},
 	{"attach", "attach an image file (vision)", "/attach <path.png>"},
 	{"image", "alias of attach", "/image <path>"},
 	{"skills", "show skills the agent learned", "/skills"},
@@ -84,6 +112,8 @@ var All = []Command{
 	{"status", "show session configuration", "/status"},
 	{"clear", "clear the transcript/output area", "/clear"},
 	{"plan", "toggle plan-and-execute mode", "/plan [on|off]"},
+	{"thinking", "show/cycle reasoning effort level", "/thinking [level]"},
+	{"mode", "show/set agent mode (build|plan|readonly)", "/mode [build|plan|readonly]"},
 	{"sessions", "list past runs, or reopen a transcript", "/sessions [run-id]"},
 	{"undo", "revert the file changes of the last task", "/undo"},
 	{"redo", "re-apply the changes you just undid", "/redo"},
@@ -91,11 +121,14 @@ var All = []Command{
 	{"restore", "roll the workspace back to a run checkpoint and resume its transcript", "/restore <run-id> [seq] [yes]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
-	{"compact", "compact conversation history before the next task", "/compact"},
+	{"compact", "compact conversation history before the next task (optional focus for the summary)", "/compact [focus]"},
+	{"thinking", "show or set the reasoning effort for the next tasks", "/thinking [off|minimal|low|medium|high|xhigh|max|default]"},
+	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
 	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
 	{"cost", "explain where to see token/cost totals", "/cost"},
+	{"update", "check for and install the latest gif release", "/update"},
 	{"exit", "quit", "/exit"},
 }
 
@@ -113,6 +146,71 @@ func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
+
+// Selection is the provider/model the interactive session has chosen.
+type Selection struct{ Provider, Model string }
+
+var selected atomic.Value // Selection
+
+// PublishSelection records the session's provider/model as a task is
+// submitted (called on the UI goroutine, so the run goroutine reads a
+// consistent snapshot instead of racing the UI's state).
+func PublishSelection(provider, model string) { selected.Store(Selection{provider, model}) }
+
+// Selected returns the last published selection.
+func Selected() Selection {
+	v, _ := selected.Load().(Selection)
+	return v
+}
+
+var thinkingLevel atomic.Value // string: /thinking override for interactive runs
+
+// SetThinking sets the session's thinking level for the next runs.
+func SetThinking(level string) { thinkingLevel.Store(level) }
+
+// Thinking returns the /thinking override ("" = use the run default).
+func Thinking() string {
+	v, _ := thinkingLevel.Load().(string)
+	return v
+}
+
+var compactFocus atomic.Value // string: what the next compaction summary should emphasise
+
+// RequestCompactFocus is RequestCompact with instructions for the summary
+// (pi /compact <instructions>), e.g. "keep the failing test names".
+func RequestCompactFocus(focus string) {
+	compactFocus.Store(focus)
+	RequestCompact()
+}
+
+// TakeCompactFocus returns and clears the pending compaction focus.
+func TakeCompactFocus() string {
+	v, _ := compactFocus.Swap("").(string)
+	return v
+}
+
+var (
+	steerMu sync.Mutex
+	steerQ  []string
+)
+
+// Steer queues a user message for the running task (pi-style steering:
+// it is injected before the model's next turn instead of waiting for the
+// run to end, unlike a queued follow-up task).
+func Steer(msg string) {
+	steerMu.Lock()
+	steerQ = append(steerQ, msg)
+	steerMu.Unlock()
+}
+
+// DrainSteer returns and clears pending steering messages.
+func DrainSteer() []string {
+	steerMu.Lock()
+	defer steerMu.Unlock()
+	out := steerQ
+	steerQ = nil
+	return out
+}
 
 func Names() []string {
 	var out []string
@@ -144,7 +242,7 @@ func helpText() string {
 
 func providersText() string {
 	var b strings.Builder
-	for _, p := range llm.Providers {
+	for _, p := range llm.AllProviders() {
 		fmt.Fprintf(&b, "  %-12s %-22s %-18s %s\n", p.Name, p.Label, p.Region, p.Notes)
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -183,6 +281,9 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		if !found {
 			return Result{Output: fmt.Sprintf("unknown provider %q — /providers lists them", args)}, nil
 		}
+		if st.Provider != p.Name {
+			st.Model = "" // a model id from another vendor is stale
+		}
 		st.Provider = p.Name
 		st.BaseURL = p.BaseURL
 		return Result{Output: fmt.Sprintf("provider set: %s (%s, %s)", p.Name, p.Label, p.Region)}, nil
@@ -197,6 +298,8 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		st.Model = args
 		return Result{Output: fmt.Sprintf("model set: %s (provider %s)", st.Model, st.Provider)}, nil
+	case "connect":
+		return Result{Output: "store a key with: gif auth login -provider <name>  (the interactive TUI has a masked /connect dialog)"}, nil
 	case "models":
 		if cb.Models == nil {
 			return Result{Output: "model listing not wired in this context"}, nil
@@ -313,13 +416,32 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		return Result{Output: toolsText()}, nil
 	case "status":
-		return Result{Output: fmt.Sprintf("provider=%s model=%s mcp=%v speak=%v images=%d task=%q",
-			st.Provider, orNone(st.Model), st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
+		modeName, _ := project.LookupMode(st.Mode)
+		return Result{Output: fmt.Sprintf("provider=%s model=%s thinking=%s mode=%s mcp=%v speak=%v images=%d task=%q",
+			st.Provider, orNone(st.Model), orNone(st.Thinking), modeName.Name, st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
 	case "clear":
 		if cb.Clear != nil {
 			cb.Clear()
 		}
 		return Result{Output: ""}, nil
+	case "thinking":
+		lv := strings.ToLower(strings.TrimSpace(args))
+		if lv == "" {
+			st.Thinking = NextThinking(st.Thinking)
+			SetThinking(st.Thinking)
+			return Result{Output: fmt.Sprintf("thinking: %s (applies to the next task; /thinking <level> to set)", st.Thinking)}, nil
+		}
+		if lv == "default" {
+			st.Thinking = ""
+			SetThinking("")
+			return Result{Output: "thinking: back to the run default"}, nil
+		}
+		if !llm.ValidThinkingLevel(lv) {
+			return Result{Output: fmt.Sprintf("thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", args)}, nil
+		}
+		st.Thinking = lv
+		SetThinking(lv)
+		return Result{Output: fmt.Sprintf("thinking set: %s (applies to the next task)", lv)}, nil
 	case "plan":
 		switch args {
 		case "on":
@@ -334,6 +456,22 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			state = "on"
 		}
 		return Result{Output: fmt.Sprintf("plan mode %s (applies to the next task)", state)}, nil
+	case "mode":
+		cur, _ := project.LookupMode(st.Mode)
+		if args == "" {
+			var b strings.Builder
+			b.WriteString(fmt.Sprintf("agent mode: %s (applies to the next task)\n", cur.Name))
+			for _, m := range project.AllModes() {
+				b.WriteString(fmt.Sprintf("  %-9s %s\n", m.Name, m.Description))
+			}
+			return Result{Output: strings.TrimRight(b.String(), "\n")}, nil
+		}
+		m, ok := project.LookupMode(args)
+		if !ok {
+			return Result{Output: fmt.Sprintf("unknown mode %q (want %s)", args, project.ModeNames())}, nil
+		}
+		st.Mode = m.Name
+		return Result{Output: fmt.Sprintf("agent mode set: %s (%s)", m.Name, m.Description)}, nil
 	case "sessions":
 		return Result{Output: listSessions(st.Workspace, args)}, nil
 	case "resume":
@@ -374,7 +512,17 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: "restore error: " + err.Error()}, nil
 		}
 		return Result{Output: out}, nil
+	case "steer":
+		if strings.TrimSpace(args) == "" {
+			return Result{Output: "usage: /steer <message> — delivered to the running task before its next model turn"}, nil
+		}
+		Steer(strings.TrimSpace(args))
+		return Result{Output: "steering message queued for the running task's next turn"}, nil
 	case "compact":
+		if f := strings.TrimSpace(args); f != "" {
+			RequestCompactFocus(f)
+			return Result{Output: "history will be compacted before the next task, focusing on: " + f}, nil
+		}
 		RequestCompact()
 		return Result{Output: "history will be compacted before the next task"}, nil
 	case "init":
@@ -402,6 +550,15 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: cb.Cost()}, nil
 		}
 		return Result{Output: "totals for past runs: gif stats"}, nil
+	case "update":
+		if cb.Update == nil {
+			return Result{Output: "update is not available here; run `gif update` in a terminal"}, nil
+		}
+		out, err := cb.Update()
+		if err != nil {
+			return Result{Output: "update error: " + err.Error()}, nil
+		}
+		return Result{Output: out}, nil
 	default:
 		home, _ := os.UserHomeDir()
 		if c, ok := project.FindCommand(project.LoadCommands(st.Workspace, home), name); ok {
@@ -424,4 +581,18 @@ func truncate(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+// ThinkingLevels are the reasoning-effort levels in cycle order (pi parity).
+var ThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// NextThinking returns the next level after cur (wrapping to off).
+func NextThinking(cur string) string {
+	idx := -1
+	for i, l := range ThinkingLevels {
+		if l == strings.ToLower(strings.TrimSpace(cur)) {
+			idx = i
+		}
+	}
+	return ThinkingLevels[(idx+1)%len(ThinkingLevels)]
 }

@@ -40,9 +40,37 @@ func TestConsolidateExtractsLessons(t *testing.T) {
 	if !strings.Contains(ctx, "missing-symbol") {
 		t.Fatalf("relevant context missing compile lesson:\n%s", ctx)
 	}
-	// Second consolidation reinforces instead of duplicating.
+	// Re-sleeping the same traces must not inflate Uses: evidence is
+	// counted once per distinct run, so repeated passes change nothing.
+	before := map[string]int{}
+	for _, l := range lessons {
+		before[l.Pattern] = l.Uses
+	}
 	rep2, _ := Consolidate(ws)
-	if rep2.TotalLessons != rep.TotalLessons || rep2.Reinforced == 0 {
-		t.Fatalf("second sleep should reinforce: %+v", rep2)
+	if rep2.TotalLessons != rep.TotalLessons || rep2.Reinforced != 0 {
+		t.Fatalf("re-sleeping the same runs must not reinforce: %+v", rep2)
+	}
+	again, _ := LoadLessons(ws)
+	for _, l := range again {
+		if l.Uses != before[l.Pattern] {
+			t.Fatalf("pattern %q uses changed on re-sleep: %d -> %d", l.Pattern, before[l.Pattern], l.Uses)
+		}
+	}
+	// A genuinely new run with the same failure is real evidence.
+	run2 := filepath.Join(ws, ".gif", "runs", "run2")
+	_ = os.MkdirAll(run2, 0o755)
+	if err := os.WriteFile(filepath.Join(run2, "events.jsonl"),
+		[]byte(`{"kind":"checker","payload":{"pass":false,"output":"./x.go:3: undefined: Foo"}}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rep3, _ := Consolidate(ws)
+	if rep3.Reinforced == 0 {
+		t.Fatalf("a new run should reinforce: %+v", rep3)
+	}
+	after, _ := LoadLessons(ws)
+	for _, l := range after {
+		if l.Pattern == "missing-symbol compile errors" && l.Uses != 2 {
+			t.Fatalf("uses should count distinct runs, got %d", l.Uses)
+		}
 	}
 }

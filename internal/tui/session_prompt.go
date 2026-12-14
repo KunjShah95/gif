@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,7 +17,9 @@ import (
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
+	"github.com/KunjShah95/gif/internal/tools"
 )
 
 // Persistent session prompt (GIF-style): the Task box stays docked at
@@ -153,13 +156,24 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 
 func providerOptionsList() []Option {
 	var out []Option
-	for _, p := range llm.Providers {
-		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region, Value: p.Name})
+	for _, p := range llm.AllProviders() {
+		out = append(out, Option{Name: p.Name + " · " + p.Label, Desc: p.Region + " · " + providerKeyStatus(p), Value: p.Name})
 	}
 	return out
 }
 
 func (m *Model) onModelsRun(msg modelsMsg) (tea.Model, tea.Cmd) {
+	// A slow reply for a provider the user already switched away from must
+	// not hijack the picker.
+	if m.cmdState != nil && msg.provider != "" && msg.provider != m.cmdState.Provider {
+		return *m, nil
+	}
+	if isNoKeyErr(msg.err) {
+		if p, ok := llm.Lookup(msg.provider); ok && p.KeyNeeded {
+			m.conn = &connectState{prov: p}
+			return *m, m.showToast("no key for "+p.Name+" — paste it now", false)
+		}
+	}
 	if msg.err != nil {
 		m.transcript.Append(fg(theme.Error).Render("models: " + truncate(msg.err.Error(), 180)))
 		if h := errorHint(msg.err.Error()); h != "" {
@@ -220,7 +234,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste clipboard image or text"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · i mode · u undo · r redo · y fork · , rename · z stash · k clear queue · m model (cycles -models) · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -265,6 +279,9 @@ func (m *Model) sessionRailView(w int) string {
 		right = orDash(m.cmdState.Provider)
 		if m.cmdState.Model != "" {
 			right += " · " + m.cmdState.Model
+		}
+		if m.cmdState.Mode != "" && m.cmdState.Mode != "build" {
+			right += " · mode:" + m.cmdState.Mode
 		}
 	}
 	if c := ctxChip(m.lastCtxIn, contextLimit()); c != "" {
@@ -347,9 +364,11 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prompt.Blur()
 		return *m, nil
 	case "shift+tab":
-		m.focus = focusTabs
-		m.prompt.Blur()
-		return *m, nil
+		// Pi parity: Shift+Tab in the prompt cycles the thinking level.
+		// (Tab-focus navigation remains available via Tab from content.)
+		return *m, m.cycleThinking()
+	case "ctrl+l":
+		return *m, m.sessionSlash("/models")
 	case "ctrl+k", "ctrl+p":
 		return *m, m.openSpotlight()
 	case "ctrl+r":
@@ -390,6 +409,43 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return *m, cmd
 }
 
+// shellBangMsg carries a finished !shell command (pi/OpenCode parity):
+// !cmd runs and its output joins the conversation; !!cmd runs silently
+// (transcript only, never sent to the model).
+type shellBangMsg struct {
+	cmd    string
+	out    string
+	silent bool
+	err    error
+}
+
+// parseBang splits a !/!! shell line from a regular prompt.
+func parseBang(v string) (cmd string, silent bool, ok bool) {
+	if !strings.HasPrefix(v, "!") {
+		return "", false, false
+	}
+	rest := strings.TrimSpace(v[1:])
+	if strings.HasPrefix(rest, "!") {
+		silent = true
+		rest = strings.TrimSpace(rest[1:])
+	}
+	if rest == "" {
+		return "", false, false
+	}
+	return rest, silent, true
+}
+
+// cycleThinking advances the session thinking level (pi Shift+Tab parity)
+// and toasts the new level. The level lives on cmdState and is applied by
+// the submit closure in cmd/gif (cfg2.reasoningEffort).
+func (m *Model) cycleThinking() tea.Cmd {
+	if m.cmdState == nil {
+		m.cmdState = &commands.State{Provider: m.provider, Model: m.model}
+	}
+	m.cmdState.Thinking = commands.NextThinking(m.cmdState.Thinking)
+	return m.showToast("thinking: "+m.cmdState.Thinking, false)
+}
+
 func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 	v := strings.TrimSpace(m.prompt.Value())
 	if v == "" {
@@ -400,6 +456,29 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 	}
 	if m.acceptMention() {
 		return *m, nil // first Enter completes the @mention; second submits
+	}
+	if m.permsAddKind != "" {
+		// Composing a new rule from the permissions panel (issue #72):
+		// the prompt text IS the rule; save it, then re-open the panel.
+		kind := m.permsAddKind
+		m.permsAddKind = ""
+		m.prompt.SetValue("")
+		m.syncPromptHeight()
+		if PermissionsHandler != nil {
+			if _, err := PermissionsHandler(kind + " " + v); err != nil {
+				return *m, m.showToast(truncate(err.Error(), 120), true)
+			}
+		}
+		return *m, m.openPermissionsDialog()
+	}
+	if cmdText, silent, ok := parseBang(v); ok {
+		m.prompt.SetValue("")
+		m.syncPromptHeight()
+		ws := m.workspace
+		return *m, func() tea.Msg {
+			out, err := tools.RunShell(context.Background(), ws, cmdText, 120*time.Second)
+			return shellBangMsg{cmd: cmdText, out: out, silent: silent, err: err}
+		}
 	}
 	// Record history (skip consecutive duplicates).
 	if len(m.history) == 0 || m.history[len(m.history)-1] != v {
@@ -419,7 +498,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears)", len(m.pendingQ), truncate(v, 100))))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears · /steer <msg> redirects the running task now)", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}
@@ -458,6 +537,9 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 		m.stagedFiles = nil
 	}
 	fn := m.submitter()
+	if m.cmdState != nil {
+		commands.PublishSelection(m.cmdState.Provider, m.cmdState.Model)
+	}
 	imgs := append([]string{}, m.attachments...)
 	plan := m.cmdState != nil && m.cmdState.Plan
 	m.layout()
@@ -478,6 +560,13 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	// bare /provider opens the provider picker directly.
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/mcp" {
 		return m.mcpSlash(f[1:])
+	}
+	if f := strings.Fields(line); len(f) > 0 && f[0] == "/connect" {
+		if len(f) > 1 {
+			return m.openConnect(f[1])
+		}
+		m.enterRunPicker("Connect a provider (key stored in auth.json)", connectOptions(), "connect")
+		return nil
 	}
 	if f := strings.Fields(line); len(f) > 0 && f[0] == "/rename" {
 		return m.renameLiveSession(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/rename")))
@@ -504,12 +593,19 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 	case "/models":
 		prov := m.cmdState.Provider
 		return func() tea.Msg {
-			ms, err := llm.ListModelsFor(context.Background(), prov)
+			ctx, cancel := modelsCtx()
+			defer cancel()
+			ms, err := llm.ListModelsFor(ctx, prov)
 			return modelsMsg{provider: prov, models: ms, err: err}
 		}
 	case "/provider":
 		m.enterRunPicker("Select provider", providerOptionsList(), "provider")
 		return nil
+	case "/permissions":
+		if PermissionsSnapshot != nil {
+			return m.openPermissionsDialog()
+		}
+		// No snapshot installed: fall through to the text listing below.
 	}
 	cb := commands.Callbacks{
 		Paste: ClipboardImagePath,
@@ -556,6 +652,7 @@ func (m *Model) sessionSlash(line string) tea.Cmd {
 		Restore:     m.restoreCheckpoint,
 		Cost:        func() string { return m.usage.Report() },
 		Permissions: m.permissionsCmd,
+		Update:      UpdateHandler,
 	}
 	res, err := commands.Execute(context.Background(), m.cmdState, cb, line)
 	if err != nil {
@@ -781,6 +878,10 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	case "l":
 		return m, m.openSessionsDialog()
 	case "m":
+		// With a -models scope, cycle it (pi Ctrl+P); otherwise pick.
+		if next := commands.NextModel(m.cmdState); next != "" {
+			return m, m.showToast("model: "+next+" (applies to the next task)", false)
+		}
 		return m, m.sessionSlash("/models")
 	case "t":
 		m.enterRunPicker("Themes", themeOptionsList(), "theme")
@@ -797,6 +898,23 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 				state = "on"
 			}
 			return m, m.showToast("plan mode "+state, false)
+		}
+	case "i":
+		// Cycle the agent mode (build -> plan -> readonly), OpenCode
+		// primary-agent parity. Applies to the next submit; /mode sets
+		// an exact mode.
+		if m.cmdState != nil {
+			modes := project.AllModes()
+			cur := project.NormalizeModeName(m.cmdState.Mode)
+			next := modes[0].Name
+			for i, md := range modes {
+				if md.Name == cur {
+					next = modes[(i+1)%len(modes)].Name
+					break
+				}
+			}
+			m.cmdState.Mode = next
+			return m, m.showToast("agent mode: "+next, false)
 		}
 	case "h":
 		m.showHelp = true
@@ -942,6 +1060,10 @@ func (m *Model) restoreCheckpoint(runID string, seq int, apply bool) (string, er
 // "deny RULE", "remove RULE" edit; add "workspace" as a last word to write
 // the workspace file instead of the user file).
 var PermissionsHandler func(args string) (string, error)
+
+// PermissionsSnapshot, when installed, feeds the /permissions rule panel
+// (list/edit/remove). nil falls back to the text listing.
+var PermissionsSnapshot func() (allow, ask, deny, sess []string)
 
 func (m *Model) permissionsCmd(args string) (string, error) {
 	if PermissionsHandler == nil {

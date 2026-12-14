@@ -287,6 +287,185 @@ func TestImproverRecursiveMetaEvolveAndRevert(t *testing.T) {
 	}
 }
 
+func TestImproverConfirmsMarginalGains(t *testing.T) {
+	w := ws(t)
+	// baseline 1/3 → after 2/3 (marginal) → confirm back to 1/3: reject.
+	seq := []Score{
+		{Passed: 1, Total: 3, Turns: 9, Tokens: 900},
+		{Passed: 2, Total: 3, Turns: 8, Tokens: 800},
+		{Passed: 1, Total: 3, Turns: 9, Tokens: 900},
+	}
+	i := 0
+	im := &Improver{
+		WS: w, Rounds: 1, Confirm: true,
+		Eval: func(ctx context.Context) (Score, []Failure, error) {
+			s := seq[i]
+			if i < len(seq)-1 {
+				i++
+			}
+			return s, nil, nil
+		},
+		Propose: func(ctx context.Context, in ProposeInput) (Proposal, error) {
+			return Proposal{Memory: []MemOp{{Action: "add", Text: "unstable"}}}, nil
+		},
+	}
+	got, err := im.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Accepted {
+		t.Fatalf("an unconfirmed marginal gain must be rejected: %+v", got)
+	}
+	if len(ReadMemory(w, "project")) != 0 {
+		t.Fatal("rejected change must be rolled back")
+	}
+
+	// The same marginal gain confirmed twice is kept.
+	w2 := ws(t)
+	seq = []Score{
+		{Passed: 1, Total: 3},
+		{Passed: 2, Total: 3},
+		{Passed: 2, Total: 3},
+	}
+	i = 0
+	im = &Improver{
+		WS: w2, Rounds: 1, Confirm: true,
+		Eval: func(ctx context.Context) (Score, []Failure, error) {
+			s := seq[i]
+			if i < len(seq)-1 {
+				i++
+			}
+			return s, nil, nil
+		},
+		Propose: func(ctx context.Context, in ProposeInput) (Proposal, error) {
+			return Proposal{Memory: []MemOp{{Action: "add", Text: "stable"}}}, nil
+		},
+	}
+	got, _ = im.Run(context.Background())
+	if len(got) != 1 || !got[0].Accepted {
+		t.Fatalf("a confirmed gain must be kept: %+v", got)
+	}
+}
+
+func TestStatusReportsLearnedState(t *testing.T) {
+	w := ws(t)
+	if err := CreateSkill(w, Skill{Name: "s1", Description: "d", Body: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MemoryAdd(w, "project", "uses table tests"); err != nil {
+		t.Fatal(err)
+	}
+	appendJournal(w, Entry{Round: 1, Accepted: true, Reason: "improved: 3/4 pass"})
+	card := filepath.Join(w, ".gif", "mined-cards", "mined-x-1")
+	if err := os.MkdirAll(card, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(card, "task.yaml"), []byte("goal: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out := Status(w)
+	for _, want := range []string{"self-improvement status", "skills: 1", "1 accepted", "improved: 3/4", "mined golden cards: 1"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in\n%s", want, out)
+		}
+	}
+}
+
+func TestImproverBeamKeepsBestCandidate(t *testing.T) {
+	w := ws(t)
+	calls := 0
+	im := &Improver{
+		WS: w, Rounds: 1, Beam: 2,
+		Eval: func(ctx context.Context) (Score, []Failure, error) {
+			switch {
+			case hasSkill(w, "good"):
+				return Score{Passed: 3, Total: 4}, nil, nil
+			case hasSkill(w, "meh"):
+				return Score{Passed: 2, Total: 4}, nil, nil
+			}
+			return Score{Passed: 1, Total: 4}, nil, nil
+		},
+		Propose: func(ctx context.Context, in ProposeInput) (Proposal, error) {
+			calls++
+			name := "meh"
+			if calls == 2 {
+				name = "good"
+			}
+			return Proposal{Skills: []SkillOp{{Action: "create", Name: name, Description: "d", Body: "b"}}}, nil
+		},
+	}
+	got, err := im.Run(context.Background())
+	if err != nil || len(got) != 1 || !got[0].Accepted {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if !hasSkill(w, "good") {
+		t.Fatal("the best candidate must be the one kept")
+	}
+	if hasSkill(w, "meh") {
+		t.Fatal("worse candidates must be rolled back")
+	}
+}
+
+func hasSkill(w, name string) bool {
+	_, err := LoadSkill(w, name)
+	return err == nil
+}
+
+func TestNextParentRotates(t *testing.T) {
+	a := &stateArchive{items: []archiveEntry{{ID: 0}, {ID: 5}, {ID: 9}}}
+	for i, want := range []int{0, 5, 9, 0, 5} {
+		if got := nextParent(a, i); got != want {
+			t.Fatalf("explore %d: got %d want %d", i, got, want)
+		}
+	}
+	if got := nextParent(nil, 0); got != -1 {
+		t.Fatalf("nil archive: %d", got)
+	}
+}
+
+func TestImproverExploresArchiveButKeepsBest(t *testing.T) {
+	w := ws(t)
+	has := func(n string) bool {
+		_, err := LoadSkill(w, n)
+		return err == nil
+	}
+	calls := 0
+	im := &Improver{
+		WS: w, Rounds: 3, ExploreEvery: 1,
+		Eval: func(ctx context.Context) (Score, []Failure, error) {
+			switch {
+			case has("aaa") && has("bbb"):
+				return Score{Passed: 4, Total: 4}, nil, nil
+			case has("aaa"):
+				return Score{Passed: 3, Total: 4}, nil, nil
+			case has("bbb"):
+				return Score{Passed: 2, Total: 4}, nil, nil
+			}
+			return Score{Passed: 1, Total: 4}, nil, nil
+		},
+		Propose: func(ctx context.Context, in ProposeInput) (Proposal, error) {
+			calls++
+			name := []string{"aaa", "bbb", "ccc"}[calls-1]
+			return Proposal{Skills: []SkillOp{{Action: "create", Name: name, Description: "d", Body: "b"}}}, nil
+		},
+	}
+	if _, err := im.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Round 2 branched from the seed and improved it (b: 2/4) without beating
+	// the global best (a: 3/4), so it is a stepping stone, not the answer.
+	j := ReadJournal(w)
+	if len(j) != 3 || !j[1].Accepted || j[1].After.Passed != 2 {
+		t.Fatalf("branch should be accepted into the archive: %+v", j)
+	}
+	if !has("aaa") {
+		t.Fatal("the global best state must be the one left on disk")
+	}
+	if has("bbb") || has("ccc") {
+		t.Fatal("stepping stones and rejected states must not survive the run")
+	}
+}
+
 func TestScoreBetter(t *testing.T) {
 	a := Score{Passed: 2, Total: 4, Turns: 10, Tokens: 1000}
 	if a.Better(a) {

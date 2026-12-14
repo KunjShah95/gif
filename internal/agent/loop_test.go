@@ -4,7 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -31,7 +34,9 @@ func TestVerifyDetailCalledEachUnverifiedTurn(t *testing.T) {
 	calls := 0
 	fake := &llm.Fake{Script: []llm.Response{{Text: "done"}}}
 	res, _ := RunWithOptions(context.Background(), fake, "task", Budget{MaxTurns: 3}, Options{
-		VerifyDetail: func(context.Context) (bool, string) { calls++; return false, "compile boom" },
+		// Distinct detail per call: an identical SAW now triggers the stall
+		// exit (doc 34) before the budget, which has its own tests below.
+		VerifyDetail: func(context.Context) (bool, string) { calls++; return false, fmt.Sprintf("compile boom %d", calls) },
 	})
 	if res.Status != StatusPartial || calls != 3 {
 		t.Fatalf("res=%+v detailCalls=%d want partial/3", res, calls)
@@ -180,5 +185,225 @@ func TestPruneOldToolOutputs(t *testing.T) {
 	small := []llm.Message{{Role: "tool", Content: "a"}, {Role: "tool", Content: "b"}}
 	if got := pruneOldToolOutputs(small, Options{PruneProtectTokens: 1}, 1); got[0].Content != "a" {
 		t.Fatal("tiny savings must not trigger pruning")
+	}
+}
+
+// parallelTurnScript drives one turn with n tool calls, then a verified stop.
+func parallelTurnScript(n int) []llm.Response {
+	calls := make([]llm.ToolCall, n)
+	for i := range calls {
+		calls[i] = llm.ToolCall{Name: fmt.Sprintf("read_%d", i), Args: []byte(fmt.Sprintf(`{"i":%d}`, i))}
+	}
+	return []llm.Response{{ToolCalls: calls}, {Text: "done"}}
+}
+
+func TestParallelReadOnlyToolsRunConcurrently(t *testing.T) {
+	var cur, peak int32
+	tool := func(_ context.Context, call llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		time.Sleep(40 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "out:" + call.Name, nil
+	}
+	var toolOrder []string
+	res, _ := RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(4)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:         tool,
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(llm.ToolCall) bool { return true },
+		OnEvent: func(kind string, p map[string]any) {
+			if kind == "tool" {
+				name, _ := p["tool"].(string)
+				result, _ := p["result"].(string)
+				if result != "out:"+name {
+					t.Errorf("tool %s got result %q (results crossed between calls)", name, result)
+				}
+				toolOrder = append(toolOrder, name)
+			}
+		},
+	})
+	if res.Status != StatusDone {
+		t.Fatalf("res=%+v want done", res)
+	}
+	if got := atomic.LoadInt32(&peak); got < 2 {
+		t.Fatalf("peak concurrency = %d, want >= 2 (calls did not overlap)", got)
+	}
+	// Results must be recorded in the model's original call order.
+	want := []string{"read_0", "read_1", "read_2", "read_3"}
+	if strings.Join(toolOrder, ",") != strings.Join(want, ",") {
+		t.Fatalf("tool order = %v, want %v", toolOrder, want)
+	}
+}
+
+func TestSequentialWhenParallelNotAllowed(t *testing.T) {
+	var cur, peak int32
+	tool := func(context.Context, llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		if n > atomic.LoadInt32(&peak) {
+			atomic.StoreInt32(&peak, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "ok", nil
+	}
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:   tool,
+		Verify: func(context.Context) bool { return true },
+		// ParallelSafe nil: strict sequential execution.
+	})
+	if got := atomic.LoadInt32(&peak); got != 1 {
+		t.Fatalf("peak concurrency = %d, want 1 without ParallelSafe", got)
+	}
+}
+
+func TestOneUnsafeCallKeepsTurnSequential(t *testing.T) {
+	var cur, peak int32
+	tool := func(context.Context, llm.ToolCall) (string, error) {
+		n := atomic.AddInt32(&cur, 1)
+		if n > atomic.LoadInt32(&peak) {
+			atomic.StoreInt32(&peak, n)
+		}
+		time.Sleep(10 * time.Millisecond)
+		atomic.AddInt32(&cur, -1)
+		return "ok", nil
+	}
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool:         tool,
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(c llm.ToolCall) bool { return c.Name != "read_1" },
+	})
+	if got := atomic.LoadInt32(&peak); got != 1 {
+		t.Fatalf("peak concurrency = %d, want 1 when any call is unsafe", got)
+	}
+}
+
+func TestParallelPreservesToolEventOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	_, _ = RunWithOptions(context.Background(), &llm.Fake{Script: parallelTurnScript(3)}, "task", Budget{MaxTurns: 3}, Options{
+		Tool: func(_ context.Context, c llm.ToolCall) (string, error) {
+			// Later calls finish sooner; order must still follow the request.
+			time.Sleep(time.Duration(30-len(c.Name)) * time.Millisecond)
+			return c.Name, nil
+		},
+		Verify:       func(context.Context) bool { return true },
+		ParallelSafe: func(llm.ToolCall) bool { return true },
+		OnEvent: func(kind string, p map[string]any) {
+			if kind == "tool" {
+				mu.Lock()
+				order = append(order, p["tool"].(string))
+				mu.Unlock()
+			}
+		},
+	})
+	if strings.Join(order, ",") != "read_0,read_1,read_2" {
+		t.Fatalf("event order = %v, want request order", order)
+	}
+}
+
+// --- doc 34: structured checker feedback + same-SAW stall exit ---
+
+type captureClient struct{ reqs []llm.Request }
+
+func (c *captureClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	cp := req
+	cp.Messages = append([]llm.Message{}, req.Messages...)
+	c.reqs = append(c.reqs, cp)
+	return llm.Response{Text: "attempt"}, nil
+}
+
+func TestCheckerFeedbackIsStructuredExpectedSawDeadEnds(t *testing.T) {
+	details := []string{
+		"FAIL: TestAdd got 0 want 1\nsecond line of first failure",
+		"FAIL: TestSub got 9 want 7\nsecond line of second failure",
+	}
+	calls := 0
+	client := &captureClient{}
+	res, _ := RunWithOptions(context.Background(), client, "fix it", Budget{MaxTurns: 3}, Options{
+		DoneWhen:      []string{"checker exits 0: go test ./..."},
+		NoHealReflect: true, // a non-Fake client would otherwise earn a critic request
+		VerifyDetail: func(context.Context) (bool, string) {
+			calls++
+			if calls <= len(details) {
+				return false, details[calls-1]
+			}
+			return true, ""
+		},
+	})
+	if res.Status != StatusDone {
+		t.Fatalf("res=%+v want done on third check", res)
+	}
+	if len(client.reqs) != 3 {
+		t.Fatalf("captured %d requests, want 3", len(client.reqs))
+	}
+	// Turn 2's request carries the first feedback; turn 3's carries the
+	// second feedback WITH the first failure named as a dead end.
+	second := client.reqs[2].Messages[len(client.reqs[2].Messages)-1].Content
+	for _, want := range []string{
+		"EXPECTED: checker exits 0: go test ./...",
+		"SAW: FAIL: TestSub got 9 want 7",
+		"DEAD ENDS (already tried, do not repeat): FAIL: TestAdd got 0 want 1",
+		"checker output:",
+		"second line of second failure",
+	} {
+		if !strings.Contains(second, want) {
+			t.Fatalf("turn-3 feedback missing %q:\n%s", want, second)
+		}
+	}
+}
+
+func TestStallExitOnSameCheckerOutputTwice(t *testing.T) {
+	// Whitespace variation between identical failures must not disguise the
+	// repeat: normalisation collapses it.
+	details := []string{"FAIL:  x\n  got 0", "FAIL: x got 0"}
+	calls := 0
+	onEvent, evs := collectHealEvents()
+	res, _ := RunWithOptions(context.Background(), &llm.Fake{Script: []llm.Response{{Text: "done"}}}, "task", Budget{MaxTurns: 10}, Options{
+		OnEvent:  onEvent,
+		DoneWhen: []string{"checker exits 0: go test ./..."},
+		VerifyDetail: func(context.Context) (bool, string) {
+			d := details[min(calls, len(details)-1)]
+			calls++
+			return false, d
+		},
+	})
+	if res.Status != StatusPartial || res.Turns != 2 {
+		t.Fatalf("res=%+v want stall-exit partial at turn 2", res)
+	}
+	if !strings.Contains(res.Note, "stalled") || !strings.Contains(res.Note, "EXPECTED:") || !strings.Contains(res.Note, "SAW:") {
+		t.Fatalf("note missing escalation fields: %q", res.Note)
+	}
+	if !hasAction(*evs, "stall_exit") {
+		t.Fatalf("missing stall_exit heal event: %v", healActions(*evs))
+	}
+}
+
+func TestStallExitOnOscillationABA(t *testing.T) {
+	seq := []string{"boom A", "boom B", "boom A"}
+	calls := 0
+	res, _ := RunWithOptions(context.Background(), &llm.Fake{Script: []llm.Response{{Text: "trying"}}}, "task", Budget{MaxTurns: 10}, Options{
+		VerifyDetail: func(context.Context) (bool, string) {
+			d := seq[min(calls, len(seq)-1)]
+			calls++
+			return false, d
+		},
+	})
+	if res.Status != StatusPartial || res.Turns != 3 || !strings.Contains(res.Note, "boom A") {
+		t.Fatalf("res=%+v want A-B-A stall exit at turn 3 naming boom A", res)
+	}
+}
+
+func TestNoStallExitRunsToBudget(t *testing.T) {
+	res, _ := RunWithOptions(context.Background(), &llm.Fake{Script: []llm.Response{{Text: "again"}}}, "task", Budget{MaxTurns: 4}, Options{
+		NoStallExit:  true,
+		VerifyDetail: func(context.Context) (bool, string) { return false, "same boom" },
+	})
+	if res.Status != StatusPartial || res.Turns != 4 || !strings.Contains(res.Note, "turn budget exhausted") {
+		t.Fatalf("res=%+v want budget-exhausted partial at turn 4", res)
 	}
 }

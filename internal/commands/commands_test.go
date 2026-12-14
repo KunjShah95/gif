@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,5 +84,40 @@ func TestPasteImagesUnimage(t *testing.T) {
 	}
 	if r, _ := Execute(context.Background(), &State{}, Callbacks{}, "/paste"); !strings.Contains(r.Output, "TUI") {
 		t.Fatalf("paste without TUI: %q", r.Output)
+	}
+}
+
+func TestModeCommand(t *testing.T) {
+	st := &State{}
+	res, _ := Execute(context.Background(), st, Callbacks{}, "/mode")
+	if !strings.Contains(res.Output, "agent mode: build") || !strings.Contains(res.Output, "readonly") {
+		t.Fatalf("default /mode: %q", res.Output)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/mode readonly")
+	if st.Mode != "readonly" || !strings.Contains(res.Output, "agent mode set: readonly") {
+		t.Fatalf("/mode readonly: %q state=%+v", res.Output, st)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/mode bogus")
+	if !strings.Contains(res.Output, "unknown mode") || st.Mode != "readonly" {
+		t.Fatalf("/mode bogus must not change state: %q state=%+v", res.Output, st)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/status")
+	if !strings.Contains(res.Output, "mode=readonly") {
+		t.Fatalf("/status should show mode: %q", res.Output)
+	}
+}
+
+func TestUpdateCommand(t *testing.T) {
+	st := &State{}
+	if r, _ := Execute(context.Background(), st, Callbacks{}, "/update"); !strings.Contains(r.Output, "not available") {
+		t.Fatalf("no callback: %q", r.Output)
+	}
+	cb := Callbacks{Update: func() (string, error) { return "updated to gif 0.13.0", nil }}
+	if r, _ := Execute(context.Background(), st, cb, "/update"); r.Output != "updated to gif 0.13.0" {
+		t.Fatalf("update: %q", r.Output)
+	}
+	cb.Update = func() (string, error) { return "", errors.New("network down") }
+	if r, _ := Execute(context.Background(), st, cb, "/update"); !strings.Contains(r.Output, "network down") {
+		t.Fatalf("update error: %q", r.Output)
 	}
 }

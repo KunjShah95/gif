@@ -2,9 +2,8 @@
 
 import { motion, type Variants } from "framer-motion";
 import { providers } from "@/lib/data";
+import { EASE } from "@/lib/motion";
 import { SectionHead } from "./SectionHead";
-
-const EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 const grid: Variants = {
   hidden: {},

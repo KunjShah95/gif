@@ -529,7 +529,7 @@ h3 {
 
 .window {
   background: var(--term);
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.5);
   color: var(--term-text);
@@ -545,18 +545,6 @@ h3 {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--term-dim);
-}
-
-.dots {
-  display: flex;
-  gap: 6px;
-}
-
-.dots i {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: rgba(240, 236, 224, 0.14);
 }
 
 .window-model {
@@ -836,10 +824,9 @@ h3 {
   place-items: center;
   min-height: 210px;
   padding: 24px;
-  border-radius: 12px;
-  background-color: var(--bg);
-  background-image: radial-gradient(rgba(23, 22, 15, 0.09) 1px, transparent 1px);
-  background-size: 14px 14px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--surface), var(--sunk));
+  box-shadow: inset 0 0 0 1px var(--line);
   overflow: hidden;
 }
 
@@ -1170,7 +1157,7 @@ h3 {
 /* ── demo ── */
 .demo-media {
   position: relative;
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
   background: var(--term);
   aspect-ratio: 16 / 9;
@@ -1341,7 +1328,7 @@ h3 {
 /* ── install ── */
 .install-card {
   background: var(--term);
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
   color: var(--term-text);
   box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.5);
@@ -1518,6 +1505,25 @@ h3 {
   border-top: 1px solid var(--line);
   font-size: 13px;
   color: var(--faint);
+}
+
+/* oversized wordmark finish: ink at low contrast, dissolving into the paper */
+.footer-mark {
+  margin-top: 40px;
+  font-size: clamp(140px, 26vw, 320px);
+  font-weight: 600;
+  letter-spacing: -0.055em;
+  line-height: 0.78;
+  text-align: center;
+  color: rgba(23, 22, 15, 0.07);
+  user-select: none;
+  transition: color 0.4s var(--ease);
+  -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 98%);
+  mask-image: linear-gradient(180deg, #000 58%, transparent 98%);
+}
+
+.footer-mark:hover {
+  color: rgba(23, 22, 15, 0.13);
 }
 
 /* ── 404 ── */
@@ -2147,6 +2153,7 @@ body:has(.dx) .rails {
   line-height: 1.2;
   margin: 2em 0 0.6em;
   text-wrap: balance;
+  scroll-margin-top: 100px;
 }
 
 .md h1 {
@@ -2212,13 +2219,20 @@ body:has(.dx) .rails {
   margin: 0.3em 0;
 }
 
+.md p,
+.md li {
+  text-wrap: pretty;
+}
+
 .md li::marker {
   color: var(--faint);
 }
 
 .md blockquote {
-  padding: 2px 0 2px 18px;
+  padding: 10px 16px 10px 18px;
   border-left: 2px solid var(--ink);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--sunk) 45%, transparent);
   color: var(--muted);
   font-family: var(--serif);
   font-size: 20px;
@@ -2242,6 +2256,8 @@ body:has(.dx) .rails {
   overflow-x: auto;
   font-size: 13px;
   line-height: 1.7;
+  tab-size: 2;
+  box-shadow: inset 0 0 0 1px var(--term-line);
 }
 
 .md pre code {
@@ -2575,5 +2591,19 @@ body:has(.dx) .rails {
   }
 }
 
-.shots { display: grid; gap: 1.25rem; margin-top: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
-.shots img { display: block; width: 100%; height: auto; }
+.shots {
+  display: grid;
+  gap: 1.25rem;
+  margin-top: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+
+/* screenshots are 2774x1668: reserve the box before load (no CLS) and nest the
+   radius inside the 22px shell (22 - 10 padding = 12) */
+.shots img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2774 / 1668;
+  border-radius: 12px;
+}

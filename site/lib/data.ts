@@ -18,8 +18,8 @@ export const terminalScript: TerminalLine[] = [
   { text: "  re-plan · +1 lesson queued", tone: "dim" },
   { text: "exec go test ./...", tone: "base" },
   { text: "  ok github.com/KunjShah95/gif", tone: "ok" },
-  { text: "done verified · 14.2k tok · $0.03", tone: "ok" },
-  { text: "sleep queued · 2 lessons", tone: "dim" },
+  { text: "done verified · checker passed", tone: "ok" },
+  { text: "sleep queued · lessons pending", tone: "dim" },
 ];
 
 export type HealingLevel = {
@@ -90,6 +90,7 @@ export const providers = [
   "Qwen",
   "Zhipu GLM",
   "Moonshot Kimi",
+  "MiniMax",
   "Sarvam",
   "Ollama",
   "Azure",
@@ -102,6 +103,7 @@ export const providers = [
   "Cohere",
   "vLLM",
   "llama.cpp",
+  "LM Studio",
   "LiteLLM",
   "OpenRouter",
 ];
@@ -147,6 +149,9 @@ export const installTabs: InstallTab[] = [
         { text: "-model", tone: "dim" },
         { text: " qwen3.5-coder:latest" },
       ],
+      [],
+      [{ text: "# later: update in place, sha256-verified against the release", tone: "cm" }],
+      [{ text: "gif update" }],
     ],
     foot: { left: "single static binary", right: "Windows · macOS · Linux" },
   },
@@ -162,6 +167,6 @@ export const installTabs: InstallTab[] = [
       [{ text: "go build ./... && go vet ./... && go test ./..." }],
       [{ text: "./gif eval -tasks evals/tasks" }],
     ],
-    foot: { left: "Go ≥ 1.24", right: "MIT" },
+    foot: { left: "Go ≥ 1.27", right: "MIT" },
   },
 ];

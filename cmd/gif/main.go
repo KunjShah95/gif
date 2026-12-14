@@ -1225,6 +1225,7 @@ func cmdRun(args []string) error {
 	speak := fs.Bool("speak", false, "speak the final answer aloud (TTS)")
 	voice := fs.Bool("voice", false, "dictate the task by microphone (STT) instead of typing")
 	resume := fs.String("resume", "", "resume a past run id (see gif sessions): loads its local transcript as history")
+	continueF := fs.Bool("continue", false, "resume the most recent run in this workspace (pi --continue parity)")
 	var imagePaths listFlag
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
@@ -1310,6 +1311,17 @@ func cmdRun(args []string) error {
 	}
 	effApprove := *approve || (!set["approve"] && prof.Approve)
 	var resumeHistory []llm.Message
+	if *continueF && *resume == "" {
+		// pi --continue parity: resume the newest run in this workspace.
+		if st0, serr := store.Open(root); serr == nil {
+			if runs, lerr := st0.ListRuns(); lerr == nil && len(runs) > 0 {
+				*resume = runs[0].ID
+			}
+		}
+		if *resume == "" {
+			return fmt.Errorf("-continue: no previous runs in %s (run `gif run` first)", root)
+		}
+	}
 	if *resume != "" {
 		h, prevTask, rerr := loadResume(root, *resume)
 		if rerr != nil {

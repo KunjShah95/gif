@@ -15,8 +15,17 @@ import (
 // cmdSessions lists past runs stored under <workspace>/.gif/runs. Everything
 // stays on this device; the command only reads local JSONL.
 func cmdSessions(args []string) error {
-	if len(args) > 0 && args[0] == "prune" {
-		return cmdSessionsPrune(args[1:])
+	if len(args) > 0 {
+		switch args[0] {
+		case "prune":
+			return cmdSessionsPrune(args[1:])
+		case "fork":
+			return cmdSessionsFork(args[1:], false)
+		case "clone":
+			return cmdSessionsFork(args[1:], true)
+		case "export":
+			return cmdSessionsExport(args[1:])
+		}
 	}
 	fs := flag.NewFlagSet("sessions", flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
@@ -52,7 +61,7 @@ func cmdSessions(args []string) error {
 	for _, r := range runs {
 		fmt.Printf("%-24s %-10s %-6d %s\n", r.ID, r.Status, r.Turns, truncate(firstLine(r.Task), 60))
 	}
-	fmt.Println("\nresume one with: gif run -resume <RUN ID> [-task \"next step\"]")
+	fmt.Println("\nresume one with: gif run -resume <RUN ID> [-task \"next step\"]  (or -continue for the newest, sessions fork/clone to branch, sessions export to render)")
 	return nil
 }
 

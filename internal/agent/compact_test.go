@@ -89,3 +89,19 @@ func TestSystemOverrideReplacesPreamble(t *testing.T) {
 		t.Fatalf("system = %q", c.req.System)
 	}
 }
+
+func TestUserInboxSteersRun(t *testing.T) {
+	c := &recordClient{text: "ok"}
+	sent := false
+	_, _ = RunWithOptions(context.Background(), c, "task", Budget{MaxTurns: 1}, Options{UserInbox: func() []string {
+		if sent {
+			return nil
+		}
+		sent = true
+		return []string{"use the v2 API"}
+	}})
+	last := c.req.Messages[len(c.req.Messages)-1]
+	if last.Role != "user" || !strings.Contains(last.Content, "Message from the user") || !strings.Contains(last.Content, "use the v2 API") {
+		t.Fatalf("steer not delivered: %+v", c.req.Messages)
+	}
+}

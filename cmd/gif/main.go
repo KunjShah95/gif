@@ -616,6 +616,7 @@ type runConfig struct {
 	prompt           bool
 	eventHook        func(kind string, payload map[string]any)
 	inbox            func() []string // steering messages for a task session
+	userInbox        func() []string // /steer messages typed in the TUI mid-run
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
@@ -1103,6 +1104,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Inbox:            cfg.inbox,
+		UserInbox:        cfg.userInbox,
 		Tool:             hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, telRecord, execFn)),
 		// Independent read-only calls in one turn run concurrently: only when
 		// no hook script can observe them, the tool is in the known read-only
@@ -1624,6 +1626,8 @@ func cmdRun(args []string) error {
 			if prof.SystemAppend != "" {
 				cfg2.systemAppend = prof.SystemAppend + "\n\n" + cfg2.systemAppend
 			}
+			commands.DrainSteer() // drop steering typed while idle: it targets a run
+			cfg2.userInbox = commands.DrainSteer
 			cfg2.onDelta = func(turn int, text string) {
 				send(sess, tui.FormatEvent("llm_delta", map[string]any{"turn": turn, "text": text}))
 			}

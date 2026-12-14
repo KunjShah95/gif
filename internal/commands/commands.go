@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -96,6 +97,7 @@ var All = []Command{
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
 	{"compact", "compact conversation history before the next task", "/compact"},
+	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
 	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
@@ -118,6 +120,29 @@ func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
+
+var (
+	steerMu sync.Mutex
+	steerQ  []string
+)
+
+// Steer queues a user message for the running task (pi-style steering:
+// it is injected before the model's next turn instead of waiting for the
+// run to end, unlike a queued follow-up task).
+func Steer(msg string) {
+	steerMu.Lock()
+	steerQ = append(steerQ, msg)
+	steerMu.Unlock()
+}
+
+// DrainSteer returns and clears pending steering messages.
+func DrainSteer() []string {
+	steerMu.Lock()
+	defer steerMu.Unlock()
+	out := steerQ
+	steerQ = nil
+	return out
+}
 
 func Names() []string {
 	var out []string
@@ -384,6 +409,12 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: "restore error: " + err.Error()}, nil
 		}
 		return Result{Output: out}, nil
+	case "steer":
+		if strings.TrimSpace(args) == "" {
+			return Result{Output: "usage: /steer <message> — delivered to the running task before its next model turn"}, nil
+		}
+		Steer(strings.TrimSpace(args))
+		return Result{Output: "steering message queued for the running task's next turn"}, nil
 	case "compact":
 		RequestCompact()
 		return Result{Output: "history will be compacted before the next task"}, nil

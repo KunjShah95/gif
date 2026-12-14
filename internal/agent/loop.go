@@ -115,6 +115,8 @@ type Options struct {
 	// Inbox, when set, is polled before every model call; each returned string
 	// is appended as a user message (a coordinator steering a running task).
 	Inbox func() []string
+	// UserInbox is like Inbox for messages the human typed mid-run (/steer).
+	UserInbox func() []string
 	// ParallelSafe reports whether a tool call may run concurrently with the
 	// other calls of the same model turn. Return true only for side-effect
 	// free (read-only) calls that need no approval prompt, hooks with shared
@@ -224,6 +226,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			for _, note := range opts.Inbox() {
 				msgs = append(msgs, llm.Message{Role: "user", Content: "Message from the coordinator (follow it; it supersedes earlier instructions where they conflict): " + note})
 				opts.emit("steer", map[string]any{"turn": turn, "message": note})
+			}
+		}
+		if opts.UserInbox != nil {
+			for _, note := range opts.UserInbox() {
+				msgs = append(msgs, llm.Message{Role: "user", Content: "Message from the user while you were working (follow it; it supersedes earlier instructions where they conflict): " + note})
+				opts.emit("steer", map[string]any{"turn": turn, "message": note, "from": "user"})
 			}
 		}
 		llmStart := time.Now()

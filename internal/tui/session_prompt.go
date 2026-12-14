@@ -444,7 +444,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears)", len(m.pendingQ), truncate(v, 100))))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears · /steer <msg> redirects the running task now)", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}

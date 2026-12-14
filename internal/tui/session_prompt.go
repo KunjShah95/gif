@@ -231,7 +231,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste clipboard image or text"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · m model (cycles -models) · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -824,6 +824,10 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	case "l":
 		return m, m.openSessionsDialog()
 	case "m":
+		// With a -models scope, cycle it (pi Ctrl+P); otherwise pick.
+		if next := commands.NextModel(m.cmdState); next != "" {
+			return m, m.showToast("model: "+next+" (applies to the next task)", false)
+		}
 		return m, m.sessionSlash("/models")
 	case "t":
 		m.enterRunPicker("Themes", themeOptionsList(), "theme")

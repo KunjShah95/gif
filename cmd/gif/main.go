@@ -1319,6 +1319,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&summariseModelF, "reflect-model", "", "alias of -summarise-model")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
+	modelsCycleF := fs.String("models", "", "TUI: comma list of models ctrl+x m cycles through (same provider), e.g. claude-opus-5-5,claude-sonnet-5-5")
 	_ = fs.Parse(args)
 	if *printTask != "" && *task == "" {
 		*task = *printTask
@@ -1807,6 +1808,11 @@ func cmdRun(args []string) error {
 		defer func() { st.TapRun = nil }()
 		cs := &commands.State{Provider: provInfo, Model: modelInfo, MCP: *useMCP, Speak: *speak,
 			Plan: *planFlag, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
+		for _, mdl := range strings.Split(*modelsCycleF, ",") {
+			if mdl = strings.TrimSpace(mdl); mdl != "" {
+				cs.ModelCycle = append(cs.ModelCycle, mdl)
+			}
+		}
 		if effProvider == "" {
 			tui.ApplyPrefs(cs)
 			if cs.Provider == "" {

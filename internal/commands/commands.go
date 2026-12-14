@@ -33,6 +33,27 @@ type State struct {
 	Files     []string // workspace-relative file paths for @-mention completion
 	Lessons   int      // sleep-consolidation lessons available
 	Plan      bool     // plan-and-execute mode for submitted tasks
+	// ModelCycle is the scoped model list ctrl+x m cycles through
+	// (gif run -models a,b,c; pi --models + Ctrl+P parity).
+	ModelCycle []string
+}
+
+// NextModel advances st.Model to the next entry of st.ModelCycle (wrapping;
+// a model not in the list jumps to the first) and returns it, "" when no
+// cycle is configured.
+func NextModel(st *State) string {
+	if st == nil || len(st.ModelCycle) == 0 {
+		return ""
+	}
+	next := st.ModelCycle[0]
+	for i, m := range st.ModelCycle {
+		if m == st.Model {
+			next = st.ModelCycle[(i+1)%len(st.ModelCycle)]
+			break
+		}
+	}
+	st.Model = next
+	return next
 }
 
 // Callbacks supply context-specific effects. Nil callbacks fall back to

@@ -618,3 +618,185 @@ func TestACPTerminalHonoursContextCancelAndKills(t *testing.T) {
 		t.Fatalf("cancelled terminal must be killed")
 	}
 }
+
+func TestACPSetModePlanThenBuild(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	fake := &llm.Fake{Script: []llm.Response{
+		{Text: "PLAN: 1) read code 2) edit 3) test"},
+		{ToolCalls: []llm.ToolCall{jc("write_file", map[string]any{"path": "made.txt", "content": "built"})}},
+		{Text: "built it"},
+	}}
+	c := acpStart(t, &acpAgent{client: fake, maxTurns: 10, hist: map[string][]llm.Message{}})
+	c.send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	if r := c.next(); r["result"].(map[string]any)["agentCapabilities"].(map[string]any)["promptCapabilities"].(map[string]any)["embeddedContext"] != true {
+		t.Fatalf("embeddedContext must be advertised once implemented: %v", r)
+	}
+	c.send(map[string]any{"id": 2, "method": "session/new", "params": map[string]any{"cwd": ws}})
+	res := c.next()["result"].(map[string]any)
+	sid := res["sessionId"].(string)
+	if res["currentModeId"] != "build" {
+		t.Fatalf("new session must start in build mode: %v", res)
+	}
+	// Bogus mode is refused, never silently accepted.
+	c.send(map[string]any{"id": 3, "method": "session/set_mode", "params": map[string]any{"sessionId": sid, "modeId": "bogus"}})
+	if m := c.next(); m["error"] == nil {
+		t.Fatalf("bogus mode must error: %v", m)
+	}
+	c.send(map[string]any{"id": 4, "method": "session/set_mode", "params": map[string]any{"sessionId": sid, "modeId": "plan"}})
+	if m := c.next(); m["result"].(map[string]any)["currentModeId"] != "plan" {
+		t.Fatalf("set_mode plan: %v", m)
+	}
+	// Plan prompt: planning reply only, no edits.
+	c.send(map[string]any{"id": 5, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{map[string]any{"type": "text", "text": "plan the change"}}}})
+	var sawPlan bool
+	for {
+		m := c.next()
+		if m["method"] == "session/update" {
+			u := m["params"].(map[string]any)["update"].(map[string]any)
+			if cm, ok := u["content"].(map[string]any); ok {
+				if txt, _ := cm["text"].(string); strings.Contains(txt, "PLAN:") {
+					sawPlan = true
+				}
+			}
+			continue
+		}
+		if m["id"] == float64(5) {
+			break
+		}
+	}
+	if !sawPlan {
+		t.Fatal("plan mode must return the planning reply")
+	}
+	if _, err := os.Stat(filepath.Join(ws, "made.txt")); !os.IsNotExist(err) {
+		t.Fatal("plan mode must not edit files")
+	}
+	// Back to build: coding works again.
+	c.send(map[string]any{"id": 6, "method": "session/set_mode", "params": map[string]any{"sessionId": sid, "modeId": "build"}})
+	_ = c.next()
+	c.send(map[string]any{"id": 7, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{map[string]any{"type": "text", "text": "now build it"}}}})
+	for {
+		m := c.next()
+		if m["id"] == float64(7) {
+			break
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(ws, "made.txt")); err != nil || string(b) != "built" {
+		t.Fatalf("build mode after plan must edit: %q err=%v", b, err)
+	}
+}
+
+func TestACPEmbeddedContextReachesModel(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	capM := &acpCaptureModel{script: []llm.Response{{Text: "seen"}}}
+	c := acpStart(t, &acpAgent{client: capM, maxTurns: 10, hist: map[string][]llm.Message{}})
+	c.send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": true}}}})
+	_ = c.next()
+	c.send(map[string]any{"id": 2, "method": "session/new", "params": map[string]any{"cwd": ws}})
+	sid := c.next()["result"].(map[string]any)["sessionId"].(string)
+	c.send(map[string]any{"id": 3, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{
+		map[string]any{"type": "text", "text": "summarize this"},
+		map[string]any{"type": "embeddedContext", "uri": "file:///virtual/buffer.txt"},
+	}}})
+	// Answer the editor fs/read_text_file request the server makes for the
+	// embedded context, then drain to the prompt response.
+	for {
+		m := c.next()
+		if m["method"] == "fs/read_text_file" {
+			c.send(map[string]any{"id": m["id"], "result": map[string]any{"content": "EMBEDDED-BUFFER-TEXT"}})
+			continue
+		}
+		if m["id"] == float64(3) {
+			break
+		}
+	}
+	var all string
+	for _, r := range capM.reqs {
+		for _, msg := range r.Messages {
+			all += msg.Content + "\n"
+		}
+	}
+	if !strings.Contains(all, "EMBEDDED-BUFFER-TEXT") {
+		t.Fatalf("embedded context must reach the model:\n%s", all)
+	}
+}
+
+func TestACPAudioBlockFailsLoudlyWithoutSTT(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	t.Setenv("GIF_STT_PROVIDER", "no-such-provider-xyz")
+	capM := &acpCaptureModel{script: []llm.Response{{Text: "seen"}}}
+	c := acpStart(t, &acpAgent{client: capM, maxTurns: 10, hist: map[string][]llm.Message{}})
+	c.send(map[string]any{"id": 1, "method": "session/new", "params": map[string]any{"cwd": ws}})
+	sid := c.next()["result"].(map[string]any)["sessionId"].(string)
+	c.send(map[string]any{"id": 2, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{
+		map[string]any{"type": "audio", "mimeType": "audio/wav", "data": "AAAA"},
+	}}})
+	m := c.next()
+	if m["error"] == nil {
+		t.Fatalf("audio without STT must be an explicit error, not a silent drop: %v", m)
+	}
+	msg := m["error"].(map[string]any)["message"].(string)
+	if !strings.Contains(msg, "audio") {
+		t.Fatalf("error must name the audio problem: %s", msg)
+	}
+	if len(capM.reqs) != 0 {
+		t.Fatal("model must not be called for a failed audio prompt")
+	}
+}
+
+// streamSink grows terminal output over time and records updates.
+type streamSink struct {
+	updates []map[string]any
+	polls   int
+}
+
+func (s *streamSink) Update(u map[string]any) { s.updates = append(s.updates, u) }
+func (s *streamSink) Permission(context.Context, acp.PermissionRequest) (bool, error) {
+	return true, nil
+}
+func (s *streamSink) Caps() acp.ClientCaps                                 { return acp.ClientCaps{Terminal: true} }
+func (s *streamSink) ReadTextFile(context.Context, string) (string, error) { return "", nil }
+func (s *streamSink) WriteTextFile(context.Context, string, string) error  { return nil }
+func (s *streamSink) TerminalCreate(context.Context, string, string) (string, error) {
+	return "term_1", nil
+}
+func (s *streamSink) TerminalWaitForExit(ctx context.Context, _ string) (int, error) {
+	select {
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	case <-time.After(350 * time.Millisecond):
+		return 0, nil
+	}
+}
+func (s *streamSink) TerminalOutput(context.Context, string) (string, error) {
+	s.polls++
+	if s.polls <= 1 {
+		return "part1 ", nil
+	}
+	return "part1 part2", nil
+}
+func (s *streamSink) TerminalKill(context.Context, string) error    { return nil }
+func (s *streamSink) TerminalRelease(context.Context, string) error { return nil }
+
+func TestACPTerminalStreamsOutputBeforeExit(t *testing.T) {
+	sink := &streamSink{}
+	term := acpTerminal{sink: sink, ctx: context.Background()}
+	out, code, err := term.RunTerminal(context.Background(), "spew", ".")
+	if err != nil || code != 0 {
+		t.Fatalf("run: %v code=%d out=%q", err, code, out)
+	}
+	if out != "part1 part2" {
+		t.Fatalf("final output = %q", out)
+	}
+	streamed := 0
+	for _, u := range sink.updates {
+		if u["sessionUpdate"] == "terminal_output" {
+			streamed++
+		}
+	}
+	if streamed == 0 {
+		t.Fatalf("expected streamed terminal_output updates before exit, got %v updates", len(sink.updates))
+	}
+}

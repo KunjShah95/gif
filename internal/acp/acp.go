@@ -18,12 +18,17 @@ package acp
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -34,6 +39,9 @@ const ProtocolVersion = 1
 type Session struct {
 	ID  string
 	Cwd string
+	// Mode is "build" (default, coding agent) or "plan" (planning only,
+	// no edits) ? set via session/set_mode (issue #68).
+	Mode string
 	// MCPServers are the MCP servers the client passed in session/new or
 	// session/load (issue #42); the agent wires them into its runs.
 	MCPServers []config.MCPServer
@@ -257,7 +265,7 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) {
 			"protocolVersion": ProtocolVersion,
 			"agentCapabilities": map[string]any{
 				"loadSession":        true,
-				"promptCapabilities": map[string]any{"image": true, "audio": false, "embeddedContext": false},
+				"promptCapabilities": map[string]any{"image": true, "audio": false, "embeddedContext": true},
 			},
 			"agentInfo":   map[string]any{"name": "gif", "title": "GIF", "version": s.version},
 			"authMethods": []any{},
@@ -276,7 +284,7 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) {
 		s.smu.Lock()
 		s.sessions[sess.ID] = sess
 		s.smu.Unlock()
-		s.reply(m.ID, map[string]any{"sessionId": sess.ID})
+		s.reply(m.ID, map[string]any{"sessionId": sess.ID, "modes": sessionModes(), "currentModeId": sessionMode(sess)})
 	case "session/load":
 		var p struct {
 			SessionID  string             `json:"sessionId"`
@@ -303,12 +311,53 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) {
 				"update":    map[string]any{"sessionUpdate": kind, "content": map[string]any{"type": "text", "text": h.Text}},
 			})
 		}
-		s.reply(m.ID, map[string]any{})
+		s.reply(m.ID, map[string]any{"modes": sessionModes(), "currentModeId": sessionMode(sess)})
+	case "session/set_mode":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			ModeID    string `json:"modeId"`
+			Mode      string `json:"mode"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		mode := p.ModeID
+		if mode == "" {
+			mode = p.Mode
+		}
+		s.smu.Lock()
+		sess := s.sessions[p.SessionID]
+		if sess != nil && (mode == "plan" || mode == "build") {
+			sess.Mode = mode
+		}
+		s.smu.Unlock()
+		switch {
+		case sess == nil:
+			s.fail(m.ID, -32602, "unknown session "+p.SessionID)
+		case mode != "plan" && mode != "build":
+			s.fail(m.ID, -32602, fmt.Sprintf("unknown mode %q (want plan|build)", mode))
+		default:
+			s.reply(m.ID, map[string]any{"currentModeId": mode})
+		}
 	default:
 		if len(m.ID) > 0 {
 			s.fail(m.ID, -32601, "method not found: "+m.Method)
 		}
 	}
+}
+
+// sessionModes advertises the modes session/new and session/load report
+// (issue #68): build = full coding agent, plan = planning only.
+func sessionModes() []map[string]any {
+	return []map[string]any{
+		{"id": "build", "name": "Build"},
+		{"id": "plan", "name": "Plan"},
+	}
+}
+
+func sessionMode(s *Session) string {
+	if s != nil && s.Mode == "plan" {
+		return "plan"
+	}
+	return "build"
 }
 
 type sink struct {
@@ -458,6 +507,8 @@ func (s *Server) prompt(parent context.Context, m rpcMsg) {
 			Type      string `json:"type"`
 			Text      string `json:"text"`
 			Data      string `json:"data"`
+			URI       string `json:"uri"`
+			Name      string `json:"name"`
 			MimeType  string `json:"mimeType"`
 			MediaType string `json:"mediaType"`
 		} `json:"prompt"`
@@ -485,14 +536,17 @@ func (s *Server) prompt(parent context.Context, m rpcMsg) {
 	}
 	defer func() { s.smu.Lock(); delete(s.cancels, p.SessionID); s.smu.Unlock() }()
 	text := ""
+	addText := func(seg string) {
+		if text != "" && seg != "" {
+			text += "\n"
+		}
+		text += seg
+	}
 	var images []llm.Image
 	for _, c := range p.Prompt {
 		switch c.Type {
 		case "text":
-			if text != "" {
-				text += "\n"
-			}
-			text += c.Text
+			addText(c.Text)
 		case "image":
 			mt := c.MimeType
 			if mt == "" {
@@ -501,8 +555,52 @@ func (s *Server) prompt(parent context.Context, m rpcMsg) {
 			if c.Data != "" {
 				images = append(images, llm.Image{MediaType: mt, DataB64: c.Data})
 			}
+		case "embeddedContext":
+			// Passed through as context (issue #68): inline text wins;
+			// otherwise fetch the URI through the editor fs sink.
+			seg := c.Text
+			if seg == "" && c.URI != "" {
+				editorSink := sink{s, p.SessionID}
+				if content, rerr := editorSink.ReadTextFile(ctx, embeddedContextPath(c.URI)); rerr == nil {
+					seg = content
+				} else {
+					seg = fmt.Sprintf("[embedded context %s unavailable: %v]", c.URI, rerr)
+				}
+			}
+			if seg != "" {
+				label := c.URI
+				if label == "" {
+					label = c.Name
+				}
+				addText(fmt.Sprintf("[embedded context: %s]\n%s", label, seg))
+			}
+		case "audio":
+			// Via the configured STT provider (issue #68); never silently
+			// dropped ? an explicit error beats a missing instruction.
+			if c.Data == "" {
+				continue
+			}
+			raw, derr := base64.StdEncoding.DecodeString(c.Data)
+			if derr != nil {
+				s.fail(m.ID, -32000, "audio prompt block: invalid base64 data")
+				return
+			}
+			mt := c.MimeType
+			if mt == "" {
+				mt = c.MediaType
+			}
+			stt, serr := audio.FromEnv(os.Getenv("GIF_STT_PROVIDER"))
+			if serr != nil {
+				s.fail(m.ID, -32000, fmt.Sprintf("audio prompt blocks unsupported here (no STT provider): %v", serr))
+				return
+			}
+			transcript, terr := stt.Transcribe(ctx, raw, "prompt"+audioExt(mt))
+			if terr != nil {
+				s.fail(m.ID, -32000, fmt.Sprintf("audio prompt block transcription failed: %v", terr))
+				return
+			}
+			addText("[audio transcript]\n" + transcript)
 		}
-		// audio blocks: no model-side representation in this client; dropped.
 	}
 	stop, err := s.agent.Prompt(ctx, sess, text, images, sink{s, p.SessionID})
 	if ctx.Err() != nil && parent.Err() == nil {
@@ -513,4 +611,34 @@ func (s *Server) prompt(parent context.Context, m rpcMsg) {
 		return
 	}
 	s.reply(m.ID, map[string]any{"stopReason": stop})
+}
+
+// embeddedContextPath turns an embeddedContext URI into a path for the
+// editor fs sink: file:// URIs lose their scheme, anything else passes
+// through as-is (the sink/editor resolves it).
+func embeddedContextPath(uri string) string {
+	if strings.HasPrefix(uri, "file://") {
+		p := strings.TrimPrefix(uri, "file://")
+		if filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Clean(p)
+	}
+	return uri
+}
+
+func audioExt(mime string) string {
+	switch {
+	case strings.Contains(mime, "wav"):
+		return ".wav"
+	case strings.Contains(mime, "mp3") || strings.Contains(mime, "mpeg"):
+		return ".mp3"
+	case strings.Contains(mime, "ogg"):
+		return ".ogg"
+	case strings.Contains(mime, "webm"):
+		return ".webm"
+	case strings.Contains(mime, "flac"):
+		return ".flac"
+	}
+	return ".wav"
 }

@@ -183,11 +183,24 @@ func NewRegistry(root string) Registry {
 }
 
 func (r Registry) indexFor(ctx context.Context, root string) (*rag.Index, error) {
+	var idx *rag.Index
+	var err error
 	if r.cache != nil && root == r.Root {
-		r.cache.once.Do(func() { r.cache.idx, r.cache.err = rag.BuildContext(ctx, root) })
-		return r.cache.idx, r.cache.err
+		r.cache.once.Do(func() { idx, err = rag.BuildContext(ctx, root); r.cache.idx, r.cache.err = idx, err })
+		idx, err = r.cache.idx, r.cache.err
+	} else {
+		idx, err = rag.BuildContext(ctx, root)
 	}
-	return rag.BuildContext(ctx, root)
+	if err == nil && idx != nil && r.FSRead != nil && idx.FileReader == nil {
+		// Editor-backed reads for scoring/snippets (issue #68): unsaved
+		// buffers are what search/code_context see in ACP mode. The
+		// closure captures this registry's FSRead (per-run in ACP mode).
+		fsRead := r.FSRead
+		idx.FileReader = func(rel string) (string, error) {
+			return fsRead.ReadTextFile(ctx, filepath.Join(root, rel))
+		}
+	}
+	return idx, err
 }
 
 func argsMap(raw json.RawMessage) map[string]any {
@@ -359,7 +372,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 
 var skipDirs = map[string]bool{".git": true, ".gif": true, "vendor": true, "node_modules": true, "testdata": false}
 
-func (r Registry) search(_ context.Context, query, sub string) (string, error) {
+func (r Registry) search(ctx context.Context, query, sub string) (string, error) {
 	if query == "" {
 		return "", fmt.Errorf("search: empty query")
 	}
@@ -386,7 +399,9 @@ func (r Registry) search(_ context.Context, query, sub string) (string, error) {
 		if guard.IsSecret(info.Name()) {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		// Editor-backed when FSRead is wired (issue #68): search sees
+		// unsaved buffers, not stale disk contents.
+		data, err := r.readText(ctx, path)
 		if err != nil {
 			return nil
 		}

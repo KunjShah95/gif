@@ -249,7 +249,36 @@ func (a acpTerminal) RunTerminal(ctx context.Context, command, cwd string) (stri
 		defer relCancel()
 		_ = a.sink.TerminalRelease(relCtx, id)
 	}()
+	// Stream incremental output while the command runs (issue #68)
+	// instead of only polling after exit: forward each new chunk as a
+	// terminal_output session update. The authoritative final output is
+	// still fetched after exit below; poll errors (many clients only
+	// answer terminal/output after exit) are ignored.
+	stopPoll := make(chan struct{})
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		seen := ""
+		for {
+			select {
+			case <-stopPoll:
+				return
+			case <-ticker.C:
+				out, perr := a.sink.TerminalOutput(ctx, id)
+				if perr != nil || len(out) <= len(seen) {
+					continue
+				}
+				chunk := out[len(seen):]
+				seen = out
+				a.sink.Update(map[string]any{"sessionUpdate": "terminal_output", "terminalId": id, "data": chunk})
+			}
+		}
+	}()
 	code, err := a.sink.TerminalWaitForExit(ctx, id)
+	close(stopPoll)
+	<-pollDone
 	if err != nil {
 		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = a.sink.TerminalKill(killCtx, id)
@@ -258,6 +287,36 @@ func (a acpTerminal) RunTerminal(ctx context.Context, command, cwd string) (stri
 	}
 	out, err := a.sink.TerminalOutput(ctx, id)
 	return out, code, err
+}
+
+// planPrompt serves session/set_mode=plan (issue #68): one planning call,
+// no tools, no edits ? the reply is streamed and persisted like a normal
+// turn so a later build prompt continues from the plan.
+func (a *acpAgent) planPrompt(ctx context.Context, s *acp.Session, text string, images []llm.Image, sink acp.Sink) (string, error) {
+	a.mu.Lock()
+	hist := append([]llm.Message{}, a.hist[s.ID]...)
+	a.mu.Unlock()
+	msgs := append(hist, llm.Message{Role: "user", Content: text, Images: images})
+	resp, err := a.client.Complete(ctx, llm.Request{
+		System:   "You are a planning agent inside a coding editor. Reply with a concrete step-by-step plan (no tool calls, no code edits): ordered steps, files likely touched, and how each step will be verified.",
+		Messages: msgs,
+	})
+	if err != nil {
+		return "", err
+	}
+	sink.Update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": resp.Text}})
+	a.mu.Lock()
+	if a.hist == nil {
+		a.hist = map[string][]llm.Message{}
+	}
+	h := append(a.hist[s.ID], llm.Message{Role: "user", Content: text}, llm.Message{Role: "assistant", Content: resp.Text})
+	if len(h) > 40 {
+		h = h[len(h)-40:]
+	}
+	a.hist[s.ID] = h
+	a.mu.Unlock()
+	a.persistSession(s)
+	return "end_turn", nil
 }
 
 func acpKind(tool string) string {
@@ -273,6 +332,9 @@ func acpKind(tool string) string {
 }
 
 func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, images []llm.Image, sink acp.Sink) (string, error) {
+	if s.Mode == "plan" {
+		return a.planPrompt(ctx, s, text, images, sink)
+	}
 	st, err := store.Open(s.Cwd)
 	if err != nil {
 		return "", err

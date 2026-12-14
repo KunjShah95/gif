@@ -58,6 +58,10 @@ type Index struct {
 	lspMu       sync.Mutex          `json:"-"`
 	lspCache    map[string][]Symbol `json:"-"`
 	lspDisabled bool                `json:"-"`
+	// FileReader, when set, reads file contents by workspace-relative
+	// path instead of disk (ACP editor buffers, issue #68). The index
+	// build itself still walks disk for symbols; scoring/snippets use it.
+	FileReader func(rel string) (string, error) `json:"-"`
 	// reuseEmbeddings carries hash-valid cached vectors into embedFiles
 	// during an incremental build (issue #81); never serialized.
 	reuseEmbeddings map[string][]float32 `json:"-"`
@@ -485,11 +489,11 @@ func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) s
 			}
 		}
 		// text hits (read file, count token lines, cap work)
-		data, err := os.ReadFile(filepath.Join(ix.Root, rel))
+		textStr, err := ix.readRel(rel)
 		if err != nil {
 			continue
 		}
-		text := strings.ToLower(string(data))
+		text := strings.ToLower(textStr)
 		for _, tok := range toks {
 			scores[rel] += strings.Count(text, tok)
 		}
@@ -551,11 +555,11 @@ func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) s
 			b.WriteString("imports: " + strings.Join(f.Imports, ", ") + "\n")
 		}
 		// matching snippets with line numbers
-		data, err := os.ReadFile(filepath.Join(ix.Root, r.path))
+		dataStr, err := ix.readRel(r.path)
 		if err != nil {
 			continue
 		}
-		lines := strings.Split(string(data), "\n")
+		lines := strings.Split(dataStr, "\n")
 		shown := 0
 		for i, ln := range lines {
 			low := strings.ToLower(ln)
@@ -711,4 +715,14 @@ func importMatchesSeed(module, imp, seedRel string) bool {
 		}
 	}
 	return true
+}
+
+// readRel reads a workspace-relative file through FileReader when wired
+// (editor buffers in ACP mode), else from disk under Root.
+func (ix *Index) readRel(rel string) (string, error) {
+	if ix.FileReader != nil {
+		return ix.FileReader(rel)
+	}
+	data, err := os.ReadFile(filepath.Join(ix.Root, rel))
+	return string(data), err
 }

@@ -13,7 +13,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -218,10 +217,10 @@ func (ix *Index) fileSummary(rel string) string {
 	for _, s := range f.Symbols {
 		b.WriteString(" " + s.Kind + " " + s.Name)
 	}
-	data, err := os.ReadFile(filepath.Join(ix.Root, rel))
+	textData, err := ix.readRel(rel)
 	if err == nil {
 		b.WriteString("\n")
-		text := string(data)
+		text := textData
 		if len(text) > 1500 {
 			text = text[:1500]
 		}

@@ -13,14 +13,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/agent"
+	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/worktree"
 )
@@ -229,10 +232,43 @@ func (a *apiServer) handleListRuns(w http.ResponseWriter, r *http.Request) {
 	for i := range runs {
 		runs[i].Status = a.runStatus(runs[i].ID, runs[i].Status)
 	}
+	// Optional filters (issue #73): ?status=<effective status> and ?limit=N
+	// (newest first, applied after filtering; 0/absent = all, for backward
+	// compatibility with clients that expect the full list).
+	if status := strings.TrimSpace(r.URL.Query().Get("status")); status != "" {
+		filtered := runs[:0]
+		for _, ri := range runs {
+			if ri.Status == status {
+				filtered = append(filtered, ri)
+			}
+		}
+		runs = filtered
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("limit")); v != "" {
+		limit, err := parseAPILimit(v)
+		if err != nil {
+			apiError(w, 400, "limit must be a non-negative integer")
+			return
+		}
+		if limit > 0 && len(runs) > limit {
+			runs = runs[:limit]
+		}
+	}
 	if runs == nil {
 		runs = []store.RunInfo{}
 	}
 	apiJSON(w, 200, runs)
+}
+
+func parseAPILimit(v string) (int, error) {
+	n := 0
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			return 0, fmt.Errorf("invalid limit")
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, nil
 }
 
 func (a *apiServer) handleCreateRun(w http.ResponseWriter, r *http.Request) {
@@ -343,6 +379,12 @@ func (a *apiServer) handleGetRun(w http.ResponseWriter, r *http.Request) {
 				}
 				break
 			}
+		}
+		// Isolated runs return their worktree diff as an artifact
+		// (issue #73, parity with serve-a2a's delegated.patch).
+		if patch, err := os.ReadFile(filepath.Join(a.st.RunDir(id), "delegated.patch")); err == nil && len(patch) > 0 {
+			out["patch"] = string(patch)
+			out["artifacts"] = []string{filepath.Join(a.st.RunDir(id), "delegated.patch")}
 		}
 		apiJSON(w, 200, out)
 		return
@@ -456,7 +498,10 @@ func openAPISpec() map[string]any {
 				"parameters": []any{map[string]any{"name": "provider", "in": "query", "required": true, "schema": str}},
 				"responses":  map[string]any{"200": ok("models with limits and prices", arr(ref("Model"))), "404": errResp, "502": errResp}}},
 			"/api/runs": map[string]any{
-				"get": map[string]any{"operationId": "listRuns", "responses": map[string]any{"200": ok("runs, newest first", arr(ref("RunInfo")))}},
+				"get": map[string]any{"operationId": "listRuns", "parameters": []any{
+					map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0}, "description": "max runs to return, newest first (0/absent = all)"},
+					map[string]any{"name": "status", "in": "query", "schema": str, "description": "filter by effective status (running|done|partial|failed|cancelled|unfinished)"}},
+					"responses": map[string]any{"200": ok("runs, newest first", arr(ref("RunInfo"))), "400": errResp}},
 				"post": map[string]any{"operationId": "createRun",
 					"requestBody": map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": ref("RunRequest")}}},
 					"responses":   map[string]any{"202": ok("run started", ref("RunStarted")), "400": errResp, "403": errResp, "429": errResp}}},
@@ -516,7 +561,12 @@ func cmdServeAPI(args []string) error {
 	concurrency := fs.Int("max-runs", 2, "max concurrent runs")
 	isolate := fs.Bool("isolate", true, "run each task in its own temporary git worktree")
 	allowChecker := fs.Bool("allow-checker", false, "let API callers set a checker command (it executes on this machine)")
+	sandboxOn := fs.Bool("sandbox", false, "run shell tools sandboxed (network off, fs read-only outside the workspace)")
+	sandboxNet := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only)")
+	trustCfg := fs.Bool("trust-config", false, "trust workspace gif.yaml executable settings (checker, providers, prompts) and allow rules")
 	_ = fs.Parse(args)
+	setFlags := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
 	root, err := absRoot(*ws)
 	if err != nil {
 		return err
@@ -524,6 +574,28 @@ func cmdServeAPI(args []string) error {
 	st, err := store.Open(root)
 	if err != nil {
 		return err
+	}
+	// Profile + trust, exactly like `gif run` (issue #73): a cloned
+	// workspace's gif.yaml executable settings only apply when trusted.
+	prof, err := config.Load(root)
+	if err != nil {
+		return fmt.Errorf("gif.yaml: %w", err)
+	}
+	trusted := *trustCfg || os.Getenv("GIF_TRUST_WORKSPACE_CONFIG") != ""
+	if !trusted {
+		if prof.BaseURL != "" || prof.Checker != "" || len(prof.MCPServers) > 0 || prof.SystemAppend != "" || prof.Approve || len(prof.Providers) > 0 {
+			fmt.Fprintln(os.Stderr, "note: ignoring gif.yaml executable settings (untrusted workspace); pass -trust-config to apply them")
+		}
+		prof.BaseURL, prof.Checker, prof.MCPServers, prof.SystemAppend, prof.Approve = "", "", nil, "", false
+		prof.Providers = nil
+	} else {
+		for _, e := range llm.RegisterDefs(prof.Providers) {
+			fmt.Fprintf(os.Stderr, "warning: gif.yaml providers: %v\n", e)
+		}
+	}
+	effMaxTurns := *maxTurns
+	if !setFlags["max-turns"] && prof.MaxTurns > 0 {
+		effMaxTurns = prof.MaxTurns
 	}
 	token := strings.TrimSpace(os.Getenv("GIF_API_TOKEN"))
 	generated := false
@@ -545,47 +617,14 @@ func cmdServeAPI(args []string) error {
 	if isLoopbackHost(*host) {
 		hosts = []string{"127.0.0.1:" + p, "localhost:" + p, "[::1]:" + p}
 	}
-	runner := func(ctx context.Context, runID string, req apiRunRequest) (agent.Result, error) {
-		prov, mod := req.Provider, req.Model
-		if prov == "" {
-			prov = *provider
-		}
-		if mod == "" {
-			mod = *model
-		}
-		client, err := buildClient(prov, mod, *fake, *script, "")
-		if err != nil {
-			return agent.Result{}, err
-		}
-		taskRoot := root
-		if *isolate {
-			w, werr := worktree.Create(root)
-			switch {
-			case werr == nil:
-				taskRoot = w.Dir
-				defer func() { _ = w.Remove() }()
-			case errors.Is(werr, worktree.ErrNotGit):
-			default:
-				fmt.Fprintf(os.Stderr, "warning: worktree isolation unavailable: %v (using shared workspace)\n", werr)
-			}
-		}
-		turns := req.MaxTurns
-		if turns == 0 {
-			turns = *maxTurns
-		}
-		usd := req.MaxUSD
-		if usd == 0 {
-			usd = *maxUSD
-		}
-		return runAgent(ctx, runConfig{
-			root: taskRoot, st: st, runID: runID,
-			policy:       guard.Policy{Root: taskRoot}, // no tty: destructive commands are denied
-			checker:      req.Checker,
-			maxTurns:     turns,
-			maxUSD:       usd,
-			systemAppend: heal.ContextText(root, req.Task),
-		}, client, req.Task)
-	}
+	runner := buildAPIRunner(apiRunnerConfig{
+		root: root, st: st,
+		provider: *provider, model: *model, baseURL: prof.BaseURL,
+		fake: *fake, script: *script,
+		maxTurns: effMaxTurns, maxUSD: *maxUSD,
+		isolate: *isolate, sandbox: *sandboxOn, sandboxNet: splitCommaList(*sandboxNet),
+		trusted: trusted, prof: prof,
+	})
 	api := newAPIServer(root, st, token, hosts, *concurrency, runner)
 	api.allowChecker = *allowChecker
 	srv := &http.Server{Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -612,4 +651,122 @@ func cmdServeAPI(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// apiRunnerConfig carries the server-level defaults for buildAPIRunner
+// (issue #73): profile and trust are resolved once at startup in
+// cmdServeAPI, exactly like `gif run`; per-request fields win over them.
+type apiRunnerConfig struct {
+	root            string
+	st              *store.Store
+	provider, model string // server defaults (flags); "" = env/below
+	baseURL         string // trusted gif.yaml base_url ("" = resolver default)
+	fake            bool
+	script          string
+	maxTurns        int
+	maxUSD          float64
+	isolate         bool
+	sandbox         bool
+	sandboxNet      []string
+	trusted         bool
+	prof            config.Config
+	perms           *project.PermSet                                 // test injection; nil = load per run
+	clientFactory   func(provider, model string) (llm.Client, error) // test injection
+}
+
+// buildAPIRunner is the production serve-api runner (issue #73): it honours
+// the gif.yaml profile and persisted permissions like `gif run`, supports
+// -sandbox, and returns an isolated run's worktree diff as delegated.patch
+// (parity with serve-a2a) instead of discarding the edits.
+func buildAPIRunner(cfg apiRunnerConfig) apiRunner {
+	return func(ctx context.Context, runID string, req apiRunRequest) (agent.Result, error) {
+		prov, mod, base := req.Provider, req.Model, cfg.baseURL
+		if prov == "" {
+			prov = cfg.provider
+		}
+		if prov == "" && os.Getenv("GIF_PROVIDER") == "" {
+			prov = cfg.prof.Provider
+		}
+		if mod == "" {
+			mod = cfg.model
+		}
+		if mod == "" && os.Getenv("GIF_LLM_MODEL") == "" {
+			mod = cfg.prof.Model
+		}
+		if os.Getenv("GIF_LLM_BASE_URL") != "" {
+			base = "" // resolver reads the env var itself
+		}
+		var client llm.Client
+		var err error
+		if cfg.clientFactory != nil {
+			client, err = cfg.clientFactory(prov, mod)
+		} else {
+			client, err = buildClient(prov, mod, cfg.fake, cfg.script, base)
+		}
+		if err != nil {
+			return agent.Result{}, err
+		}
+		taskRoot := cfg.root
+		var wt *worktree.Tree
+		if cfg.isolate {
+			w, werr := worktree.Create(cfg.root)
+			switch {
+			case werr == nil:
+				wt = w
+				taskRoot = w.Dir
+				defer func() { _ = w.Remove() }()
+			case errors.Is(werr, worktree.ErrNotGit):
+			default:
+				fmt.Fprintf(os.Stderr, "warning: worktree isolation unavailable: %v (using shared workspace)\n", werr)
+			}
+		}
+		turns := req.MaxTurns
+		if turns == 0 {
+			turns = cfg.maxTurns
+		}
+		usd := req.MaxUSD
+		if usd == 0 {
+			usd = cfg.maxUSD
+		}
+		checker := req.Checker
+		if checker == "" {
+			checker = cfg.prof.Checker // already stripped unless trusted
+		}
+		systemAppend := heal.ContextText(cfg.root, req.Task)
+		if cfg.prof.SystemAppend != "" {
+			systemAppend = cfg.prof.SystemAppend + "\n\n" + systemAppend
+		}
+		perms := cfg.perms
+		if perms == nil {
+			// Persisted settings (user + trusted workspace), loaded like
+			// cmdRun so allow rules fast-path destructive-pattern commands
+			// instead of every API run hitting "needs approval" (issue #73).
+			perms = project.LoadPermissions(cfg.root, homeDir(), cfg.trusted)
+		}
+		res, err := runAgent(ctx, runConfig{
+			root: taskRoot, st: cfg.st, runID: runID,
+			policy:           guard.Policy{Root: taskRoot}, // no tty: destructive commands need a persisted allow rule
+			perms:            perms,
+			checker:          checker,
+			maxTurns:         turns,
+			maxUSD:           usd,
+			trustHooks:       cfg.trusted,
+			sandbox:          cfg.sandbox,
+			sandboxNet:       cfg.sandboxNet,
+			otelProvider:     providerName(prov),
+			otelModel:        modelName(mod),
+			maxContextTokens: contextTokenBudget(cfg.prof.ContextTokens),
+			systemAppend:     systemAppend,
+		}, client, req.Task)
+		if wt != nil {
+			// Capture the patch BEFORE the deferred Remove runs (issue #73).
+			if diff, derr := wt.Diff(); derr == nil && strings.TrimSpace(diff) != "" {
+				patchPath := filepath.Join(cfg.root, ".gif", "runs", runID, "delegated.patch")
+				if mkErr := os.MkdirAll(filepath.Dir(patchPath), 0o755); mkErr == nil {
+					_ = os.WriteFile(patchPath, []byte(diff), 0o644)
+				}
+			}
+		}
+		return res, err
+	}
 }

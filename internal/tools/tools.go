@@ -15,7 +15,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -45,15 +44,15 @@ func schema(name, desc, params string) llm.ToolSchema {
 // Schemas returns the tool catalogue advertised to the LLM / MCP listing.
 func Schemas() []llm.ToolSchema {
 	return []llm.ToolSchema{
-		schema("list_dir", "List files in a directory inside the workspace.", `{"type":"object","properties":{"path":{"type":"string","description":"relative dir, default ."}}}`),
-		schema("read_file", "Read a text file inside the workspace (output capped).", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`),
+		schema("list_dir", "List files in a directory inside the workspace (dirs end with /, dotfiles included, sorted).", `{"type":"object","properties":{"path":{"type":"string","description":"relative dir, default ."},"limit":{"type":"integer","description":"max entries, default 500"}}}`),
+		schema("read_file", "Read a text file inside the workspace. Large files are returned in windows (up to 2000 lines / 32KB); the result then says which lines were shown and the offset to continue from. Use offset/limit to page.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"1-indexed first line to read"},"limit":{"type":"integer","description":"max lines to read"}}}`),
 		schema("write_file", "Write a text file inside the workspace (creates parent dirs). Mutating: checkpointed first.", `{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}`),
-		schema("edit_file", "Replace an exact string in a file with new content (surgical edit; prefer for small fixes). Errors if old is missing or ambiguous. Mutating: checkpointed first.", `{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}}}`),
-		schema("search", "Search workspace text files for a literal string or regular expression; returns path:line matches.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string"}}}`),
-		schema("find", "Find files by glob pattern (e.g. **/*.go or *test*.py) under a directory; returns matching paths.", `{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"optional subdir, default ."}}}`),
+		schema("edit_file", "Replace exact text in a file (surgical edit; prefer over write_file for changes). Give old/new for one edit, or edits:[{old,new}] for several edits to the same file applied atomically (all or none). Errors if an old string is missing or ambiguous; whitespace/indent and CRLF differences are tolerated. Returns a diff of the change. Mutating: checkpointed first.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"},"edits":{"type":"array","items":{"type":"object","required":["old","new"],"properties":{"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}}}}}}`),
+		schema("search", "Search workspace text files (grep). query is a regular expression (falls back to literal if invalid). Returns path:line:text matches; skips binaries, .git, vendored and .gitignore'd paths.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir or file"},"glob":{"type":"string","description":"only files matching this glob, e.g. *.go or **/*_test.py"},"ignore_case":{"type":"boolean"},"literal":{"type":"boolean","description":"treat query as a literal string"},"context":{"type":"integer","description":"lines of context around each match"},"limit":{"type":"integer","description":"max matches, default 100"}}}`),
+		schema("find", "Find files by glob pattern (e.g. **/*.go or *test*.py) under a directory; returns matching paths (skips .git, vendored and .gitignore'd paths).", `{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"optional subdir, default ."},"limit":{"type":"integer","description":"max results, default 200"}}}`),
 		schema("code_context", "Get a ranked, cited context pack from the codebase index (symbols, imports, matching snippets) for a query. Use before editing unfamiliar code.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir to index"}}}`),
 		schema("run_tests", "Run the project's tests (go test ./... for Go modules).", `{"type":"object","properties":{"command":{"type":"string","description":"override test command"}}}`),
-		schema("run_command", "Run a shell command in the workspace (policy-gated, timed out).", `{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
+		schema("run_command", "Run a shell command in the workspace (policy-gated). Default timeout 30s; pass timeout (seconds, max 600) for builds or long tests. Long output is truncated and the full text saved to a file whose path is reported.", `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds, default 30, max 600"}}}`),
 		schema("git_status", "git status --short in the workspace.", `{"type":"object","properties":{}}`),
 		schema("git_diff", "git diff in the workspace (capped).", `{"type":"object","properties":{}}`),
 	}
@@ -113,6 +112,9 @@ type Registry struct {
 	// for the buffered result. Display only: the returned tool result is
 	// unchanged. Nil = buffered behaviour exactly as before.
 	OnShellOutput func(chunk string)
+	// Vision lets read_file return image files to the model (the client
+	// model accepts images). Off: images are described, not sent.
+	Vision bool
 }
 
 // FSReader reads a file's text (editor-backed in ACP mode).
@@ -293,17 +295,27 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 			names = append(names, s)
 		}
 		sort.Strings(names)
+		total := len(names)
+		if total == 0 {
+			return "(empty directory)", nil
+		}
+		if lim := intArg(m, "limit", 500); lim > 0 && total > lim {
+			names = append(names[:lim], fmt.Sprintf("...[%d entries; showing first %d — pass a larger limit or list a subdirectory]", total, lim))
+		}
 		return capOut(strings.Join(names, "\n")), nil
 	case "read_file":
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
 			return "", err
 		}
+		if mt := imageMediaType(abs); mt != "" {
+			return r.readImage(abs, strArg(m, "path", "file"), mt)
+		}
 		data, err := r.readText(ctx, abs)
 		if err != nil {
 			return "", err
 		}
-		return capOut(data), nil
+		return readWindow(data, intArg(m, "offset", 0), intArg(m, "limit", 0))
 	case "write_file":
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
@@ -322,23 +334,41 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		oldStr, newStr := strArg(m, "old", "old_string"), strArg(m, "new", "new_string", "content")
-		if oldStr == "" {
-			return "", fmt.Errorf("edit_file: empty old string")
-		}
-		replaceAll, _ := m["replace_all"].(bool)
-		out, count, err := applyEdit(string(data), oldStr, newStr, replaceAll)
+		edits, err := editList(m)
 		if err != nil {
-			return "", fmt.Errorf("%s in %s (file unchanged) — read the file first and copy the exact text", err, strArg(m, "path", "file"))
+			return "", err
+		}
+		out, count := data, 0
+		for i, e := range edits {
+			next, c, err := applyEdit(out, e.old, e.new, e.all)
+			if err != nil {
+				where := ""
+				if len(edits) > 1 {
+					where = fmt.Sprintf("edit %d of %d: ", i+1, len(edits))
+				}
+				return "", fmt.Errorf("%s%s in %s (file unchanged) — read the file first and copy the exact text", where, err, strArg(m, "path", "file"))
+			}
+			out, count = next, count+c
+		}
+		if out == data {
+			return fmt.Sprintf("no change: %s already has that content (old == new)", strArg(m, "path", "file")), nil
 		}
 		if err := r.writeText(ctx, abs, out); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("edited %s (%d replacement(s))%s%s", strArg(m, "path", "file"), count, r.goplsDiagnostics(ctx, abs), r.runFormatter(ctx, abs)), nil
+		return fmt.Sprintf("edited %s (%d replacement(s))\n%s%s%s", strArg(m, "path", "file"), count, lineDiff(data, out, 40), r.goplsDiagnostics(ctx, abs), r.runFormatter(ctx, abs)), nil
 	case "search", "grep":
-		return r.search(ctx, strArg(m, "query"), strArg(m, "path", "dir"))
+		return r.search(ctx, searchOpts{
+			query:      strArg(m, "query", "pattern"),
+			sub:        strArg(m, "path", "dir"),
+			glob:       strArg(m, "glob", "include"),
+			ignoreCase: boolArg(m, "ignore_case", "ignoreCase"),
+			literal:    boolArg(m, "literal", "fixed_strings"),
+			context:    clampInt(intArg(m, "context", 0), 0, 10),
+			limit:      clampInt(intArg(m, "limit", 100), 1, 1000),
+		})
 	case "find":
-		return r.find(strArg(m, "pattern", "glob"), strArg(m, "path", "dir"))
+		return r.find(strArg(m, "pattern", "glob"), strArg(m, "path", "dir"), clampInt(intArg(m, "limit", 200), 1, 2000))
 	case "code_context":
 		q := strArg(m, "query", "task")
 		if q == "" {
@@ -370,7 +400,8 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		// Output can contain credentials even when the command itself does not
 		// name a secret file (grep -r, a script, a build log). Redact before the
 		// result reaches the model or the transcript.
-		out, err := r.shell(ctx, strArg(m, "command", "cmd"), 30*time.Second)
+		secs := clampInt(intArg(m, "timeout", 30), 1, 600)
+		out, err := r.shell(ctx, strArg(m, "command", "cmd"), time.Duration(secs)*time.Second)
 		out = guard.RedactString(out)
 		if err != nil {
 			return out, fmt.Errorf("%s", guard.RedactString(err.Error()))
@@ -386,61 +417,6 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 }
 
 var skipDirs = map[string]bool{".git": true, ".gif": true, "vendor": true, "node_modules": true, "testdata": false}
-
-func (r Registry) search(ctx context.Context, query, sub string) (string, error) {
-	if query == "" {
-		return "", fmt.Errorf("search: empty query")
-	}
-	root, err := r.resolve(sub)
-	if err != nil {
-		return "", err
-	}
-	re, rerr := regexp.Compile(query) // pi-style grep: pattern is a regex, literal fallback when invalid
-	var hits []string
-	err = filepath.Walk(root, func(path string, info fs.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if info.IsDir() {
-			if skipDirs[info.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			return nil
-		}
-		// Defence in depth: the policy denies direct access to secret-looking
-		// files; a directory walk must not read them either.
-		if guard.IsSecret(info.Name()) {
-			return nil
-		}
-		// Editor-backed when FSRead is wired (issue #68): search sees
-		// unsaved buffers, not stale disk contents.
-		data, err := r.readText(ctx, path)
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(r.Root, path)
-		for i, line := range strings.Split(string(data), "\n") {
-			matched := strings.Contains(line, query)
-			if rerr == nil {
-				matched = re.MatchString(line)
-			}
-			if matched {
-				hits = append(hits, fmt.Sprintf("%s:%d:%s", rel, i+1, strings.TrimSpace(line)))
-				if len(hits) >= 100 {
-					return fs.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	if len(hits) == 0 {
-		return "no matches for " + query, nil
-	}
-	return capOut(strings.Join(hits, "\n")), err
-}
 
 // RunShell runs a command string in dir with timeout; output is combined
 // stdout+stderr, capped. A non-zero exit returns the output AND an error
@@ -481,6 +457,10 @@ func runShell(ctx context.Context, dir, command string, timeout time.Duration, o
 		cmd = exec.CommandContext(ctx, name, argv...)
 	}
 	cmd.Dir = dir
+	killTreeOnCancel(cmd)
+	// A timed-out command whose grandchild still holds stdout would otherwise
+	// block Wait forever; give the pipes a short grace period instead.
+	cmd.WaitDelay = 3 * time.Second
 	var buf bytes.Buffer
 	sink := (*streamSink)(nil)
 	if onChunk != nil {
@@ -628,7 +608,7 @@ func applyEdit(data, oldS, newS string, replaceAll bool) (string, int, error) {
 // find implements the `find` tool (pi parity): glob filename search under
 // a workspace subdir, skipping vendored/tool dirs and secret-looking files
 // like search does.
-func (r Registry) find(pattern, sub string) (string, error) {
+func (r Registry) find(pattern, sub string, limit int) (string, error) {
 	if pattern == "" {
 		return "", fmt.Errorf("find: empty pattern")
 	}
@@ -637,29 +617,34 @@ func (r Registry) find(pattern, sub string) (string, error) {
 		return "", err
 	}
 	pat := strings.TrimPrefix(strings.ReplaceAll(pattern, "\\", "/"), "./")
+	ign := loadGitignore(r.Root)
 	var hits []string
-	err = filepath.Walk(root, func(path string, info fs.FileInfo, err error) error {
+	truncated := false
+	err = filepath.Walk(root, func(p string, info fs.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
+		rel, rerr := filepath.Rel(r.Root, p)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
 		if info.IsDir() {
-			if skipDirs[info.Name()] {
+			if p != root && (skipDirs[info.Name()] || ign.ignored(rel, true)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !info.Mode().IsRegular() || guard.IsSecret(info.Name()) {
+		if !info.Mode().IsRegular() || guard.IsSecret(info.Name()) || ign.ignored(rel, false) {
 			return nil
 		}
-		rel, rerr := filepath.Rel(r.Root, path)
-		if rerr != nil {
-			return nil
-		}
-		if matchGlob(pat, filepath.ToSlash(rel)) {
-			hits = append(hits, filepath.ToSlash(rel))
-			if len(hits) >= 200 {
+		under, _ := filepath.Rel(root, p)
+		if matchGlob(pat, rel) || matchGlob(pat, filepath.ToSlash(under)) {
+			if len(hits) >= limit {
+				truncated = true
 				return fs.SkipAll
 			}
+			hits = append(hits, rel)
 		}
 		return nil
 	})
@@ -669,7 +654,11 @@ func (r Registry) find(pattern, sub string) (string, error) {
 	if len(hits) == 0 {
 		return "no files match " + pattern, nil
 	}
-	return capOut(strings.Join(hits, "\n")), nil
+	out := strings.Join(hits, "\n")
+	if truncated {
+		out += fmt.Sprintf("\n...[result limit %d reached — narrow the pattern or path, or raise limit]", limit)
+	}
+	return capOut(out), nil
 }
 
 func matchGlob(pattern, rel string) bool {

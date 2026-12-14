@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -74,7 +75,7 @@ func anthropicMessages(msgs []Message) []anthMessage {
 					answered[tm.ToolCallID] = true
 				}
 			}
-			blocks := text(m.Content)
+			blocks := append(reasoningBlocks(m.Reasoning), text(m.Content)...)
 			keep := map[string]bool{}
 			for _, tc := range m.ToolCalls {
 				if tc.ID == "" || !answered[tc.ID] || keep[tc.ID] {
@@ -95,7 +96,15 @@ func anthropicMessages(msgs []Message) []anthMessage {
 					if c == "" {
 						c = "(no output)"
 					}
-					results = append(results, anthBlock{"type": "tool_result", "tool_use_id": tm.ToolCallID, "content": c})
+					var content any = c
+					if len(tm.Images) > 0 {
+						parts := []anthBlock{{"type": "text", "text": c}}
+						for _, im := range tm.Images {
+							parts = append(parts, anthImage(im))
+						}
+						content = parts
+					}
+					results = append(results, anthBlock{"type": "tool_result", "tool_use_id": tm.ToolCallID, "content": content})
 				} else {
 					extra = append(extra, text(tm.Content)...)
 				}
@@ -106,7 +115,7 @@ func anthropicMessages(msgs []Message) []anthMessage {
 		case m.Role == "tool":
 			push("user", text(m.Content)...)
 		case m.Role == "assistant":
-			push("assistant", text(m.Content)...)
+			push("assistant", append(reasoningBlocks(m.Reasoning), text(m.Content)...)...)
 		default: // user (and anything unknown) -> user
 			var blocks []anthBlock
 			for _, im := range m.Images {
@@ -155,7 +164,10 @@ func (c *AnthropicClient) payload(req Request, stream bool) ([]byte, error) {
 		wire = append(wire, map[string]any{"role": m.Role, "content": m.Content})
 	}
 	maxTokens := c.maxOutputTokens()
-	thinkingBudget := anthropicThinkingBudget(req.ReasoningEffort)
+	thinkingBudget := 0
+	if !anthropicAdaptive(c.Model) {
+		thinkingBudget = anthropicThinkingBudget(req.ReasoningEffort)
+	}
 	if thinkingBudget > 0 && thinkingBudget >= maxTokens {
 		maxTokens = thinkingBudget + 1024 // Messages requires budget < max_tokens
 	}
@@ -179,6 +191,13 @@ func (c *AnthropicClient) payload(req Request, stream bool) ([]byte, error) {
 		}
 		tools[len(tools)-1] = withCache(tools[len(tools)-1])
 		body["tools"] = tools
+	}
+	if eff := anthropicEffort(c.Model, req.ReasoningEffort); eff != "" {
+		// Claude 4.6+ think adaptively; effort is the depth control
+		// (budget_tokens is rejected on 4.7+ and 5.x). Older models take
+		// the thinking budget set above instead.
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		body["output_config"] = map[string]any{"effort": eff}
 	}
 	if stream {
 		body["stream"] = true
@@ -269,8 +288,16 @@ func (c *AnthropicClient) Complete(ctx context.Context, req Request) (Response, 
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return Response{}, fmt.Errorf("llm decode: %w", err)
 	}
+	var rawBlocks struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	_ = json.Unmarshal(raw, &rawBlocks)
 	var out Response
-	for _, b := range parsed.Content {
+	for i, b := range parsed.Content {
+		if (b.Type == "thinking" || b.Type == "redacted_thinking") && i < len(rawBlocks.Content) {
+			out.Reasoning = append(out.Reasoning, rawBlocks.Content[i])
+			continue
+		}
 		switch b.Type {
 		case "text":
 			out.Text += b.Text
@@ -312,10 +339,12 @@ func (c *AnthropicClient) CompleteStream(ctx context.Context, req Request, onDel
 		args     strings.Builder
 	}
 	var (
-		text  strings.Builder
-		tools = map[int]*tool{}
-		order []int
-		u     anthUsage
+		text   strings.Builder
+		tools  = map[int]*tool{}
+		thinks = map[int]*streamThink{}
+		order  []int
+		torder []int
+		u      anthUsage
 	)
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -345,10 +374,20 @@ func (c *AnthropicClient) CompleteStream(ctx context.Context, req Request, onDel
 				Type        string `json:"type"`
 				Text        string `json:"text"`
 				PartialJSON string `json:"partial_json"`
+				Thinking    string `json:"thinking"`
+				Signature   string `json:"signature"`
 			} `json:"delta"`
 		}
 		if json.Unmarshal([]byte(strings.TrimSpace(data)), &ev) != nil {
 			continue
+		}
+		if ev.Type == "content_block_start" && (ev.ContentBlock.Type == "thinking" || ev.ContentBlock.Type == "redacted_thinking") {
+			var cb struct {
+				ContentBlock json.RawMessage `json:"content_block"`
+			}
+			_ = json.Unmarshal([]byte(strings.TrimSpace(data)), &cb)
+			thinks[ev.Index] = &streamThink{start: cb.ContentBlock}
+			torder = append(torder, ev.Index)
 		}
 		switch ev.Type {
 		case "message_start":
@@ -368,6 +407,14 @@ func (c *AnthropicClient) CompleteStream(ctx context.Context, req Request, onDel
 			case "input_json_delta":
 				if t := tools[ev.Index]; t != nil {
 					t.args.WriteString(ev.Delta.PartialJSON)
+				}
+			case "thinking_delta":
+				if t := thinks[ev.Index]; t != nil {
+					t.thinking.WriteString(ev.Delta.Thinking)
+				}
+			case "signature_delta":
+				if t := thinks[ev.Index]; t != nil {
+					t.signature.WriteString(ev.Delta.Signature)
 				}
 			}
 		case "message_delta":
@@ -392,6 +439,11 @@ func (c *AnthropicClient) CompleteStream(ctx context.Context, req Request, onDel
 		return Response{}, fmt.Errorf("llm stream: %w", err)
 	}
 	out := Response{Text: text.String()}
+	for _, idx := range torder {
+		if b := thinks[idx].block(); b != nil {
+			out.Reasoning = append(out.Reasoning, b)
+		}
+	}
 	for _, idx := range order {
 		t := tools[idx]
 		args := t.args.String()
@@ -420,4 +472,91 @@ func anthropicError(status int, raw []byte) error {
 		return fmt.Errorf("llm http %d: %s: %s", status, e.Error.Type, capStr(e.Error.Message, 400))
 	}
 	return fmt.Errorf("llm http %d: %s", status, capStr(string(raw), 500))
+}
+
+// streamThink accumulates one streamed thinking block.
+type streamThink struct {
+	start     json.RawMessage // content_block as started (redacted_thinking carries data here)
+	thinking  strings.Builder
+	signature strings.Builder
+}
+
+// block rebuilds the complete block for verbatim replay.
+func (t *streamThink) block() json.RawMessage {
+	var m map[string]any
+	if json.Unmarshal(t.start, &m) != nil || m == nil {
+		return nil
+	}
+	if m["type"] == "thinking" {
+		prev, _ := m["thinking"].(string)
+		m["thinking"] = prev + t.thinking.String()
+		if sig := t.signature.String(); sig != "" {
+			m["signature"] = sig
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// reasoningBlocks decodes replayable reasoning blocks for an assistant turn.
+func reasoningBlocks(raw []json.RawMessage) []anthBlock {
+	var out []anthBlock
+	for _, r := range raw {
+		var b anthBlock
+		if json.Unmarshal(r, &b) == nil && (b["type"] == "thinking" || b["type"] == "redacted_thinking") {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+var claudeVersion = regexp.MustCompile(`claude-(?:opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:\D|$)`)
+
+// anthropicAdaptive reports whether a model uses adaptive thinking with
+// output_config.effort (Claude 4.6 and later, Fable/Mythos) rather than a
+// fixed budget_tokens. Unknown names fall back to the budget path.
+func anthropicAdaptive(model string) bool {
+	m := strings.ToLower(model)
+	if strings.Contains(m, "fable") || strings.Contains(m, "mythos") {
+		return true
+	}
+	v := claudeVersion.FindStringSubmatch(m)
+	if v == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(v[1])
+	minor, _ := strconv.Atoi(v[2])
+	return major >= 5 || (major == 4 && minor >= 6)
+}
+
+// anthropicEffort maps a thinking level onto output_config.effort for
+// adaptive models ("" = leave the provider default; off cannot disable
+// thinking on current models, so it also means default).
+func anthropicEffort(model, level string) string {
+	if !anthropicAdaptive(model) {
+		return ""
+	}
+	switch l := normalizeThinking(level); l {
+	case "minimal", "low":
+		return "low"
+	case "medium", "high", "max":
+		return l
+	case "xhigh":
+		if v := claudeVersion.FindStringSubmatch(strings.ToLower(model)); v != nil && v[1] == "4" && v[2] == "6" {
+			return "high" // xhigh arrived with 4.7
+		}
+		return "xhigh"
+	}
+	return ""
+}
+
+func anthImage(im Image) anthBlock {
+	mt := im.MediaType
+	if mt == "" {
+		mt = "image/png"
+	}
+	return anthBlock{"type": "image", "source": map[string]any{"type": "base64", "media_type": mt, "data": im.DataB64}}
 }

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/KunjShah95/gif/internal/llm"
@@ -34,6 +35,27 @@ type State struct {
 	Plan      bool     // plan-and-execute mode for submitted tasks
 	Thinking  string   // reasoning-effort level for submitted tasks ("" = provider default)
 	Mode      string   // agent mode: build|plan|readonly (project.LookupMode)
+	// ModelCycle is the scoped model list ctrl+x m cycles through
+	// (gif run -models a,b,c; pi --models + Ctrl+P parity).
+	ModelCycle []string
+}
+
+// NextModel advances st.Model to the next entry of st.ModelCycle (wrapping;
+// a model not in the list jumps to the first) and returns it, "" when no
+// cycle is configured.
+func NextModel(st *State) string {
+	if st == nil || len(st.ModelCycle) == 0 {
+		return ""
+	}
+	next := st.ModelCycle[0]
+	for i, m := range st.ModelCycle {
+		if m == st.Model {
+			next = st.ModelCycle[(i+1)%len(st.ModelCycle)]
+			break
+		}
+	}
+	st.Model = next
+	return next
 }
 
 // Callbacks supply context-specific effects. Nil callbacks fall back to
@@ -99,7 +121,9 @@ var All = []Command{
 	{"restore", "roll the workspace back to a run checkpoint and resume its transcript", "/restore <run-id> [seq] [yes]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
-	{"compact", "compact conversation history before the next task", "/compact"},
+	{"compact", "compact conversation history before the next task (optional focus for the summary)", "/compact [focus]"},
+	{"thinking", "show or set the reasoning effort for the next tasks", "/thinking [off|minimal|low|medium|high|xhigh|max|default]"},
+	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
 	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
@@ -122,6 +146,71 @@ func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
+
+// Selection is the provider/model the interactive session has chosen.
+type Selection struct{ Provider, Model string }
+
+var selected atomic.Value // Selection
+
+// PublishSelection records the session's provider/model as a task is
+// submitted (called on the UI goroutine, so the run goroutine reads a
+// consistent snapshot instead of racing the UI's state).
+func PublishSelection(provider, model string) { selected.Store(Selection{provider, model}) }
+
+// Selected returns the last published selection.
+func Selected() Selection {
+	v, _ := selected.Load().(Selection)
+	return v
+}
+
+var thinkingLevel atomic.Value // string: /thinking override for interactive runs
+
+// SetThinking sets the session's thinking level for the next runs.
+func SetThinking(level string) { thinkingLevel.Store(level) }
+
+// Thinking returns the /thinking override ("" = use the run default).
+func Thinking() string {
+	v, _ := thinkingLevel.Load().(string)
+	return v
+}
+
+var compactFocus atomic.Value // string: what the next compaction summary should emphasise
+
+// RequestCompactFocus is RequestCompact with instructions for the summary
+// (pi /compact <instructions>), e.g. "keep the failing test names".
+func RequestCompactFocus(focus string) {
+	compactFocus.Store(focus)
+	RequestCompact()
+}
+
+// TakeCompactFocus returns and clears the pending compaction focus.
+func TakeCompactFocus() string {
+	v, _ := compactFocus.Swap("").(string)
+	return v
+}
+
+var (
+	steerMu sync.Mutex
+	steerQ  []string
+)
+
+// Steer queues a user message for the running task (pi-style steering:
+// it is injected before the model's next turn instead of waiting for the
+// run to end, unlike a queued follow-up task).
+func Steer(msg string) {
+	steerMu.Lock()
+	steerQ = append(steerQ, msg)
+	steerMu.Unlock()
+}
+
+// DrainSteer returns and clears pending steering messages.
+func DrainSteer() []string {
+	steerMu.Lock()
+	defer steerMu.Unlock()
+	out := steerQ
+	steerQ = nil
+	return out
+}
 
 func Names() []string {
 	var out []string
@@ -336,15 +425,23 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		return Result{Output: ""}, nil
 	case "thinking":
-		if args == "" {
+		lv := strings.ToLower(strings.TrimSpace(args))
+		if lv == "" {
 			st.Thinking = NextThinking(st.Thinking)
+			SetThinking(st.Thinking)
 			return Result{Output: fmt.Sprintf("thinking: %s (applies to the next task; /thinking <level> to set)", st.Thinking)}, nil
 		}
-		if !llm.ValidThinkingLevel(args) {
+		if lv == "default" {
+			st.Thinking = ""
+			SetThinking("")
+			return Result{Output: "thinking: back to the run default"}, nil
+		}
+		if !llm.ValidThinkingLevel(lv) {
 			return Result{Output: fmt.Sprintf("thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", args)}, nil
 		}
-		st.Thinking = strings.ToLower(strings.TrimSpace(args))
-		return Result{Output: fmt.Sprintf("thinking set: %s (applies to the next task)", st.Thinking)}, nil
+		st.Thinking = lv
+		SetThinking(lv)
+		return Result{Output: fmt.Sprintf("thinking set: %s (applies to the next task)", lv)}, nil
 	case "plan":
 		switch args {
 		case "on":
@@ -415,7 +512,17 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: "restore error: " + err.Error()}, nil
 		}
 		return Result{Output: out}, nil
+	case "steer":
+		if strings.TrimSpace(args) == "" {
+			return Result{Output: "usage: /steer <message> — delivered to the running task before its next model turn"}, nil
+		}
+		Steer(strings.TrimSpace(args))
+		return Result{Output: "steering message queued for the running task's next turn"}, nil
 	case "compact":
+		if f := strings.TrimSpace(args); f != "" {
+			RequestCompactFocus(f)
+			return Result{Output: "history will be compacted before the next task, focusing on: " + f}, nil
+		}
 		RequestCompact()
 		return Result{Output: "history will be compacted before the next task"}, nil
 	case "init":

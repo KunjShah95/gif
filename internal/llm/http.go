@@ -77,7 +77,12 @@ func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 		body["max_tokens"] = n
 	}
 	if eff := openAIThinking(req.ReasoningEffort); eff != "" {
-		body["reasoning_effort"] = eff
+		if c.Provider == "openrouter" {
+			body["reasoning"] = map[string]any{"effort": eff}
+		} else {
+			body["reasoning_effort"] = eff
+		}
+		delete(body, "temperature") // reasoning models reject non-default sampling
 	}
 	if key := cacheKey(c.Provider, req.System); key != "" {
 		body["prompt_cache_key"] = key

@@ -641,6 +641,9 @@ type runConfig struct {
 	// onShellOutput, when set, receives live shell-output chunks in
 	// addition to the stored shell_output events (display only).
 	onShellOutput    func(chunk string)
+	userInbox        func() []string // /steer messages typed in the TUI mid-run
+	compactFocus     string          // /compact <focus>: emphasis for the summary
+	forceCompact     bool            // /compact: compact the history once before the run
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
 	approveFn        func(tool, reason, args string) bool
@@ -684,6 +687,65 @@ func plannerClientFor(cfg runConfig, client llm.Client) llm.Client {
 		return cfg.plannerClient
 	}
 	return client
+}
+
+// compactSummarizer picks the model that writes compaction checkpoints
+// (pi-style structured summary): the summarise/reflect role model when set,
+// else the main model. A scripted fake main client gets none (a summary call
+// would consume its fixed script); GIF_COMPACT_SUMMARY=off keeps compaction
+// deterministic.
+func compactSummarizer(cfg runConfig, client llm.Client) func(context.Context, string) (string, error) {
+	if strings.EqualFold(os.Getenv("GIF_COMPACT_SUMMARY"), "off") {
+		return nil
+	}
+	c := cfg.reflectClient
+	if c == nil {
+		if _, fake := client.(*llm.Fake); fake {
+			return nil
+		}
+		c = client
+	}
+	return agent.LLMSummarizer(c)
+}
+
+// clientSeesImages decides whether read_file may hand images to the model:
+// GIF_TOOL_IMAGES=on|off overrides; Anthropic models all take images;
+// other providers need a catalog entry marked vision.
+func clientSeesImages(client llm.Client) bool {
+	switch strings.ToLower(os.Getenv("GIF_TOOL_IMAGES")) {
+	case "on", "1", "true":
+		return true
+	case "off", "0", "false":
+		return false
+	}
+	switch c := client.(type) {
+	case *llm.AnthropicClient:
+		return true
+	case *llm.HTTPClient:
+		info, ok := llm.CatalogLookup(c.Provider, c.Model)
+		return ok && info.Vision
+	}
+	return false
+}
+
+// withFocus prepends /compact instructions to the summarizer's input.
+func withFocus(s func(context.Context, string) (string, error), focus string) func(context.Context, string) (string, error) {
+	if s == nil || strings.TrimSpace(focus) == "" {
+		return s
+	}
+	return func(ctx context.Context, transcript string) (string, error) {
+		return s(ctx, "Summary focus requested by the user: "+focus+"\n\n"+transcript)
+	}
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, sep)
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
@@ -768,6 +830,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			shellBuf.Reset()
 		}
 	}()
+	reg.Vision = clientSeesImages(client)
 	if cfg.sandbox {
 		// HTTP MCP servers cannot be wrapped (they run elsewhere over the
 		// network, which the sandbox forbids anyway): refuse loudly
@@ -1064,6 +1127,15 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		sysApp += ins
 	}
+	// pi parity: SYSTEM.md replaces the default preamble + guidelines,
+	// APPEND_SYSTEM.md is appended; the environment block (OS, shell, root,
+	// date) is always present so commands target the right shell.
+	sysOverride, sysAppendFile := project.SystemFiles(cfg.root, home)
+	preamble := project.Environment(cfg.root, time.Now())
+	if sysOverride == "" {
+		preamble = project.ToolGuidelines + "\n\n" + preamble
+	}
+	sysApp = joinNonEmpty("\n\n", preamble, sysApp, sysAppendFile)
 	// A tool scope (subagent definition or -allow-tools) also hides the tools
 	// the model may not use, so it never wastes turns proposing them.
 	if len(cfg.rules.Allow) > 0 {
@@ -1205,9 +1277,12 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		Tools:            schemas,
 		Images:           cfg.images,
 		SystemAppend:     sysApp,
+		SystemOverride:   sysOverride,
+		ForceCompact:     cfg.forceCompact,
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),
+		Summarize:        withFocus(compactSummarizer(cfg, client), cfg.compactFocus),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
 		NoHealReflect:    cfg.noHealReflect,
@@ -1219,6 +1294,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Inbox:            cfg.inbox,
+		UserInbox:        cfg.userInbox,
 		Tool:             toolFunc,
 		// Independent read-only calls in one turn run concurrently: only when
 		// no hook script can observe them, the tool is in the known read-only
@@ -1411,6 +1487,7 @@ func cmdRun(args []string) error {
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
 	agentModeF := fs.String("agent-mode", "", "agent mode: build (default)|plan (no edits)|readonly (read tools only); or GIF_AGENT_MODE")
+	modelsCycleF := fs.String("models", "", "TUI: comma list of models ctrl+x m cycles through (same provider), e.g. claude-opus-5-5,claude-sonnet-5-5")
 	_ = fs.Parse(args)
 	if *printTask != "" && *task == "" {
 		*task = *printTask
@@ -1764,6 +1841,43 @@ func cmdRun(args []string) error {
 		}
 		var prog *tea.Program
 		var mu sync.Mutex
+		// Each submitted task resolves its client from the provider/model
+		// the TUI published at submit time (/model, the model picker, saved
+		// prefs), so a switch takes effect on the next task instead of only
+		// relabelling the sidebar.
+		sessClients := map[string]llm.Client{}
+		sessionClient := func() (llm.Client, error) {
+			if *fake || *script != "" {
+				return client, nil
+			}
+			sel := commands.Selected()
+			p, mdl := sel.Provider, sel.Model
+			if p == "" {
+				p = effProvider
+			}
+			if mdl == "" || mdl == "-" {
+				mdl = effModel
+			}
+			if providerName(p) == providerName(effProvider) && modelName(mdl) == modelName(effModel) {
+				return client, nil
+			}
+			key := providerName(p) + "|" + modelName(mdl)
+			mu.Lock()
+			defer mu.Unlock()
+			if c, ok := sessClients[key]; ok {
+				return c, nil
+			}
+			base := ""
+			if providerName(p) == providerName(effProvider) {
+				base = effBase
+			}
+			c, err := buildClient(p, mdl, false, "", base)
+			if err != nil {
+				return nil, fmt.Errorf("switch to %s/%s: %w", providerName(p), modelName(mdl), err)
+			}
+			sessClients[key] = c
+			return c, nil
+		}
 		var lastRes agent.Result
 		ranAny := false
 		// Per-session conversation history (concurrent live sessions each
@@ -1786,6 +1900,11 @@ func cmdRun(args []string) error {
 			}
 			runSess.Store(runID2, sess)
 			defer runSess.Delete(runID2)
+			client, cerr := sessionClient()
+			if cerr != nil {
+				go send(sess, tui.DoneMsg{Status: "error", Note: cerr.Error()})
+				return
+			}
 			imgs, lerr := loadImages(imgPaths)
 			if lerr != nil {
 				go send(sess, tui.DoneMsg{Status: "error", Note: lerr.Error()})
@@ -1813,13 +1932,19 @@ func cmdRun(args []string) error {
 				cfg2.root = wroot // this session works in its own git worktree
 				cfg2.policy.Root = wroot
 			}
+			cfg2.compactFocus = commands.TakeCompactFocus()
+			if lv := commands.Thinking(); lv != "" {
+				cfg2.reasoningEffort = lv // /thinking override for this session's runs
+			}
 			if commands.TakeCompact() {
-				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
+				cfg2.forceCompact = true // compact this run's history once, keep the normal budget
 			}
 			cfg2.systemAppend = heal.ContextText(root, task)
 			if prof.SystemAppend != "" {
 				cfg2.systemAppend = prof.SystemAppend + "\n\n" + cfg2.systemAppend
 			}
+			commands.DrainSteer() // drop steering typed while idle: it targets a run
+			cfg2.userInbox = commands.DrainSteer
 			cfg2.onDelta = func(turn int, text string) {
 				send(sess, tui.FormatEvent("llm_delta", map[string]any{"turn": turn, "text": text}))
 			}
@@ -1923,6 +2048,11 @@ func cmdRun(args []string) error {
 			Plan: *planFlag, Thinking: effThinking, Mode: effAgentMode, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
 		liveCS = cs
 		liveState = cs
+		for _, mdl := range strings.Split(*modelsCycleF, ",") {
+			if mdl = strings.TrimSpace(mdl); mdl != "" {
+				cs.ModelCycle = append(cs.ModelCycle, mdl)
+			}
+		}
 		if effProvider == "" {
 			tui.ApplyPrefs(cs)
 			if cs.Provider == "" {

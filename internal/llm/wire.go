@@ -55,12 +55,19 @@ func wireMessages(msgs []Message) []map[string]any {
 			} else if m.Content != "" {
 				out = append(out, map[string]any{"role": "assistant", "content": m.Content})
 			}
+			var toolImages []Image
 			for _, tm := range msgs[i+1 : end] {
 				if keep[tm.ToolCallID] {
 					out = append(out, map[string]any{"role": "tool", "tool_call_id": tm.ToolCallID, "content": tm.Content})
+					toolImages = append(toolImages, tm.Images...)
 				} else {
-					out = append(out, map[string]any{"role": "user", "content": tm.Content})
+					out = append(out, contentMessage(Message{Role: "user", Content: tm.Content, Images: tm.Images}))
 				}
+			}
+			if len(toolImages) > 0 {
+				// OpenAI-style tool messages are text-only: images a tool
+				// returned follow as one user message.
+				out = append(out, contentMessage(Message{Role: "user", Content: "Image(s) returned by the tool calls above:", Images: toolImages}))
 			}
 			i = end - 1
 		case m.Role == "tool":

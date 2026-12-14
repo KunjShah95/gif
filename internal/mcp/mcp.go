@@ -184,8 +184,12 @@ func (s *Server) handle(ctx context.Context, req rpcReq) rpcResp {
 		if isErr {
 			out = out + "\n" + err.Error()
 		}
+		content := []map[string]any{{"type": "text", "text": out}}
+		if note, img, ok := llm.DecodeImageResult(out); ok {
+			content = []map[string]any{{"type": "text", "text": note}, {"type": "image", "data": img.DataB64, "mimeType": img.MediaType}}
+		}
 		b, _ := json.Marshal(map[string]any{
-			"content": []map[string]any{{"type": "text", "text": out}},
+			"content": content,
 			"isError": isErr,
 		})
 		resp.Result = b

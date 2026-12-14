@@ -32,6 +32,11 @@ type Message struct {
 	// reject history without them; wireMessages repairs any shape.
 	ToolCalls  []ToolCall
 	ToolCallID string
+	// Reasoning holds provider reasoning blocks (Anthropic thinking /
+	// redacted_thinking, raw JSON) from an assistant turn. They are replayed
+	// verbatim on later requests, as the API requires; other providers
+	// ignore them.
+	Reasoning []json.RawMessage
 }
 
 type ToolSchema struct {
@@ -125,6 +130,7 @@ type Response struct {
 	Text      string
 	ToolCalls []ToolCall // empty => model believes it is done (loop must still verify)
 	Usage     Usage
+	Reasoning []json.RawMessage // raw reasoning blocks to replay (see Message.Reasoning)
 }
 
 type Client interface {

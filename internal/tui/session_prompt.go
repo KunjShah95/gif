@@ -234,7 +234,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste clipboard image or text"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · i mode · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · i mode · u undo · r redo · y fork · , rename · z stash · k clear queue · m model (cycles -models) · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -498,7 +498,7 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 		m.pendingQ = append(m.pendingQ, v)
 		m.prompt.SetValue("")
 		m.syncPromptHeight()
-		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears)", len(m.pendingQ), truncate(v, 100))))
+		m.transcript.Append(fg(theme.Muted).Render(fmt.Sprintf("queued #%d for after this run: %s (ctrl+x k clears · /steer <msg> redirects the running task now)", len(m.pendingQ), truncate(v, 100))))
 		m.layout()
 		return *m, nil
 	}
@@ -537,6 +537,9 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 		m.stagedFiles = nil
 	}
 	fn := m.submitter()
+	if m.cmdState != nil {
+		commands.PublishSelection(m.cmdState.Provider, m.cmdState.Model)
+	}
 	imgs := append([]string{}, m.attachments...)
 	plan := m.cmdState != nil && m.cmdState.Plan
 	m.layout()
@@ -875,6 +878,10 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 	case "l":
 		return m, m.openSessionsDialog()
 	case "m":
+		// With a -models scope, cycle it (pi Ctrl+P); otherwise pick.
+		if next := commands.NextModel(m.cmdState); next != "" {
+			return m, m.showToast("model: "+next+" (applies to the next task)", false)
+		}
 		return m, m.sessionSlash("/models")
 	case "t":
 		m.enterRunPicker("Themes", themeOptionsList(), "theme")

@@ -76,6 +76,8 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "sessions":
 		err = cmdSessions(os.Args[2:])
+	case "replay":
+		err = cmdReplay(os.Args[2:])
 	case "stats":
 		err = cmdStats(os.Args[2:])
 	case "mcp":
@@ -148,6 +150,7 @@ Usage:
   gif serve-mcp [-workspace DIR]
   gif restore [-workspace DIR] -run RUNID -seq N
   gif sessions [-workspace DIR] [-json]   list past runs (all local, resumable)
+  gif replay [-workspace DIR] RUNID        re-run a recorded run offline in a disposable copy and diff it
   gif stats [-workspace DIR] [-json]      token, cost and token-savings totals across runs
   gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device

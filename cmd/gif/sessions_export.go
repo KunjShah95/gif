@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -189,4 +190,64 @@ func intersperseFlags(args []string) []string {
 		pos = append(pos, a)
 	}
 	return append(flags, pos...)
+}
+
+// gistArgs builds the `gh gist create` argv for a share (issue #89).
+// Private by default: session exports can contain prompts, tool output
+// and file contents.
+func gistArgs(public bool, file string) []string {
+	args := []string{"gist", "create"}
+	if public {
+		args = append(args, "--public")
+	}
+	return append(args, file)
+}
+
+// cmdSessionsShare implements `gif sessions share <run-id> --yes` (pi
+// /share parity): renders the HTML export and uploads it as a GitHub
+// gist via the gh CLI, printing the gist URL. Requires --yes and gh;
+// the export can contain secrets, so there is no implicit sharing.
+func cmdSessionsShare(args []string) error {
+	fs := flag.NewFlagSet("sessions share", flag.ExitOnError)
+	ws := fs.String("workspace", ".", "workspace root")
+	yes := fs.Bool("yes", false, "confirm publishing the session export (can contain secrets)")
+	public := fs.Bool("public", false, "create a public gist (default: private)")
+	_ = fs.Parse(intersperseFlags(args))
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: gif sessions share [-workspace DIR] --yes [--public] <run-id>")
+	}
+	if !*yes {
+		return fmt.Errorf("refusing to share without --yes: session exports can contain prompts, tool output and file contents (review first with: gif sessions export %s)", fs.Arg(0))
+	}
+	root, err := absRoot(*ws)
+	if err != nil {
+		return err
+	}
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		return fmt.Errorf("share needs the GitHub CLI (gh) on PATH: %w", err)
+	}
+	content, err := renderExport(root, fs.Arg(0), "html")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp("", "gif-session-"+fs.Arg(0)+"-*.html")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_ = tmp.Close()
+	out, err := exec.Command(gh, gistArgs(*public, tmp.Name())...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gh gist create: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	fmt.Print(string(out))
+	if !strings.HasSuffix(string(out), "\n") {
+		fmt.Println()
+	}
+	return nil
 }

@@ -119,6 +119,9 @@ type RunInfo struct {
 	StartedAt string `json:"started_at"`
 	Status    string `json:"status"`
 	Turns     int    `json:"turns"`
+	// ForkedFrom is the parent run id for forks/clones (pi session-tree
+	// parity, #89); empty for original runs.
+	ForkedFrom string `json:"forked_from,omitempty"`
 }
 
 // ListRuns scans <ws>/.gif/runs and returns runs newest first.
@@ -138,11 +141,12 @@ func (s *Store) ListRuns() ([]RunInfo, error) {
 		info := RunInfo{ID: e.Name()}
 		if data, err := os.ReadFile(filepath.Join(s.Root, e.Name(), "meta.json")); err == nil {
 			var meta struct {
-				Task      string `json:"task"`
-				StartedAt string `json:"started_at"`
+				Task       string `json:"task"`
+				StartedAt  string `json:"started_at"`
+				ForkedFrom string `json:"forked_from"`
 			}
 			_ = json.Unmarshal(data, &meta)
-			info.Task, info.StartedAt = meta.Task, meta.StartedAt
+			info.Task, info.StartedAt, info.ForkedFrom = meta.Task, meta.StartedAt, meta.ForkedFrom
 		}
 		info.Status = "unfinished"
 		if st, ok := s.readStatusCache(e.Name()); ok {

@@ -39,6 +39,10 @@ type Policy struct {
 	// ExtraTools are names of external MCP/plugin tools allowed by the policy
 	// (their arguments are opaque to the workspace path checks).
 	ExtraTools map[string]bool
+	// TrustedTools are extension tools loaded by explicit user action
+	// (issue #87): allowed by name because their only host access is
+	// the gif.tools bridge, whose calls are gated individually.
+	TrustedTools map[string]bool
 	// ExtraMutating marks registered external tools that change state even
 	// when their name does not look mutating (e.g. a skill manifest).
 	ExtraMutating map[string]bool
@@ -339,6 +343,9 @@ func (p Policy) check(tool string, args json.RawMessage) (Decision, string) {
 		}
 		return Allow, "opt-in read-only web tool"
 	default:
+		if p.TrustedTools[tool] {
+			return Allow, "trusted extension tool (host bridge calls gated individually)"
+		}
 		if p.ExtraTools[tool] {
 			// Registration alone is not authorization: a plugin that can
 			// write, delete or execute needs the same approval as a

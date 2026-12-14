@@ -1,6 +1,9 @@
 package commands
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestSteerQueue(t *testing.T) {
 	DrainSteer()
@@ -20,5 +23,20 @@ func TestCompactFocus(t *testing.T) {
 	RequestCompactFocus("keep test names")
 	if !TakeCompact() || TakeCompactFocus() != "keep test names" || TakeCompactFocus() != "" {
 		t.Fatal("focus not stored/cleared")
+	}
+}
+
+func TestThinkingCommand(t *testing.T) {
+	defer SetThinking("")
+	st := &State{}
+	if r, _ := Execute(context.Background(), st, Callbacks{}, "/thinking high"); Thinking() != "high" {
+		t.Fatalf("set failed: %+v", r)
+	}
+	if r, _ := Execute(context.Background(), st, Callbacks{}, "/thinking turbo"); Thinking() != "high" || r.Output == "" {
+		t.Fatal("invalid level must not change the setting")
+	}
+	Execute(context.Background(), st, Callbacks{}, "/thinking default")
+	if Thinking() != "" {
+		t.Fatal("default must clear")
 	}
 }

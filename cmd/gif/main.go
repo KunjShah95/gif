@@ -1652,6 +1652,9 @@ func cmdRun(args []string) error {
 				cfg2.policy.Root = wroot
 			}
 			cfg2.compactFocus = commands.TakeCompactFocus()
+			if lv := commands.Thinking(); lv != "" {
+				cfg2.reasoningEffort = lv // /thinking override for this session's runs
+			}
 			if commands.TakeCompact() {
 				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
 			}

@@ -97,6 +97,7 @@ var All = []Command{
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
 	{"compact", "compact conversation history before the next task (optional focus for the summary)", "/compact [focus]"},
+	{"thinking", "show or set the reasoning effort for the next tasks", "/thinking [off|minimal|low|medium|high|xhigh|max|default]"},
 	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
@@ -120,6 +121,17 @@ func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
+
+var thinkingLevel atomic.Value // string: /thinking override for interactive runs
+
+// SetThinking sets the session's thinking level for the next runs.
+func SetThinking(level string) { thinkingLevel.Store(level) }
+
+// Thinking returns the /thinking override ("" = use the run default).
+func Thinking() string {
+	v, _ := thinkingLevel.Load().(string)
+	return v
+}
 
 var compactFocus atomic.Value // string: what the next compaction summary should emphasise
 
@@ -424,6 +436,23 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return Result{Output: "restore error: " + err.Error()}, nil
 		}
 		return Result{Output: out}, nil
+	case "thinking":
+		lv := strings.ToLower(strings.TrimSpace(args))
+		switch lv {
+		case "":
+			cur := Thinking()
+			if cur == "" {
+				cur = "run default (-thinking / GIF_THINKING / gif.yaml, else provider default)"
+			}
+			return Result{Output: "thinking: " + cur + " — set with /thinking <off|minimal|low|medium|high|xhigh|max|default>"}, nil
+		case "default":
+			SetThinking("")
+			return Result{Output: "thinking: back to the run default"}, nil
+		case "off", "minimal", "low", "medium", "high", "xhigh", "max":
+			SetThinking(lv)
+			return Result{Output: "thinking set: " + lv + " (applies from the next task)"}, nil
+		}
+		return Result{Output: "unknown level " + lv + " — want off|minimal|low|medium|high|xhigh|max|default"}, nil
 	case "steer":
 		if strings.TrimSpace(args) == "" {
 			return Result{Output: "usage: /steer <message> — delivered to the running task before its next model turn"}, nil

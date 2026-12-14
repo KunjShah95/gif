@@ -81,3 +81,11 @@ func (c *recordClient) Complete(_ context.Context, req llm.Request) (llm.Respons
 	c.req = req
 	return llm.Response{Text: c.text}, nil
 }
+
+func TestSystemOverrideReplacesPreamble(t *testing.T) {
+	c := &recordClient{text: "done"}
+	_, _ = RunWithOptions(context.Background(), c, "task", Budget{MaxTurns: 1}, Options{SystemOverride: "CUSTOM PROMPT", SystemAppend: "extra"})
+	if !strings.HasPrefix(c.req.System, "CUSTOM PROMPT") || strings.Contains(c.req.System, "You are GIF") || !strings.Contains(c.req.System, "extra") {
+		t.Fatalf("system = %q", c.req.System)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -341,17 +342,73 @@ func firstLine(s string) string {
 	return ""
 }
 
-// Render substitutes $ARGUMENTS and $1..$9 into the template.
+var sliceArgs = regexp.MustCompile(`\$\{@:(\d+)(?::(\d+))?\}`)
+
+// splitArgs splits like a shell: whitespace-separated, with "double" or
+// 'single' quotes grouping words.
+func splitArgs(s string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	inWord := false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if inWord {
+				out = append(out, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
+// Render substitutes $ARGUMENTS / $@ (all arguments), ${@:N} and ${@:N:L}
+// (arguments from the Nth, optionally L of them — pi prompt-template
+// syntax) and $1..$9 into the template. Quoted arguments group words.
 func (c Command) Render(args string) string {
-	fields := strings.Fields(args)
+	fields := splitArgs(args)
 	out := c.Body
-	had := strings.Contains(out, "$ARGUMENTS")
+	had := strings.Contains(out, "$ARGUMENTS") || strings.Contains(out, "$@") || strings.Contains(out, "${@:")
 	for i := 1; i <= 9; i++ {
 		if strings.Contains(out, fmt.Sprintf("$%d", i)) {
 			had = true // positional placeholders consume the arguments
 		}
 	}
+	out = sliceArgs.ReplaceAllStringFunc(out, func(m string) string {
+		sm := sliceArgs.FindStringSubmatch(m)
+		start, _ := strconv.Atoi(sm[1])
+		if start < 1 {
+			start = 1
+		}
+		if start > len(fields) {
+			return ""
+		}
+		rest := fields[start-1:]
+		if sm[2] != "" {
+			if n, _ := strconv.Atoi(sm[2]); n < len(rest) {
+				rest = rest[:n]
+			}
+		}
+		return strings.Join(rest, " ")
+	})
 	out = strings.ReplaceAll(out, "$ARGUMENTS", args)
+	out = strings.ReplaceAll(out, "$@", args)
 	for i := 9; i >= 1; i-- {
 		v := ""
 		if i <= len(fields) {

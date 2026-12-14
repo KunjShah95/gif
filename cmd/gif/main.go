@@ -692,6 +692,16 @@ func compactSummarizer(cfg runConfig, client llm.Client) func(context.Context, s
 	return agent.LLMSummarizer(c)
 }
 
+func joinNonEmpty(sep string, parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, sep)
+}
+
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
 	// Opt-in OpenTelemetry export (issues #48/#70): off unless GIF_OTEL_*
 	// env or -otel flags say otherwise. Failures are logged, never fatal.
@@ -1023,6 +1033,15 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		sysApp += ins
 	}
+	// pi parity: SYSTEM.md replaces the default preamble + guidelines,
+	// APPEND_SYSTEM.md is appended; the environment block (OS, shell, root,
+	// date) is always present so commands target the right shell.
+	sysOverride, sysAppendFile := project.SystemFiles(cfg.root, home)
+	preamble := project.Environment(cfg.root, time.Now())
+	if sysOverride == "" {
+		preamble = project.ToolGuidelines + "\n\n" + preamble
+	}
+	sysApp = joinNonEmpty("\n\n", preamble, sysApp, sysAppendFile)
 	// A tool scope (subagent definition or -allow-tools) also hides the tools
 	// the model may not use, so it never wastes turns proposing them.
 	if len(cfg.rules.Allow) > 0 {
@@ -1068,6 +1087,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		Tools:            schemas,
 		Images:           cfg.images,
 		SystemAppend:     sysApp,
+		SystemOverride:   sysOverride,
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),

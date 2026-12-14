@@ -47,7 +47,10 @@ func (m Model) extraKey(k string) (Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		return m, nil, false
-	case "z":
+	case "z", "enter", " ":
+		// Toggle the block under the fold cursor. With no block selected
+		// this declines: Enter keeps its quit-when-done meaning and Space
+		// still pages down (handled later by the ScrollBox keymap).
 		if m.tabs.Index != tabSession && m.activeBox().ToggleSelectedFold() {
 			return m, nil, true
 		}

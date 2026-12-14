@@ -46,6 +46,7 @@ import (
 	"github.com/KunjShah95/gif/internal/rag"
 	"github.com/KunjShah95/gif/internal/sandbox"
 	"github.com/KunjShah95/gif/internal/store"
+	"github.com/KunjShah95/gif/internal/telemetry"
 	"github.com/KunjShah95/gif/internal/tools"
 	"github.com/KunjShah95/gif/internal/toolsearch"
 	"github.com/KunjShah95/gif/internal/tui"
@@ -189,13 +190,19 @@ func absRoot(ws string) (string, error) {
 
 // gated wraps raw tool execution with policy + audit + checkpoint + one
 // retry for non-mutating failures (healing L0/L1/L3 wiring, doc 06).
-func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt bool, approveFn func(tool, reason, args string) bool, exec agent.ToolFunc) agent.ToolFunc {
+func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt bool, approveFn func(tool, reason, args string) bool, onDecision func(tool, decision string), exec agent.ToolFunc) agent.ToolFunc {
 	seq := 0
 	return func(ctx context.Context, call llm.ToolCall) (string, error) {
 		dec, reason := pol.Check(call.Name, call.Args)
 		_ = st.Audit(runID, call.Name, dec.String(), reason+" args="+truncate(string(call.Args), 200))
 		_ = st.Event(runID, "policy", map[string]any{"tool": call.Name, "decision": dec.String(), "reason": reason})
+		record := func(decision string) {
+			if onDecision != nil {
+				onDecision(call.Name, decision)
+			}
+		}
 		if dec == guard.Deny {
+			record("deny")
 			return fmt.Sprintf("policy denied (%s): %s. Choose a different approach.", call.Name, reason), nil
 		}
 		if dec == guard.Ask {
@@ -208,11 +215,17 @@ func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt 
 				line, _ := stdinReader.ReadString('\n')
 				approved = strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 			default:
+				record("ask_no_prompt")
 				return "policy: needs approval but prompts are disabled (non-interactive). Re-run with -approve if intended.", nil
 			}
 			if !approved {
+				record("ask_denied")
 				return "policy: human denied this action. Choose a different approach.", nil
 			}
+			record("ask_approved")
+		}
+		if dec == guard.Allow {
+			record("allow")
 		}
 		needsCheckpoint := tools.Mutating(call.Name) || (pol.ExtraTools[call.Name] && guard.LooksMutating(call.Name))
 		if needsCheckpoint {
@@ -305,7 +318,10 @@ func verifier(root, checker string, st *store.Store, runID string) agent.Verify 
 }
 
 // verifierWithDetail is verifier plus checker output for model recovery.
-func verifierWithDetail(root, checker string, st *store.Store, runID string) func(context.Context) (bool, string) {
+// When sandboxOn is set the checker itself runs under the sandbox wrapper
+// (issue #43): an unavailable sandbox fails closed (pass=false) rather than
+// running the checker unsandboxed.
+func verifierWithDetail(root, checker string, st *store.Store, runID string, sandboxOn bool, allowNet []string) func(context.Context) (bool, string) {
 	if checker == "" {
 		if _, err := os.Stat(filepath.Join(root, "go.mod")); err == nil {
 			checker = "go test ./..."
@@ -314,7 +330,15 @@ func verifierWithDetail(root, checker string, st *store.Store, runID string) fun
 		}
 	}
 	return func(ctx context.Context) (bool, string) {
-		out, err := tools.RunShell(ctx, root, checker, 120*time.Second)
+		cmdStr := checker
+		if sandboxOn {
+			wrapped, werr := sandbox.WrapWithOpts(root, checker, sandbox.WrapOpts{AllowNet: allowNet})
+			if werr != nil {
+				return false, "sandbox requested but unavailable on this host (" + werr.Error() + "); checker not run"
+			}
+			cmdStr = wrapped
+		}
+		out, err := tools.RunShell(ctx, root, cmdStr, 120*time.Second)
 		pass := err == nil
 		if st != nil && runID != "" {
 			_ = st.Event(runID, "checker", map[string]any{"command": checker, "pass": pass, "output": truncate(out, 2000)})
@@ -381,6 +405,17 @@ func maxUSDBudget() float64 {
 		}
 	}
 	return 0
+}
+
+// splitCommaList splits a comma flag value, trimming blanks.
+func splitCommaList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
@@ -585,24 +620,60 @@ type runConfig struct {
 	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
 	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
-	noToolSearch, noPTC, noCoord                             bool // mechanism ablations (docs/25)
-	sandbox                                                  bool // agent run_command/run_tests run sandboxed (-sandbox)
-	bloatTools                                               int  // eval only: synthetic extension tools so Tool Search has something to defer
+	noToolSearch, noPTC, noCoord                             bool     // mechanism ablations (docs/25)
+	sandbox                                                  bool     // agent shell/git tools run sandboxed (-sandbox)
+	sandboxNet                                               []string // sandbox network allowlist (-sandbox-allow-net)
+	bloatTools                                               int      // eval only: synthetic extension tools so Tool Search has something to defer
 	maxUSD                                                   float64
+	// Opt-in OpenTelemetry export (issue #48); empty = GIF_OTEL_* env.
+	otelExporter, otelEndpoint, otelFile string
+	otelContent                          bool
+	memScope                             string // forced learn memory scope (agent:<name>) for isolated subagents
+	// ACP editor hooks (issue #42): fs reads/writes + terminal via the editor.
+	fsReadHook  tools.FSReader
+	fsWriteHook tools.FSWriter
+	termHook    tools.TerminalRunner
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
+	// Opt-in OpenTelemetry export (issue #48): off unless GIF_OTEL_* env or
+	// -otel flags say otherwise. Failures are logged, never fatal.
+	telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
+	collector, telErr := telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
+	if telErr != nil {
+		fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+	}
+	var telRecord func(tool, decision string)
+	if collector != nil {
+		defer func() {
+			if cerr := collector.Close(); cerr != nil {
+				fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
+			}
+		}()
+		telRecord = func(tool, decision string) { collector.RecordDecision(cfg.runID, tool, decision) }
+	}
 	if cfg.checker == "" {
 		if _, err := os.Stat(filepath.Join(cfg.root, "go.mod")); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: no checker detected (no -checker and no go.mod) — runs stop on the model's claim only; pass -checker \"<test command>\" for verified stops")
 		}
 	}
 	reg := tools.NewRegistry(cfg.root)
+	reg.FSRead, reg.FSWrite, reg.Terminal = cfg.fsReadHook, cfg.fsWriteHook, cfg.termHook
 	if cfg.sandbox {
-		if cfg.useMCP {
-			return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with -mcp (tools run in a subprocess the sandbox does not wrap)")
+		// HTTP MCP servers cannot be wrapped (they run elsewhere over the
+		// network, which the sandbox forbids anyway): refuse loudly
+		// instead of silently running them outside the wrapper (#43).
+		// Stdio servers are wrapped per-process below; the self-MCP
+		// subprocess gets -sandbox so its tools run sandboxed server-side.
+		if cfg.useMCP && cfg.mcpHTTP != "" {
+			return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with -mcp-http (the MCP server runs outside the sandbox)")
 		}
-		reg = reg.WithSandbox(true)
+		for _, srv := range cfg.mcpServers {
+			if srv.URL != "" {
+				return agent.Result{}, fmt.Errorf("-sandbox cannot be combined with HTTP MCP server %q (it runs outside the sandbox)", srv.Name)
+			}
+		}
+		reg = reg.WithSandbox(true).WithSandboxNet(cfg.sandboxNet)
 		mode := "on"
 		if _, serr := sandbox.Wrap(cfg.root, "true"); serr != nil {
 			mode = "unavailable: " + serr.Error()
@@ -629,7 +700,14 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			if err != nil {
 				return agent.Result{}, err
 			}
-			mc, err := mcp.Dial(ctx, exe, "serve-mcp", "-workspace", cfg.root)
+			mcpArgs := []string{"serve-mcp", "-workspace", cfg.root}
+			if cfg.sandbox {
+				mcpArgs = append(mcpArgs, "-sandbox")
+				if len(cfg.sandboxNet) > 0 {
+					mcpArgs = append(mcpArgs, "-sandbox-allow-net", strings.Join(cfg.sandboxNet, ","))
+				}
+			}
+			mc, err := mcp.Dial(ctx, exe, mcpArgs...)
 			if err != nil {
 				return agent.Result{}, fmt.Errorf("mcp dial: %w", err)
 			}
@@ -664,7 +742,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		inner := execFn
 		execFn = func(ctx context.Context, call llm.ToolCall) (string, error) {
 			if learn.IsTool(call.Name) {
-				return learn.Call(ctx, lws, call)
+				return learn.CallScoped(ctx, lws, cfg.memScope, call)
 			}
 			return inner(ctx, call)
 		}
@@ -707,6 +785,8 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			var derr error
 			if srv.URL != "" {
 				conn, derr = mcp.DialHTTPToken(ctx, srv.URL, os.Getenv("GIF_MCP_HTTP_TOKEN"))
+			} else if cfg.sandbox {
+				conn, derr = mcp.DialSandboxed(ctx, cfg.root, srv.Command, cfg.sandboxNet, srv.Args...)
 			} else {
 				conn, derr = mcp.Dial(ctx, srv.Command, srv.Args...)
 			}
@@ -761,6 +841,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		schemas = append(schemas, sk.Schema())
 		skill := sk
 		route[sk.Name] = func(ctx context.Context, tc llm.ToolCall) (string, error) {
+			if cfg.sandbox {
+				return skill.RunSandboxed(ctx, tc.Args, cfg.root, cfg.sandboxNet)
+			}
 			return skill.Run(ctx, tc.Args)
 		}
 	}
@@ -798,7 +881,13 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		sysApp = ""
 	}
 	if learning {
-		if lc := learn.Context(cfg.learnWS(), task); lc != "" {
+		var lc string
+		if cfg.memScope != "" {
+			lc = learn.ContextForAgent(cfg.learnWS(), task, strings.TrimPrefix(cfg.memScope, "agent:"))
+		} else {
+			lc = learn.Context(cfg.learnWS(), task)
+		}
+		if lc != "" {
 			if sysApp != "" {
 				sysApp += "\n\n"
 			}
@@ -915,7 +1004,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
 		Inbox:            cfg.inbox,
-		Tool:             hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, execFn)),
+		Tool:             hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, telRecord, execFn)),
 		// Independent read-only calls in one turn run concurrently: only when
 		// no hook script can observe them, the tool is in the known read-only
 		// set, and the policy allows it outright (so no approval prompt and no
@@ -927,10 +1016,11 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			dec, _ := pol.Check(call.Name, call.Args)
 			return dec == guard.Allow
 		},
-		VerifyDetail:    verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID),
+		VerifyDetail:    verifierWithDetail(cfg.root, cfg.checker, cfg.st, cfg.runID, cfg.sandbox, cfg.sandboxNet),
 		CheckAfterTurns: hasChecker(cfg.root, cfg.checker),
 		OnEvent: func(kind string, p map[string]any) {
 			_ = cfg.st.Event(cfg.runID, kind, p)
+			collector.OnEvent(cfg.runID, kind, p)
 			if cfg.eventHook != nil {
 				cfg.eventHook(kind, p)
 				return
@@ -1030,7 +1120,8 @@ func cmdRun(args []string) error {
 	checker := fs.String("checker", "", "verifiable checker command (default go test ./... if go.mod present)")
 	useMCP := fs.Bool("mcp", false, "execute tools via MCP subprocess")
 	mcpHTTP := fs.String("mcp-http", "", "use a remote MCP server over HTTP at this URL instead of the stdio subprocess")
-	sandboxRun := fs.Bool("sandbox", false, "run the agent's run_command/run_tests in a sandbox (network off, filesystem read-only outside the workspace); refused if the host cannot sandbox (Linux/macOS)")
+	sandboxRun := fs.Bool("sandbox", false, "run the agent's shell/git tools, skill scripts, stdio MCP servers and checker in a sandbox (network off unless -sandbox-allow-net, filesystem read-only outside the workspace); refused if the host cannot sandbox (Linux/macOS)")
+	sandboxNetF := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only; refused elsewhere)")
 	trustCfg := fs.Bool("trust-config", false, "trust gif.yaml executable settings (checker, base_url, mcp_servers, system_append, approve) in this workspace")
 	approve := fs.Bool("approve", false, "auto-approve destructive-pattern commands (still audited + checkpointed)")
 	maxTurns := fs.Int("max-turns", 25, "max agent turns")
@@ -1047,6 +1138,10 @@ func cmdRun(args []string) error {
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
 	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
 	coordF := fs.Bool("coord", false, "coordinator mode: background task sessions (task_create/list/report/cancel/retry/review), FIFO queue, restart recovery")
+	otelExpF := fs.String("otel", "", "OpenTelemetry export: off|file|http (default GIF_OTEL_EXPORTER, off)")
+	otelEpF := fs.String("otel-endpoint", "", "OTLP/HTTP collector base URL (default GIF_OTEL_ENDPOINT or http://localhost:4318)")
+	otelFileF := fs.String("otel-file", "", "OTLP/JSON file exporter path (default <ws>/.gif/telemetry/otlp.jsonl)")
+	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
@@ -1238,8 +1333,13 @@ func cmdRun(args []string) error {
 		systemAppend:     systemAppend,
 		trustHooks:       trusted,
 		sandbox:          *sandboxRun,
+		sandboxNet:       splitCommaList(*sandboxNetF),
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
+		otelExporter:     *otelExpF,
+		otelEndpoint:     *otelEpF,
+		otelFile:         *otelFileF,
+		otelContent:      *otelContentF,
 	}
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
 	cfg.clientFor = func(m string) (llm.Client, error) { return buildClient(effProvider, m, *fake, *script, effBase) }
@@ -1253,6 +1353,10 @@ func cmdRun(args []string) error {
 	}
 	cfg.perms = project.LoadPermissions(root, homeDir(), trusted)
 	tui.PermissionsHandler = permissionsHandler(cfg.perms, root)
+	tui.PermissionsSnapshot = func() (allow, ask, deny, sess []string) {
+		p := cfg.perms.Snapshot()
+		return p.Allow, p.Ask, p.Deny, cfg.perms.SessionSnapshot()
+	}
 	for _, w := range cfg.perms.Warn {
 		fmt.Fprintln(os.Stderr, "[permissions]", w)
 	}
@@ -1326,6 +1430,9 @@ func cmdRun(args []string) error {
 						msg.Rule = rule
 						msg.Always = func(r string) error {
 							return cfg2.perms.Persist("allow", r, "user", root, homeDir())
+						}
+						msg.Remember = func(r string) error {
+							return cfg2.perms.AddSessionRule(r)
 						}
 					}
 				}
@@ -1529,13 +1636,19 @@ func cmdServeMCP(args []string) error {
 	fs := flag.NewFlagSet("serve-mcp", flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
 	addr := fs.String("http", "", "serve MCP over HTTP at this address (e.g. :8765) instead of stdio")
+	sbxF := fs.Bool("sandbox", false, "run shell/git tools sandboxed (network off; refused per-call if the host cannot sandbox)")
+	sbxNetF := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only)")
 	_ = fs.Parse(args)
 	root, err := absRoot(*ws)
 	if err != nil {
 		return err
 	}
+	reg := tools.Registry{Root: root}
+	if *sbxF {
+		reg = reg.WithSandbox(true).WithSandboxNet(splitCommaList(*sbxNetF))
+	}
 	srv := &mcp.Server{
-		Reg:    tools.Registry{Root: root},
+		Reg:    reg,
 		Policy: guard.Policy{Root: root},
 	}
 	if *addr != "" {
@@ -1649,6 +1762,7 @@ func cmdEval(args []string) error {
 	budget := fs.Float64("budget-usd", 0, "with -matrix: stop once cumulative estimated cost reaches this many USD (0 = no cap); partial rows are reported as such")
 	margin := fs.Float64("margin", 0.05, "with -matrix: non-inferiority margin in absolute pass-rate points (0.05 = 5pp)")
 	gateF := fs.Bool("gate", false, "with -matrix: exit non-zero if a mechanism (tool_search, ptc, compaction, coord) fails the non-inferiority gate")
+	modelsF := fs.String("models", "", "with -matrix -real: ';'-separated provider:model list to run the whole grid per model, e.g. 'ollama:qwen2.5:0.5b;ollama:qwen3.5-coder:latest' (bare model = -provider/GIF_PROVIDER); -budget-usd caps the TOTAL across models")
 	bloat := fs.Int("bloat", 0, "inject N synthetic extension tools so Tool Search has something to defer (the tool_search ablation is a null without this)")
 	splitF := fs.String("split", "all", "run only cards of this split: dev | heldout | all (held-out cards never feed lesson learning)")
 	repeatF := fs.Int("repeat", 1, "run every card k times and report pass@1, pass@k and flaky cards")
@@ -1681,8 +1795,15 @@ func cmdEval(args []string) error {
 	if err != nil {
 		return err
 	}
+	models, merr := parseModelList(*modelsF, *provider)
+	if merr != nil {
+		return merr
+	}
+	if len(models) > 0 && !*realE {
+		return fmt.Errorf("-models needs -real (it names real models per grid row)")
+	}
 	var evalClient llm.Client
-	if *realE || *fakeE {
+	if (*realE || *fakeE) && len(models) == 0 {
 		evalClient, err = buildClient(*provider, *model, *fakeE, "", "")
 		if err != nil {
 			return err
@@ -1694,7 +1815,7 @@ func cmdEval(args []string) error {
 		maxUSD: *maxUSDF, bloat: *bloat, sandbox: *sandboxF, originRoot: originRoot, st: stEval, client: evalClient,
 	}
 	if *matrix != "" {
-		mo := matrixOptions{budgetUSD: *budget, margin: *margin, gate: *gateF}
+		mo := matrixOptions{budgetUSD: *budget, margin: *margin, gate: *gateF, models: models}
 		if *mconfigs != "" {
 			for _, c := range strings.Split(*mconfigs, ";") {
 				c = strings.TrimSpace(c)
@@ -2408,6 +2529,27 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 		f := strings.Fields(args)
 		if len(f) == 0 {
 			return "tool rules (deny > ask > allow):\n" + ps.Describe(), nil
+		}
+		if f[0] == "explain" {
+			// Dry run: /permissions explain <tool> <args...> names the
+			// rule that would decide the call.
+			if len(f) < 3 {
+				return "", fmt.Errorf("usage: /permissions explain <tool> <command-or-path>")
+			}
+			tool := f[1]
+			rest := f[2:]
+			if rest[len(rest)-1] == "workspace" && len(rest) > 1 {
+				rest = rest[:len(rest)-1]
+			}
+			var argsJSON []byte
+			switch tool {
+			case "write_file", "edit_file", "read_file", "patch":
+				argsJSON, _ = json.Marshal(map[string]string{"path": rest[0]})
+			default:
+				argsJSON, _ = json.Marshal(map[string]string{"command": strings.Join(rest, " ")})
+			}
+			base, _ := guard.Policy{Root: root}.Check(tool, argsJSON)
+			return ps.Explain(tool, argsJSON, base.String()), nil
 		}
 		scope := "user"
 		if f[len(f)-1] == "workspace" {

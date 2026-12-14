@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/coord"
 	"github.com/KunjShah95/gif/internal/guard"
+	"github.com/KunjShah95/gif/internal/learn"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
@@ -730,5 +732,272 @@ func TestLoadResumeKeepsToolArgsAndFlagsDanglingCall(t *testing.T) {
 	if !strings.Contains(last.Content, "interrupted after requesting tool call(s) run_command") ||
 		!strings.Contains(last.Content, "Check the current state") {
 		t.Fatalf("dangling tool call must be flagged before repeating it: %q", last.Content)
+	}
+}
+
+// --- issue #47: skill preload, isolated memory, fan_out ---
+
+func writeAgentFile(t *testing.T, ws, name, body string) {
+	t.Helper()
+	dir := filepath.Join(ws, ".gif", "agents")
+	_ = os.MkdirAll(dir, 0o755)
+	if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func allMessages(m *struct {
+	mu   sync.Mutex
+	reqs []llm.Request
+}) {
+}
+
+func TestSubagentPreloadsSkills(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	if err := learn.CreateSkill(ws, learn.Skill{Name: "fix-go-tests", Description: "Fix failing Go tests", Body: "SKILLBODY: rerun go test -run RECHECK after each fix."}); err != nil {
+		t.Fatal(err)
+	}
+	writeAgentFile(t, ws, "fixer", "---\nname: fixer\ndescription: Fixes failing tests\ntools: read_file, run_command\nskills: fix-go-tests\n---\nYou fix tests.")
+	writeAgentFile(t, ws, "broken-skill", "---\nname: broken-skill\ndescription: Needs a missing skill\ntools: read_file\nskills: missing-skill\n---\nYou need a skill.")
+
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("preload")
+	coord := &routeModel{coordCalls: []llm.ToolCall{
+		jc("task", map[string]any{"brief": "fix it", "agent": "fixer"}),
+		jc("task", map[string]any{"brief": "do it", "agent": "broken-skill"}),
+	}}
+	if _, err := runAgent(context.Background(), runConfig{root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true}, coord, "orchestrate"); err != nil {
+		t.Fatal(err)
+	}
+	var taskSys, coordSys string
+	var all []string
+	for _, r := range coord.reqs {
+		all = append(all, r.System)
+		for _, msg := range r.Messages {
+			all = append(all, msg.Content)
+		}
+		if strings.Contains(r.System, "task session delegated") && strings.Contains(r.System, "## Subagent: fixer") {
+			taskSys = r.System
+		}
+		if !strings.Contains(r.System, "task session delegated") {
+			coordSys += r.System
+		}
+	}
+	if !strings.Contains(taskSys, "SKILLBODY: rerun go test -run RECHECK") {
+		t.Fatalf("preloaded skill body missing from subagent prompt:\n%s", taskSys)
+	}
+	if strings.Contains(coordSys, "SKILLBODY") {
+		t.Fatal("skill body must be preloaded only into the subagent, not the coordinator")
+	}
+	if joined := strings.Join(all, "\n"); !strings.Contains(joined, "missing-skill") {
+		t.Fatalf("unknown preload skill must fail the task loudly:\n%s", joined)
+	}
+}
+
+// memModel: coordinator turns delegate via coordCalls; task sessions first
+// write a fact to memory, then finish. Memory file per agent is the point.
+type memModel struct {
+	mu       sync.Mutex
+	reqs     []llm.Request
+	coordQ   []llm.ToolCall
+	subTurns map[string]int
+	turn     int
+}
+
+func (m *memModel) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reqs = append(m.reqs, req)
+	if strings.Contains(req.System, "task session delegated") {
+		agent := "beta"
+		if strings.Contains(req.System, "## Subagent: alpha") {
+			agent = "alpha"
+		}
+		if m.subTurns == nil {
+			m.subTurns = map[string]int{}
+		}
+		n := m.subTurns[agent]
+		m.subTurns[agent]++
+		if n == 0 {
+			return llm.Response{ToolCalls: []llm.ToolCall{jc("memory", map[string]any{"action": "add", "scope": "project", "text": agent + "-secret-fact"})}}, nil
+		}
+		return llm.Response{Text: "done " + agent}, nil
+	}
+	if m.turn < len(m.coordQ) {
+		c := m.coordQ[m.turn]
+		m.turn++
+		return llm.Response{ToolCalls: []llm.ToolCall{c}}, nil
+	}
+	return llm.Response{Text: "coordinator done"}, nil
+}
+
+func TestSubagentMemoryIsolation(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	writeAgentFile(t, ws, "alpha", "---\nname: alpha\ndescription: Agent alpha\ntools: memory, read_file\nmemory: isolated\n---\nYou are alpha.")
+	writeAgentFile(t, ws, "beta", "---\nname: beta\ndescription: Agent beta\ntools: memory, read_file\nmemory: isolated\n---\nYou are beta.")
+
+	run := func(calls ...llm.ToolCall) *memModel {
+		st, _ := store.Open(ws)
+		id, _ := st.NewRun("mem")
+		m := &memModel{coordQ: calls}
+		// learning must be ON (default) so the memory tool exists; client is
+		// not a *llm.Fake so learningOn allows it.
+		res, err := runAgent(context.Background(), runConfig{root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10}, m, "orchestrate")
+		if err != nil || res.Status != "done" {
+			t.Fatalf("%v %+v", err, res)
+		}
+		return m
+	}
+	run(
+		jc("task", map[string]any{"brief": "remember alpha fact", "agent": "alpha"}),
+		jc("task", map[string]any{"brief": "remember beta fact", "agent": "beta"}),
+	)
+
+	alphaFile, err := os.ReadFile(filepath.Join(ws, ".gif", "memory", "alpha.md"))
+	if err != nil || !strings.Contains(string(alphaFile), "alpha-secret-fact") {
+		t.Fatalf("alpha memory file: %q err=%v", alphaFile, err)
+	}
+	betaFile, err := os.ReadFile(filepath.Join(ws, ".gif", "memory", "beta.md"))
+	if err != nil || !strings.Contains(string(betaFile), "beta-secret-fact") {
+		t.Fatalf("beta memory file: %q err=%v", betaFile, err)
+	}
+	if strings.Contains(string(alphaFile), "beta-secret-fact") || strings.Contains(string(betaFile), "alpha-secret-fact") {
+		t.Fatalf("agent memories must be isolated:\nalpha=%s\nbeta=%s", alphaFile, betaFile)
+	}
+	if shared, _ := os.ReadFile(filepath.Join(ws, ".gif", "memory.md")); strings.Contains(string(shared), "secret-fact") {
+		t.Fatalf("isolated memory leaked into shared project memory: %s", shared)
+	}
+
+	// A fresh alpha session sees its own fact injected, never beta's.
+	m2 := run(jc("task", map[string]any{"brief": "recall", "agent": "alpha"}))
+	var subSys string
+	for _, r := range m2.reqs {
+		if strings.Contains(r.System, "task session delegated") && strings.Contains(r.System, "## Subagent: alpha") {
+			subSys = r.System
+			break
+		}
+	}
+	if !strings.Contains(subSys, "alpha-secret-fact") {
+		t.Fatalf("alpha prompt should inject its isolated memory:\n%s", subSys)
+	}
+	if strings.Contains(subSys, "beta-secret-fact") {
+		t.Fatalf("alpha prompt must not contain beta memory:\n%s", subSys)
+	}
+}
+
+// fanModel sleeps inversely to input position so completion order differs
+// from input order; fan_out must still merge in input order.
+type fanModel struct {
+	mu      sync.Mutex
+	reqs    []llm.Request
+	coordQ  []llm.ToolCall
+	turn    int
+	conc    int64
+	maxConc int64
+}
+
+func (m *fanModel) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	m.mu.Lock()
+	m.reqs = append(m.reqs, req)
+	m.mu.Unlock()
+	if strings.Contains(req.System, "task session delegated") {
+		brief := ""
+		if len(req.Messages) > 0 {
+			brief = req.Messages[0].Content
+		}
+		words := []string{"one", "two", "three", "four", "five"}
+		input := ""
+		for i, w := range words {
+			if strings.Contains(brief, "input-"+w) {
+				input = w
+				_ = i
+				break
+			}
+		}
+		c := atomic.AddInt64(&m.conc, 1)
+		for {
+			old := atomic.LoadInt64(&m.maxConc)
+			if c <= old || atomic.CompareAndSwapInt64(&m.maxConc, old, c) {
+				break
+			}
+		}
+		idx := 0
+		for i, w := range words {
+			if w == input {
+				idx = i
+			}
+		}
+		time.Sleep(time.Duration(250-idx*40) * time.Millisecond) // first input finishes LAST
+		atomic.AddInt64(&m.conc, -1)
+		return llm.Response{Text: "output-" + input}, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.turn < len(m.coordQ) {
+		call := m.coordQ[m.turn]
+		m.turn++
+		return llm.Response{ToolCalls: []llm.ToolCall{call}}, nil
+	}
+	return llm.Response{Text: "coordinator done"}, nil
+}
+
+func TestFanOutMergesInInputOrderBounded(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	writeAgentFile(t, ws, "worker", "---\nname: worker\ndescription: Worker\ndesign: x\ntools: read_file\nmodel: fan-model\n---\nYou are a worker.")
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("fan")
+	fm := &fanModel{coordQ: []llm.ToolCall{jc("fan_out", map[string]any{
+		"brief_template": "Report on input-{}",
+		"inputs":         []string{"one", "two", "three", "four", "five"},
+		"agent":          "worker",
+		"title":          "fan",
+	})}}
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true,
+		clientFor: func(string) (llm.Client, error) { return fm, nil },
+	}, fm, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	var joined string
+	for _, r := range fm.reqs {
+		if strings.Contains(r.System, "task session delegated") {
+			continue
+		}
+		for _, msg := range r.Messages {
+			joined += msg.Content + "\n"
+		}
+	}
+	prev := -1
+	for _, w := range []string{"output-one", "output-two", "output-three", "output-four", "output-five"} {
+		i := strings.Index(joined, w)
+		if i < 0 {
+			t.Fatalf("merged report missing %s:\n%s", w, joined)
+		}
+		if i < prev {
+			t.Fatalf("merged report out of input order at %s:\n%s", w, joined)
+		}
+		prev = i
+	}
+	if got := atomic.LoadInt64(&fm.maxConc); got > 3 {
+		t.Fatalf("fan_out concurrency %d exceeds the queue bound of 3", got)
+	} else if got < 2 {
+		t.Fatalf("fan_out should run in parallel (max concurrency %d)", got)
+	}
+	// brief_template {} substitution reached every subagent
+	var briefs string
+	for _, r := range fm.reqs {
+		if strings.Contains(r.System, "task session delegated") && len(r.Messages) > 0 {
+			briefs += r.Messages[0].Content + "\n"
+		}
+	}
+	for _, w := range []string{"input-one", "input-five"} {
+		if !strings.Contains(briefs, w) {
+			t.Fatalf("template substitution missing %s:\n%s", w, briefs)
+		}
 	}
 }

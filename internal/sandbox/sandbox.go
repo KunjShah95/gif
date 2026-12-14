@@ -49,11 +49,27 @@ const macProfile = `(version 1)
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// WrapOpts carries optional sandbox refinements (issue #43).
+type WrapOpts struct {
+	// AllowNet lists hosts ("host" or "host:port") the sandboxed command
+	// may reach. Only the macOS backend can express this today (per-host
+	// sandbox-exec rules); on Linux (unshare -n removes the namespace
+	// entirely) and the container backend (--network none) a non-empty
+	// allowlist is refused with ErrUnavailable rather than silently
+	// widening or narrowing access.
+	AllowNet []string
+}
+
 // Wrap returns a shell command line that runs cmd inside the sandbox with
 // workDir writable. It probes the primitive first so a host that cannot
 // sandbox is reported as unavailable instead of failing every card.
 func Wrap(workDir, cmd string) (string, error) {
-	line, err := build(workDir, cmd)
+	return WrapWithOpts(workDir, cmd, WrapOpts{})
+}
+
+// WrapWithOpts is Wrap with options (network allowlist).
+func WrapWithOpts(workDir, cmd string, opts WrapOpts) (string, error) {
+	line, err := buildOpts(workDir, cmd, opts.AllowNet)
 	if err != nil {
 		return "", err
 	}
@@ -61,6 +77,43 @@ func Wrap(workDir, cmd string) (string, error) {
 		return "", perr
 	}
 	return line, nil
+}
+
+// WrapArgv wraps an argv (a program + args, e.g. a skill script or a stdio
+// MCP server) instead of a shell string: each element is shell-quoted, so
+// spaces and metacharacters in paths survive. Used for skill scripts and
+// stdio MCP servers, which are exec'd directly rather than via sh -c (#43).
+// Note the container backend still needs the program inside the image; a
+// host-only binary fails closed there (the sandbox holds, the exec fails).
+func WrapArgv(workDir string, argv []string, opts WrapOpts) (string, error) {
+	if len(argv) == 0 {
+		return "", fmt.Errorf("sandbox: empty argv")
+	}
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		parts[i] = quote(a)
+	}
+	return WrapWithOpts(workDir, strings.Join(parts, " "), opts)
+}
+
+// ShellExec runs a wrapped line with the platform shell (see shellExec).
+func ShellExec(ctx context.Context, line string) *exec.Cmd {
+	return shellExec(ctx, line)
+}
+
+func validNetHost(h string) bool {
+	if h == "" {
+		return false
+	}
+	for _, r := range h {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '-' || r == ':' || r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 var (
@@ -108,8 +161,20 @@ func selfTest() error {
 }
 
 func build(workDir, cmd string) (string, error) {
+	return buildOpts(workDir, cmd, nil)
+}
+
+func buildOpts(workDir, cmd string, allowNet []string) (string, error) {
+	// Windows has no native backend (issue #43 investigation): Job Objects
+	// limit CPU/memory and kill the tree but give no filesystem/network
+	// isolation; restricted tokens + per-workdir ACLs mutate user files and
+	// race the agent; AppContainer needs package identity. So Windows uses
+	// the container fallback below, explicitly, and refuses when absent.
 	switch runtime.GOOS {
 	case "linux":
+		if len(allowNet) > 0 {
+			return "", fmt.Errorf("%w: network allowlist is not supported on the linux backend (unshare -n removes the namespace); unset it or use macOS", ErrUnavailable)
+		}
 		if _, err := exec.LookPath("unshare"); err == nil {
 			if err := exec.Command("unshare", "-rmn", "true").Run(); err == nil {
 				return "unshare -rmn sh -c " + quote(linuxScript) + " sandbox " + quote(workDir) + " " + quote(cmd), nil
@@ -123,9 +188,22 @@ func build(workDir, cmd string) (string, error) {
 				real = r
 			}
 			prof := fmt.Sprintf(macProfile, strings.ReplaceAll(real, `"`, ""))
+			if len(allowNet) > 0 {
+				var sb strings.Builder
+				for _, h := range allowNet {
+					if !validNetHost(h) {
+						return "", fmt.Errorf("%w: invalid network allowlist host %q", ErrUnavailable, h)
+					}
+					sb.WriteString(fmt.Sprintf("(allow network-outbound (remote ip \"%s\"))\n", h))
+				}
+				prof = strings.Replace(prof, "(deny network*)\n", "(deny network*)\n"+sb.String(), 1)
+			}
 			env := "HOME=" + quote(real+"/.sandbox/home") + " TMPDIR=" + quote(real+"/.sandbox/tmp") + " GOCACHE=" + quote(real+"/.sandbox/gocache")
 			return "cd " + quote(real) + " && mkdir -p .sandbox/home .sandbox/tmp .sandbox/gocache && env " + env + " sandbox-exec -p " + quote(prof) + " sh -c " + quote(cmd), nil
 		}
+	}
+	if len(allowNet) > 0 {
+		return "", fmt.Errorf("%w: network allowlist is not supported on the container backend (--network none cannot express per-host egress); unset it or use macOS", ErrUnavailable)
 	}
 	return containerBuild(workDir, cmd)
 }
@@ -180,12 +258,21 @@ func containerBuild(workDir, cmd string) (string, error) {
 		return "", err
 	}
 	mnt := filepath.ToSlash(workDir) + ":/work"
+	// Also bind the work dir at its host path: argv-based wraps (skill
+	// scripts, MCP servers) reference host-absolute paths under the
+	// workspace, which do not exist in the container under /work alone
+	// (and /tmp is masked by the tmpfs above). POSIX paths only -- a
+	// Windows drive path cannot be a container mount destination.
+	hostMnt := ""
+	if runtime.GOOS != "windows" && filepath.IsAbs(workDir) && !strings.Contains(workDir, ":") {
+		hostMnt = " -v " + shellQuote(filepath.ToSlash(workDir)+":"+filepath.ToSlash(workDir))
+	}
 	user := ""
 	if runtime.GOOS != "windows" {
 		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
 	}
 	return rt + " run --rm --network none --read-only --tmpfs /tmp " + user +
-		"-v " + shellQuote(mnt) +
+		"-v " + shellQuote(mnt) + hostMnt +
 		" -v " + shellQuote(filepath.ToSlash(f.Name())) + ":/sandbox/check.sh:ro" +
 		" -w /work -e HOME=/work/.sandbox/home -e TMPDIR=/tmp" +
 		" -e GOCACHE=/work/.sandbox/gocache -e GOPATH=/work/.sandbox/gopath" +

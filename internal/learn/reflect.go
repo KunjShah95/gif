@@ -57,6 +57,12 @@ func (p Proposal) Empty() bool {
 // (secret/injection scan, size caps, versioned skill edits). It returns what
 // was applied and what was refused; refusals never abort the rest.
 func Apply(ws string, p Proposal) (applied, refused []string) {
+	return ApplyScoped(ws, p, "")
+}
+
+// ApplyScoped is Apply with a forced memory scope for memory ops: an
+// isolated subagent's reflection can only write its own memory file (#47).
+func ApplyScoped(ws string, p Proposal, memScope string) (applied, refused []string) {
 	note := func(err error, what string) {
 		if err != nil {
 			refused = append(refused, what+": "+err.Error())
@@ -66,7 +72,9 @@ func Apply(ws string, p Proposal) (applied, refused []string) {
 	}
 	for _, m := range p.Memory {
 		scope := m.Scope
-		if scope != "user" {
+		if memScope != "" {
+			scope = memScope
+		} else if scope != "user" {
 			scope = "project"
 		}
 		var err error
@@ -170,6 +178,12 @@ func Reflect(ctx context.Context, client llm.Client, ws, runID string) (applied,
 // ReflectWith is Reflect with an explicit outcome ("done"/"partial"/"failed")
 // for runs whose transcript has no verdict event yet.
 func ReflectWith(ctx context.Context, client llm.Client, ws, runID, status string) (applied, refused []string, err error) {
+	return ReflectScoped(ctx, client, ws, runID, status, "")
+}
+
+// ReflectScoped is ReflectWith with a forced memory scope for what the
+// reflection applies (issue #47 isolated subagent memory).
+func ReflectScoped(ctx context.Context, client llm.Client, ws, runID, status, memScope string) (applied, refused []string, err error) {
 	t, err := ReadTrace(ws, runID)
 	if err != nil {
 		return nil, nil, err
@@ -193,6 +207,6 @@ func ReflectWith(ctx context.Context, client llm.Client, ws, runID, status strin
 	}
 	// Reflection never rewrites the playbook: only the gated improver may.
 	p.Playbook = ""
-	a, r := Apply(ws, p)
+	a, r := ApplyScoped(ws, p, memScope)
 	return a, r, nil
 }

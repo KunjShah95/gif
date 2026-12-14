@@ -67,6 +67,10 @@ type EventMsg struct {
 	Collapsed bool
 	Summary   string
 	Detail    string
+	// FoldID, when set, is the block's stable identity: later events with
+	// the same FoldID update the block in place instead of appending a new
+	// one (task_progress: one live row per task, not one per turn).
+	FoldID string
 }
 
 // DoneMsg ends the run (status done|partial|error). The screen stays open
@@ -90,6 +94,9 @@ type ApprovalMsg struct {
 	// persists it when the user presses "a".
 	Rule   string
 	Always func(rule string) error
+	// Remember, when set, allows Rule for this session only (the "s" key,
+	// issue #46): in-memory, never written to settings.json.
+	Remember func(rule string) error
 }
 
 // approvalState is the pending dialog rendered above the transcript.
@@ -98,6 +105,7 @@ type approvalState struct {
 	reply              chan<- bool
 	rule               string
 	always             func(rule string) error
+	remember           func(rule string) error
 }
 
 // colorizeDiff renders diff-ish text: full Diff renderer when it contains a
@@ -435,7 +443,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focus = focusPrompt
 		return m, m.prompt.Focus()
 	case ApprovalMsg:
-		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always}
+		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always, remember: msg.Remember}
 		if m.approval == nil {
 			m.approval = a
 		} else {
@@ -604,12 +612,20 @@ func (m *Model) onEvent(ev EventMsg) {
 	}
 	switch {
 	case ev.Fold:
-		m.foldSeq++
-		id := fmt.Sprintf("%s-%d", ev.Kind, m.foldSeq)
 		collapsed, summary, detail := ev.Collapsed, ev.Summary, ev.Detail
-		m.transcript.AppendFold(id, collapsed,
-			func(int) string { return summary },
-			func(int) string { return detail })
+		sumFn := func(int) string { return summary }
+		detFn := func(int) string { return detail }
+		if ev.FoldID != "" && m.transcript.UpdateFold(ev.FoldID, sumFn, detFn) {
+			// Stable-id block (one per task): updated in place, keeping its
+			// collapsed/expanded state and its transcript position.
+			break
+		}
+		id := ev.FoldID
+		if id == "" {
+			m.foldSeq++
+			id = fmt.Sprintf("%s-%d", ev.Kind, m.foldSeq)
+		}
+		m.transcript.AppendFold(id, collapsed, sumFn, detFn)
 	case ev.Text != "":
 		m.transcript.Append(colorizeDiff(ev.Text))
 	}
@@ -681,6 +697,15 @@ func (m Model) onKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.resolveApproval(true)
 				return m, m.showToast("always allowed: "+rule, false)
+			}
+		case "s", "S":
+			if m.approval.rule != "" && m.approval.remember != nil {
+				rule := m.approval.rule
+				if err := m.approval.remember(rule); err != nil {
+					return m, m.showToast("could not remember rule: "+truncate(err.Error(), 80), true)
+				}
+				m.resolveApproval(true)
+				return m, m.showToast("allowed this session: "+rule, false)
 			}
 		case "n", "N", "esc":
 			m.resolveApproval(false)
@@ -1128,6 +1153,9 @@ func (m Model) overlayApproval(view string, w int) string {
 	}
 	if m.approval.rule != "" && m.approval.always != nil {
 		body = append(body, fg(theme.Accent).Render("a always allow ")+fg(theme.Faint).Render(truncate(m.approval.rule, inner-16)))
+	}
+	if m.approval.rule != "" && m.approval.remember != nil {
+		body = append(body, fg(theme.Accent).Render("s allow this session ")+fg(theme.Faint).Render(truncate(m.approval.rule, inner-22)))
 	}
 	box := Box(strings.Join(body, "\n"), bw, len(body)+2, BoxOpts{
 		Title: "Approve tool call?", BorderStyle: "rounded", BorderColor: theme.Warn, PadX: 1,

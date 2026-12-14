@@ -35,7 +35,10 @@ What leaves this device:
   - Your prompts, file excerpts and tool results are sent ONLY to the
     LLM provider endpoint you selected (and to a TTS/STT provider when
     you enable voice). GIF has no telemetry, analytics, crash upload or
-    cloud sync of its own.
+    cloud sync of its own. (Opt-in exception: GIF_OTEL_EXPORTER=file|http
+    exports OpenTelemetry spans/metrics - names, counts and durations only,
+    unless you also set GIF_OTEL_INCLUDE_CONTENT=1; see docs/23. It's off by
+    default and no endpoint/token can come from gif.yaml.)
   - Web access is OFF by default. Only if you opt in (GIF_WEBSEARCH=
     duckduckgo|searxng|brave|tavily|exa, or websearch: in gif.yaml) can the
     agent send search queries (and fetch public pages) to that service.

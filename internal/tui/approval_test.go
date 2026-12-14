@@ -59,3 +59,74 @@ func TestPlanModeIsPassedToSubmit(t *testing.T) {
 		t.Fatalf("submitted=%d plan=%v; /plan on should reach the submit callback", submitted, gotPlan)
 	}
 }
+
+func TestApprovalDialogSessionAllowKey(t *testing.T) {
+	m := NewRun(func() {})
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	reply := make(chan bool, 1)
+	var remembered string
+	out, _ = m.Update(ApprovalMsg{
+		Tool: "run_command", Reason: "destructive pattern", Args: `{"command":"go test ./..."}`, Reply: reply,
+		Rule:     "run_command(go test*)",
+		Always:   func(string) error { t.Error("s must not persist"); return nil },
+		Remember: func(r string) error { remembered = r; return nil },
+	})
+	m = out.(Model)
+	if view := m.View(); !strings.Contains(view, "s allow this session") {
+		t.Fatalf("session hint missing:\n%s", view)
+	}
+	out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
+	m = out.(Model)
+	if got := <-reply; !got {
+		t.Fatal("s must approve")
+	}
+	if remembered != "run_command(go test*)" {
+		t.Fatalf("remembered=%q", remembered)
+	}
+}
+
+func TestPermissionsPanelListsAndRemoves(t *testing.T) {
+	var removed []string
+	rules := map[string][]string{"allow": {"run_command(go test*)"}, "sess": {"write_file(docs/*)"}}
+	PermissionsSnapshot = func() (allow, ask, deny, sess []string) {
+		return rules["allow"], nil, nil, rules["sess"]
+	}
+	PermissionsHandler = func(args string) (string, error) {
+		removed = append(removed, args)
+		// emulate removal so the refreshed list shrinks
+		for k := range rules {
+			out := rules[k][:0]
+			for _, r := range rules[k] {
+				if "remove "+r != args {
+					out = append(out, r)
+				}
+			}
+			rules[k] = out
+		}
+		return "removed", nil
+	}
+	t.Cleanup(func() { PermissionsSnapshot, PermissionsHandler = nil, nil })
+
+	m := NewRun(func() {})
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m = out.(Model)
+	if cmd := m.openPermissionsDialog(); cmd != nil {
+		t.Fatalf("open panel cmd=%v", cmd)
+	}
+	if !m.pickMode || m.pickKind != "perms" {
+		t.Fatalf("panel not open: mode=%v kind=%q", m.pickMode, m.pickKind)
+	}
+	if view := m.View(); !strings.Contains(view, "run_command(go t") || !strings.Contains(view, "session only") {
+		t.Fatalf("panel should list persisted + session rules:\n%s", view)
+	}
+	if _, ok := m.pickedExtra("perms", "run_command(go test*)"); !ok {
+		t.Fatal("perms pick not handled")
+	}
+	if len(removed) != 1 || removed[0] != "remove run_command(go test*)" {
+		t.Fatalf("handler calls=%v", removed)
+	}
+	if !m.pickMode || m.pickKind != "perms" {
+		t.Fatal("panel should re-open after removal")
+	}
+}

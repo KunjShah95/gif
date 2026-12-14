@@ -150,6 +150,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 				opts.emit("steer", map[string]any{"turn": turn, "message": note})
 			}
 		}
+		llmStart := time.Now()
 		resp, err := completeWithRetry(ctx, client, llm.Request{System: system, Messages: msgs, Tools: opts.Tools}, opts, turn)
 		if err != nil {
 			opts.emit("llm_error", map[string]any{"turn": turn, "error": err.Error()})
@@ -163,7 +164,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		opts.emit("llm", map[string]any{"turn": turn, "text": resp.Text, "tool_calls": toolNames,
 			"tokens_in": resp.Usage.TokensIn, "tokens_out": resp.Usage.TokensOut,
 			"cost_usd": resp.Usage.CostUSD, "usage_known": resp.Usage.Known,
-			"cached_in": resp.Usage.CachedIn, "tau": resp.Usage.Weighted(), "prefix": prefix})
+			"cached_in": resp.Usage.CachedIn, "tau": resp.Usage.Weighted(), "prefix": prefix, "duration_ms": time.Since(llmStart).Milliseconds()})
 		cumCostUSD += resp.Usage.CostUSD
 		if budget.MaxCostUSD > 0 && !resp.Usage.Known && !costWarned {
 			costWarned = true
@@ -250,11 +251,14 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			}
 			lastHash = h
 		}
-		runCall := func(call llm.ToolCall) string {
+		toolDurMs := make([]int64, len(resp.ToolCalls)) // per-index: safe under parallel execution
+		runCall := func(idx int, call llm.ToolCall) string {
 			if opts.Tool == nil {
 				return "no tool executor wired"
 			}
+			start := time.Now()
 			out, err := opts.Tool(ctx, call)
+			toolDurMs[idx] = time.Since(start).Milliseconds()
 			if err != nil {
 				return fmt.Sprintf("tool error (%s): %v", call.Name, err)
 			}
@@ -279,7 +283,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 				go func(i int) {
 					defer wg.Done()
 					defer func() { <-sem }()
-					outs[i] = runCall(resp.ToolCalls[i])
+					outs[i] = runCall(i, resp.ToolCalls[i])
 				}(i)
 			}
 			wg.Wait()
@@ -295,12 +299,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		for i, call := range resp.ToolCalls {
 			out := actions[i].out
 			if actions[i].run && !parallel {
-				out = runCall(call)
+				out = runCall(i, call)
 			}
 			if len(out) > 10000 {
 				out = out[:10000] + "...[truncated]"
 			}
-			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out})
+			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out, "duration_ms": toolDurMs[i]})
 			msgs = append(msgs, llm.Message{Role: "tool", Content: out, ToolCallID: call.ID})
 		}
 		msgs = pruneOldToolOutputs(msgs, opts, turn)

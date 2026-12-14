@@ -184,3 +184,74 @@ func TestRunFoldClick(t *testing.T) {
 		t.Fatalf("click at row %d should expand the block:\n%s", y, m.transcript.PlainText())
 	}
 }
+
+func TestRunFoldEnterSpaceToggleHeight(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "q", "t")
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = out.(Model)
+	calls := []ptc.Call{
+		{Name: "read_file", Args: `{"path":"a"}`, OK: true},
+		{Name: "write_file", Args: `{"path":"b"}`, OK: true},
+		{Name: "run_command", Args: `{"command":"true"}`, OK: false, Err: "boom"},
+	}
+	m.onEvent(FormatEvent("ptc_trace", map[string]any{"calls": calls}))
+	h0 := m.transcript.RowCount()
+	if m.transcript.FoldCount() != 1 {
+		t.Fatalf("fold count=%d", m.transcript.FoldCount())
+	}
+	press := func(msg tea.KeyMsg) {
+		out, _ := m.Update(msg)
+		m = out.(Model)
+	}
+	press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("}")}) // select the block
+	press(tea.KeyMsg{Type: tea.KeyEnter})                     // Enter toggles
+	if got := m.transcript.RowCount(); got != h0+3 {
+		t.Fatalf("expanded height=%d want collapsed %d + 3 detail rows\n%s", got, h0, m.transcript.PlainText())
+	}
+	if !strings.Contains(m.transcript.PlainText(), "✗ run_command") {
+		t.Fatalf("expanded detail missing inner call:\n%s", m.transcript.PlainText())
+	}
+	press(tea.KeyMsg{Type: tea.KeySpace}) // Space toggles back
+	if got := m.transcript.RowCount(); got != h0 {
+		t.Fatalf("collapsed height=%d want %d\n%s", got, h0, m.transcript.PlainText())
+	}
+	if strings.Contains(m.transcript.PlainText(), "✗ run_command") {
+		t.Fatal("detail should be hidden after Space collapses")
+	}
+}
+
+func TestTaskProgressCoalescesToOneRowPerTask(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "q", "t")
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = out.(Model)
+	feed := func(id string, turn int) {
+		m.onEvent(FormatEvent("task_progress", map[string]any{
+			"id": id, "title": "Job " + id, "turn": turn, "last_tool": "read_file", "checker": "ok",
+		}))
+	}
+	base := m.transcript.RowCount()
+	for turn := 1; turn <= 5; turn++ {
+		feed("t1", turn)
+	}
+	for turn := 1; turn <= 3; turn++ {
+		feed("t2", turn)
+	}
+	if got := m.transcript.FoldCount(); got != 2 {
+		t.Fatalf("want 2 task blocks (one per task), got %d\n%s", got, m.transcript.PlainText())
+	}
+	if got := m.transcript.RowCount(); got != base+2 {
+		t.Fatalf("N tasks must occupy N collapsed rows regardless of turns: rows=%d base=%d", got, base)
+	}
+	plain := m.transcript.PlainText()
+	if !strings.Contains(plain, "t1 · turn 5") || !strings.Contains(plain, "t2 · turn 3") {
+		t.Fatalf("live summary should show the latest turn:\n%s", plain)
+	}
+	if strings.Contains(plain, "t1 · turn 1") {
+		t.Fatalf("stale per-turn summaries must be coalesced away:\n%s", plain)
+	}
+	// Expanding shows the latest detail only.
+	m.transcript.ToggleFold("task_progress-t1")
+	if !strings.Contains(m.transcript.PlainText(), "turn") || strings.Contains(m.transcript.PlainText(), "turn 1\n") && strings.Contains(m.transcript.PlainText(), "Job t1") && strings.Count(m.transcript.PlainText(), "Job t1") != 1 {
+		t.Fatalf("expanded block should show only the latest turn's detail:\n%s", m.transcript.PlainText())
+	}
+}

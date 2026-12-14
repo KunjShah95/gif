@@ -5,6 +5,19 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+### Added
+- **OpenTelemetry export (#48):** opt-in (`GIF_OTEL_EXPORTER=file|http`, `-otel*` flags) OTLP/JSON spans (run → turn → tool) + metrics (τ, cache hits, cost, approvals). Off by default; span attributes are names/counts/durations/hashes only unless `GIF_OTEL_INCLUDE_CONTENT=1` (redacted + truncated), and endpoint/token can never come from `gif.yaml`. File exporter needs no collector (docs/23).
+- **Sandbox coverage (#43):** `-sandbox` now wraps `git_status`/`git_diff`, the checker, skill scripts (argv form) and stdio MCP servers (plugin servers per-process; `gif serve-mcp -sandbox` for self-MCP); HTTP MCP and web tools are refused under `-sandbox` instead of silently bypassing it. `-sandbox-allow-net` adds a per-host network allowlist on macOS (refused on Linux/container backends). Windows backend investigation recorded: container fallback only (docs/25).
+- **ACP completion (#42):** client `fs/read_text_file`/`fs/write_text_file` + `terminal/*` callbacks (capability-negotiated in `initialize`), `session/load` with persisted history replay, `mcpServers` in `session/new`, image prompt blocks, and structured `oldText`/`newText` diffs for `edit_file`. Reference client (`examples/acp/client.py`) covers the new surface; Zed verification still pending (docs/33).
+- **Subagent preloads, isolated memory, fan-out (#47):** agent front-matter `skills:` preloads learned-skill bodies into the subagent prompt (unknown skill fails loudly); `memory: isolated` gives the subagent its own `.gif/memory/<name>.md` (reads, writes and reflection scoped; shared memory untouched); new `fan_out` tool runs one brief over N inputs in parallel (queue-bounded) and merges reports in input order (docs/32).
+- **Permissions depth (#46):** allow-this-session approval (`s`, in-memory only), a `/permissions` rule panel (list/pick-to-remove, incl. session rules), argument-aware matching (path prefixes for file tools, shell-word command prefixes for `run_command`), argument-aware suggested rules, and `/permissions explain <tool> <args>` dry runs naming the deciding rule (docs/17).
+- **Real-model eval matrix (#28):** `gif eval -real -matrix -models provider:model;…` runs the ablation grid per model under one shared `-budget-usd`, and the non-inferiority gate is now per-model. First real rows (local Ollama, 8-card subset) in docs/25 / `docs/reports/real-matrix/`.
+- **Tool Search real-embedder eval + tuning (#44):** measured bge-m3 (Ollama) synonym recall@5 0.490 (lexical) → 0.938 held-out (tuned RRF 2/1/4, k=30, adopted as defaults); schema vectors cached on disk keyed by model+schema hash; hosted OpenAI-compatible embeddings authenticated via `GIF_EMBED_API_KEY` (docs/32).
+
+### Fixed
+- **TUI folds (#41):** `task_progress` coalesces to one live row per task (stable fold ids, in-place updates) instead of a line per turn; `enter`/`space` toggle the selected fold (declining cleanly when none is selected).
+
+
 ## 0.13.0 - 2026-12-12
 
 ### Added

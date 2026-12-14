@@ -155,6 +155,30 @@ func (m *Model) openTimeline() tea.Cmd {
 	return nil
 }
 
+// openPermissionsDialog lists every tool rule (persisted + session-scoped);
+// picking one removes it and re-opens the list (issue #46 rule editor).
+func (m *Model) openPermissionsDialog() tea.Cmd {
+	if PermissionsSnapshot == nil {
+		return m.showToast("no permission store in this build", true)
+	}
+	allow, ask, deny, sess := PermissionsSnapshot()
+	var opts []Option
+	add := func(kind string, rules []string, desc string) {
+		for _, r := range rules {
+			opts = append(opts, Option{Name: kind + " " + r, Desc: desc, Value: r})
+		}
+	}
+	add("deny", deny, "")
+	add("ask", ask, "")
+	add("allow", allow, "")
+	add("allow", sess, "session only")
+	if len(opts) == 0 {
+		return m.showToast("no tool rules yet — approve a call with a/s to add one", false)
+	}
+	m.enterRunPicker("Tool rules (enter removes)", opts, "perms")
+	return nil
+}
+
 // pickedExtra handles picker kinds owned by this file. ok=false means the
 // kind is not ours (provider/model/theme are handled by the caller).
 func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
@@ -178,6 +202,13 @@ func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
 		m.syncPromptHeight()
 		m.focus = focusPrompt
 		return m.prompt.Focus(), true
+	case "perms":
+		if PermissionsHandler != nil {
+			if _, err := PermissionsHandler("remove " + value); err != nil {
+				return m.showToast(truncate(err.Error(), 120), true), true
+			}
+		}
+		return m.openPermissionsDialog(), true
 	case "timeline":
 		var row int
 		fmt.Sscan(value, &row)

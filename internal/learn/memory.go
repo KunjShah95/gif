@@ -12,9 +12,14 @@ const (
 	MaxMemoryTotal = 3000
 )
 
-// MemoryFile returns the path for a scope: "project" (<ws>/.gif/memory.md) or
-// "user" (<GIF_HOME or ~/.gif>/user.md — shared across projects).
+// MemoryFile returns the path for a scope: "project" (<ws>/.gif/memory.md),
+// "user" (<GIF_HOME or ~/.gif>/user.md — shared across projects), or
+// "agent:<name>" (<ws>/.gif/memory/<name>.md — a named subagent's isolated
+// memory, issue #47).
 func MemoryFile(ws, scope string) string {
+	if agent, ok := strings.CutPrefix(scope, "agent:"); ok {
+		return MemoryFileFor(ws, agent)
+	}
 	if scope == "user" {
 		home := os.Getenv("GIF_HOME")
 		if home == "" {
@@ -24,6 +29,28 @@ func MemoryFile(ws, scope string) string {
 		return filepath.Join(home, "user.md")
 	}
 	return filepath.Join(ws, ".gif", "memory.md")
+}
+
+// MemoryFileFor returns a named subagent's isolated memory file.
+func MemoryFileFor(ws, agent string) string {
+	return filepath.Join(ws, ".gif", "memory", sanitizeAgentName(agent)+".md")
+}
+
+func sanitizeAgentName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-")
+	if out == "" {
+		return "agent"
+	}
+	return out
 }
 
 // ReadMemory returns the entries (one per line) of a scope.

@@ -39,7 +39,14 @@ func str(m map[string]any, k string) string {
 }
 
 // Call executes a learning tool against the workspace.
-func Call(_ context.Context, ws string, call llm.ToolCall) (string, error) {
+func Call(ctx context.Context, ws string, call llm.ToolCall) (string, error) {
+	return CallScoped(ctx, ws, "", call)
+}
+
+// CallScoped is Call with a forced memory scope ("" = the model's scope is
+// honored). A named subagent with isolated memory passes "agent:<name>" so
+// its memory writes can never reach the shared project/user files (#47).
+func CallScoped(_ context.Context, ws, memScope string, call llm.ToolCall) (string, error) {
 	var a map[string]any
 	_ = json.Unmarshal(call.Args, &a)
 	if a == nil {
@@ -85,7 +92,9 @@ func Call(_ context.Context, ws string, call llm.ToolCall) (string, error) {
 		return "ok: skill " + name + " " + str(a, "action") + "d", nil
 	case "memory":
 		scope := str(a, "scope")
-		if scope != "user" {
+		if memScope != "" {
+			scope = memScope // isolated subagent: forced, model cannot redirect
+		} else if scope != "user" {
 			scope = "project"
 		}
 		var err error

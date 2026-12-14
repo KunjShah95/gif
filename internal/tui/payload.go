@@ -126,6 +126,9 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 		kv("tool", tool)
 		kv("checks", checker)
 		ev.Fold, ev.Collapsed = true, true
+		if id != "" && id != "<nil>" {
+			ev.FoldID = "task_progress-" + id
+		}
 		ev.Summary = fg(theme.Muted).Render(line)
 		ev.Detail = strings.Join(det, "\n")
 		ev.Text = ev.Summary

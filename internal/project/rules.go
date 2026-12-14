@@ -56,6 +56,75 @@ func argText(args json.RawMessage) string {
 	return string(args)
 }
 
+// normPath makes matching separator-insensitive (Windows backslashes, a
+// leading "./") so rules written on one OS match calls on another.
+func normPath(s string) string {
+	s = strings.ReplaceAll(s, "\\", "/")
+	for strings.HasPrefix(s, "./") {
+		s = s[2:]
+	}
+	return s
+}
+
+var fileTools = map[string]bool{
+	"write_file": true, "edit_file": true, "read_file": true, "patch": true,
+}
+
+// shellWords tokenizes a shell command honoring single quotes (literal),
+// double quotes (backslash escapes only " and \) and backslash escaping
+// outside quotes. compound reports an UNQUOTED shell metacharacter
+// (| & ; < > ` or $() — quoted ones are ordinary characters.
+func shellWords(s string) (words []string, compound bool) {
+	var cur strings.Builder
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
+		}
+	}
+	runes := []rune(s)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		switch {
+		case c == '\'':
+			inWord = true
+			for i++; i < len(runes) && runes[i] != '\''; i++ {
+				cur.WriteRune(runes[i])
+			}
+		case c == '"':
+			inWord = true
+			for i++; i < len(runes) && runes[i] != '"'; i++ {
+				if runes[i] == '\\' && i+1 < len(runes) && (runes[i+1] == '"' || runes[i+1] == '\\') {
+					i++
+				}
+				cur.WriteRune(runes[i])
+			}
+		case c == '\\':
+			inWord = true
+			if i+1 < len(runes) {
+				i++
+				cur.WriteRune(runes[i])
+			}
+		case c == ' ' || c == '\t' || c == '\n':
+			flush()
+		case c == '|' || c == '&' || c == ';' || c == '<' || c == '>' || c == '`':
+			compound = true
+			flush()
+		case c == '$' && i+1 < len(runes) && runes[i+1] == '(':
+			compound = true
+			inWord = true
+			cur.WriteRune(c)
+		default:
+			inWord = true
+			cur.WriteRune(c)
+		}
+	}
+	flush()
+	return words, compound
+}
+
 func matches(entry, tool string, args json.RawMessage) bool {
 	name, glob, has := strings.Cut(entry, "(")
 	if name != tool {
@@ -65,9 +134,28 @@ func matches(entry, tool string, args json.RawMessage) bool {
 		return true
 	}
 	glob = strings.TrimSuffix(glob, ")")
-	ok, _ := path.Match(glob, argText(args))
+	arg := argText(args)
+	if tool == "run_command" {
+		// Token-wise prefix matching: `go  test` (extra whitespace) and
+		// quoted arguments match `run_command(go test*)`.
+		argWords, _ := shellWords(arg)
+		argJoined := strings.Join(argWords, " ")
+		if strings.HasSuffix(glob, "*") {
+			prefixWords, _ := shellWords(strings.TrimSuffix(glob, "*"))
+			prefix := strings.Join(prefixWords, " ")
+			if prefix == "" || argJoined == prefix || strings.HasPrefix(argJoined, prefix) {
+				return true
+			}
+		} else if gw, _ := shellWords(glob); strings.Join(gw, " ") == argJoined {
+			return true
+		}
+	}
+	if fileTools[tool] {
+		glob, arg = normPath(glob), normPath(arg)
+	}
+	ok, _ := path.Match(glob, arg)
 	if !ok && strings.HasSuffix(glob, "*") {
-		ok = strings.HasPrefix(argText(args), strings.TrimSuffix(glob, "*"))
+		ok = strings.HasPrefix(arg, strings.TrimSuffix(glob, "*"))
 	}
 	return ok
 }

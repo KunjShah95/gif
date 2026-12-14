@@ -177,6 +177,20 @@ func (s *ScrollBox) ToggleFold(id string) bool {
 	return false
 }
 
+// UpdateFold replaces a block's summary/detail in place (preserving its
+// collapsed/selected state), for live blocks that report repeatedly under a
+// stable id (task progress). Reports whether the block exists.
+func (s *ScrollBox) UpdateFold(id string, summary, detail func(w int) string) bool {
+	for _, f := range s.folds() {
+		if f.id == id {
+			f.summary, f.detail = summary, detail
+			s.rebuild()
+			return true
+		}
+	}
+	return false
+}
+
 // ToggleFoldAt flips the block owning a content row (0-based within rows).
 func (s *ScrollBox) ToggleFoldAt(row int) bool {
 	if row < 0 || row >= len(s.rowItem) {

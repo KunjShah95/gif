@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/sandbox"
 )
 
 // Skill is one loaded local tool.
@@ -122,6 +123,36 @@ func Load(root string) LoadResult {
 // Schema is the tool definition advertised to the model.
 func (s Skill) Schema() llm.ToolSchema {
 	return llm.ToolSchema{Name: s.Name, Description: s.Description + " (local skill)", Parameters: s.Parameters}
+}
+
+// RunSandboxed executes the skill under the sandbox wrapper (issue #43):
+// the skill script runs with workDir as its only writable tree and the
+// network off (subject to allowNet). Refused (ErrUnavailable wrapped) when
+// the host cannot sandbox — never silently run unsandboxed.
+func (s Skill) RunSandboxed(ctx context.Context, args json.RawMessage, workDir string, allowNet []string) (string, error) {
+	if len(s.Command) == 0 {
+		return "", fmt.Errorf("skill %s: no command", s.Name)
+	}
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	line, err := sandbox.WrapArgv(workDir, s.Command, sandbox.WrapOpts{AllowNet: allowNet})
+	if err != nil {
+		return "", fmt.Errorf("skill %s: sandbox: %w", s.Name, err)
+	}
+	cmd := sandbox.ShellExec(ctx, line)
+	cmd.Dir = s.Root
+	cmd.Stdin = bytes.NewReader(args)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errb.String())
+		if msg == "" {
+			msg = strings.TrimSpace(out.String())
+		}
+		return strings.TrimSpace(out.String()), fmt.Errorf("skill %s: %v: %s", s.Name, err, msg)
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 // Run executes the skill with args (JSON) on stdin and returns its stdout.

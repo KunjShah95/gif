@@ -5,6 +5,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.15.0 - 2026-12-14
+
 ### Added
 - **Tool parity (pi):** new `find` glob tool; `search` compiles a regular expression (literal fallback) and answers to `grep`; `edit_file` falls back to CRLF-normalized then indent-insensitive matching when the exact text misses (ambiguity still errors); `run_command` output past the cap spills the full text to a temp file and carries its path.
 - **Session branching and sharing:** `gif sessions fork <id> -at SEQ`, `gif sessions clone <id>`, `gif sessions export` (html|md|json), `gif sessions share <id> --yes` (private gist via gh), `gif run -continue`, and fork indentation (`⤷` depth) in `gif sessions` and the TUI sessions picker.

@@ -13,3 +13,12 @@ func TestSteerQueue(t *testing.T) {
 		t.Fatalf("not cleared: %v", got)
 	}
 }
+
+func TestCompactFocus(t *testing.T) {
+	TakeCompact()
+	TakeCompactFocus()
+	RequestCompactFocus("keep test names")
+	if !TakeCompact() || TakeCompactFocus() != "keep test names" || TakeCompactFocus() != "" {
+		t.Fatal("focus not stored/cleared")
+	}
+}

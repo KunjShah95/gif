@@ -96,7 +96,7 @@ var All = []Command{
 	{"restore", "roll the workspace back to a run checkpoint and resume its transcript", "/restore <run-id> [seq] [yes]"},
 	{"resume", "load a past run's context into the next task", "/resume <run-id>"},
 	{"run", "run the agent now with a task", "/run <task...>"},
-	{"compact", "compact conversation history before the next task", "/compact"},
+	{"compact", "compact conversation history before the next task (optional focus for the summary)", "/compact [focus]"},
 	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
@@ -120,6 +120,21 @@ func RequestCompact() { compactRequested.Store(true) }
 
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
+
+var compactFocus atomic.Value // string: what the next compaction summary should emphasise
+
+// RequestCompactFocus is RequestCompact with instructions for the summary
+// (pi /compact <instructions>), e.g. "keep the failing test names".
+func RequestCompactFocus(focus string) {
+	compactFocus.Store(focus)
+	RequestCompact()
+}
+
+// TakeCompactFocus returns and clears the pending compaction focus.
+func TakeCompactFocus() string {
+	v, _ := compactFocus.Swap("").(string)
+	return v
+}
 
 var (
 	steerMu sync.Mutex
@@ -416,6 +431,10 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		Steer(strings.TrimSpace(args))
 		return Result{Output: "steering message queued for the running task's next turn"}, nil
 	case "compact":
+		if f := strings.TrimSpace(args); f != "" {
+			RequestCompactFocus(f)
+			return Result{Output: "history will be compacted before the next task, focusing on: " + f}, nil
+		}
 		RequestCompact()
 		return Result{Output: "history will be compacted before the next task"}, nil
 	case "init":

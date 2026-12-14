@@ -617,6 +617,7 @@ type runConfig struct {
 	eventHook        func(kind string, payload map[string]any)
 	inbox            func() []string // steering messages for a task session
 	userInbox        func() []string // /steer messages typed in the TUI mid-run
+	compactFocus     string          // /compact <focus>: emphasis for the summary
 	systemAppend     string
 	trustHooks       bool // workspace .gif/hooks.json may run
 	rules            project.Rules
@@ -711,6 +712,16 @@ func clientSeesImages(client llm.Client) bool {
 		return ok && info.Vision
 	}
 	return false
+}
+
+// withFocus prepends /compact instructions to the summarizer's input.
+func withFocus(s func(context.Context, string) (string, error), focus string) func(context.Context, string) (string, error) {
+	if s == nil || strings.TrimSpace(focus) == "" {
+		return s
+	}
+	return func(ctx context.Context, transcript string) (string, error) {
+		return s(ctx, "Summary focus requested by the user: "+focus+"\n\n"+transcript)
+	}
 }
 
 func joinNonEmpty(sep string, parts ...string) string {
@@ -1113,7 +1124,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),
-		Summarize:        compactSummarizer(cfg, client),
+		Summarize:        withFocus(compactSummarizer(cfg, client), cfg.compactFocus),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
 		NoHealReflect:    cfg.noHealReflect,
@@ -1640,6 +1651,7 @@ func cmdRun(args []string) error {
 				cfg2.root = wroot // this session works in its own git worktree
 				cfg2.policy.Root = wroot
 			}
+			cfg2.compactFocus = commands.TakeCompactFocus()
 			if commands.TakeCompact() {
 				cfg2.maxContextTokens = 1 // force a compaction pass on this run's history
 			}

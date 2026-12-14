@@ -627,7 +627,8 @@ type runConfig struct {
 	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
 	plannerClient    llm.Client                             // per-role routing (issue #82): planner calls; nil = main client
 	reflectClient    llm.Client
-	reasoningEffort  string                  // thinking level forwarded on main-loop calls (pi parity)
+	reasoningEffort  string
+	formatter        string                  // format-on-save command template (tools.Registry.Formatter)                  // thinking level forwarded on main-loop calls (pi parity)
 	extensions       []*extensions.Extension // JS extensions (pi parity #87)                             // per-role routing (issue #82): post-run reflection; nil = main client
 	depth            int                     // >0 = inside a task session (cannot delegate)
 	coordAsync       bool                    // expose task_create/list/report/cancel/retry/review
@@ -717,6 +718,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	reg := tools.NewRegistry(cfg.root)
+	reg.Formatter = cfg.formatter
 	reg.FSRead, reg.FSWrite, reg.Terminal = cfg.fsReadHook, cfg.fsWriteHook, cfg.termHook
 	if cfg.sandbox {
 		// HTTP MCP servers cannot be wrapped (they run elsewhere over the
@@ -1099,6 +1101,26 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 	}
 	toolFunc := hookedWith(cfg, hk, gated(cfg.runID, cfg.st, pol, cfg.root, cfg.prompt, cfg.approveFn, telRecord, execFn))
+	if len(cfg.extensions) > 0 {
+		baseTool := toolFunc
+		toolFunc = func(ctx context.Context, call llm.ToolCall) (string, error) {
+			for _, ext := range cfg.extensions {
+				reason, herr := ext.RunToolCallHooks(ctx, call.Name, call.Args)
+				if herr != nil {
+					return "", herr
+				}
+				if reason != "" {
+					return reason, nil
+				}
+			}
+			return baseTool(ctx, call)
+		}
+		for _, ext := range cfg.extensions {
+			if err := ext.SessionStart(ctx, cfg.root); err != nil {
+				fmt.Fprintf(os.Stderr, "[extensions] session.start: %v\n", err)
+			}
+		}
+	}
 	opts := agent.Options{
 		Tools:            schemas,
 		Images:           cfg.images,
@@ -1299,6 +1321,7 @@ func cmdRun(args []string) error {
 	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
 	thinkingF := fs.String("thinking", "", "reasoning effort: off|minimal|low|medium|high|xhigh|max (pi --thinking parity; default: provider)")
+	formatterF := fs.String("formatter", "", "format-on-save command template ({file} placeholder; default: gif.yaml formatter)")
 	var extensionPaths listFlag
 	fs.Var(&extensionPaths, "extension", "load a JS extension file or dir (repeatable; workspace extensions need -trust-config)")
 	plannerModelF := fs.String("planner-model", "", "model for planner calls in -plan mode (per-role routing, issue #82; default: -model)")
@@ -1384,6 +1407,13 @@ func cmdRun(args []string) error {
 	}
 	if !llm.ValidThinkingLevel(effThinking) {
 		return fmt.Errorf("-thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", effThinking)
+	}
+	effFormatter := *formatterF
+	if effFormatter == "" {
+		effFormatter = os.Getenv("GIF_FORMATTER")
+	}
+	if effFormatter == "" {
+		effFormatter = prof.Formatter
 	}
 	extPaths, xerr := extensions.ExpandPaths([]string(extensionPaths))
 	if xerr != nil {
@@ -1486,7 +1516,7 @@ func cmdRun(args []string) error {
 		}
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice && *modeF != "rpc" {
-		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills, effThinking, loadedExts)
+		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills, effThinking, loadedExts, effFormatter)
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI && *modeF != "rpc" {
 		// -voice already filled the task above; reaching here means no
@@ -1554,6 +1584,7 @@ func cmdRun(args []string) error {
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 		otelExporter:     *otelExpF,
 		reasoningEffort:  effThinking,
+		formatter:        effFormatter,
 		extensions:       loadedExts,
 		otelProvider:     providerName(effProvider),
 		otelModel:        modelName(effModel),
@@ -2326,7 +2357,7 @@ func cmdModels(args []string) error {
 
 // cmdRepl is the plain-terminal interactive loop: type a task to run it,
 // slash commands manage provider/model/images/voice for the session.
-func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill, thinking string, exts []*extensions.Extension) error {
+func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill, thinking string, exts []*extensions.Extension, formatter string) error {
 	st, err := store.Open(root)
 	if err != nil {
 		return err
@@ -2432,6 +2463,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 			systemAppend:     heal.ContextText(root, state.Task),
 			maxContextTokens: contextTokenBudget(ctxFallback),
 			reasoningEffort:  state.Thinking,
+			formatter:        formatter,
 			extensions:       exts,
 		}
 		applyAblate(&replCfg, ablate, maxUSD)

@@ -26,6 +26,7 @@ import (
 	"sync"
 
 	"github.com/KunjShah95/gif/internal/config"
+	"github.com/KunjShah95/gif/internal/extensions"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
@@ -45,6 +46,7 @@ type rpcOptions struct {
 	thinking   string
 	maxContext int
 	perms      *project.PermSet
+	extensions []*extensions.Extension
 	initHist   []llm.Message
 }
 
@@ -69,6 +71,8 @@ func cmdRPC(args []string) error {
 	sbxNet := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only)")
 	trust := fs.Bool("trust-config", false, "trust workspace gif.yaml executable settings")
 	thinkingF := fs.String("thinking", "", "reasoning effort: off|minimal|low|medium|high|xhigh|max")
+	var extensionPaths listFlag
+	fs.Var(&extensionPaths, "extension", "load a JS extension file or dir (repeatable; workspace extensions need -trust-config)")
 	_ = fs.Parse(args)
 	root, err := absRoot(*ws)
 	if err != nil {
@@ -120,6 +124,11 @@ func cmdRPC(args []string) error {
 		thinking: thinking, maxContext: contextTokenBudget(prof.ContextTokens),
 		perms: project.LoadPermissions(root, homeDir(), trusted),
 	}
+	loadedExts, lerr := loadExtensionsFor([]string(extensionPaths), root, trusted)
+	if lerr != nil {
+		return lerr
+	}
+	opts.extensions = loadedExts
 	return runRPCLoop(context.Background(), os.Stdin, os.Stdout, opts)
 }
 
@@ -208,6 +217,7 @@ func runRPCLoop(ctx context.Context, in io.Reader, out io.Writer, opts rpcOption
 				sandbox:          opts.sandbox,
 				sandboxNet:       opts.sandboxNet,
 				reasoningEffort:  opts.thinking,
+				extensions:       opts.extensions,
 				maxContextTokens: opts.maxContext,
 				systemAppend:     heal.ContextText(opts.root, req.Message),
 				eventHook: func(kind string, p map[string]any) {

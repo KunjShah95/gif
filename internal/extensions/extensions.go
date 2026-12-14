@@ -31,6 +31,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dop251/goja"
@@ -68,15 +69,18 @@ type Extension struct {
 	Name string
 	Path string
 
-	vm       *goja.Runtime
-	tools    map[string]*registeredTool
-	order    []string
-	opts     Options
-	mu       sync.Mutex
-	caller   Caller
-	curCtx   context.Context
-	logs     []string
-	LoadLogs []string
+	vm        *goja.Runtime
+	tools     map[string]*registeredTool
+	order     []string
+	opts      Options
+	mu        sync.Mutex
+	caller    Caller
+	hooks     map[string][]goja.Callable
+	inHook    atomic.Bool // reentrancy guard: bridge calls from a hook must not re-enter hooks
+	executing atomic.Bool // true while Execute runs on this goroutine stack
+	curCtx    context.Context
+	logs      []string
+	LoadLogs  []string
 }
 
 // LoadFile loads and runs one extension script. Load-time errors (syntax,
@@ -89,7 +93,7 @@ func LoadFile(path string, opts Options) (*Extension, error) {
 	if err != nil {
 		return nil, fmt.Errorf("extension %s: %w", path, err)
 	}
-	e := &Extension{Path: path, tools: map[string]*registeredTool{}, opts: opts}
+	e := &Extension{Path: path, tools: map[string]*registeredTool{}, hooks: map[string][]goja.Callable{}, opts: opts}
 	vm := goja.New()
 	vm.SetFieldNameMapper(goja.TagFieldNameMapper("json", true))
 	e.vm = vm
@@ -116,6 +120,31 @@ func LoadFile(path string, opts Options) (*Extension, error) {
 	})
 	_ = gifObj.Set("registerTool", func(call goja.FunctionCall) goja.Value {
 		e.register(call, vm)
+		return goja.Undefined()
+	})
+	_ = gifObj.Set("on", func(call goja.FunctionCall) goja.Value {
+		event := call.Argument(0).String()
+		fn, ok := goja.AssertFunction(call.Argument(1))
+		if !ok {
+			panic(vm.NewTypeError("gif.on(" + event + "): handler must be a function"))
+		}
+		e.hooks[event] = append(e.hooks[event], fn)
+		return goja.Undefined()
+	})
+	_ = gifObj.Set("onToolCall", func(call goja.FunctionCall) goja.Value {
+		fn, ok := goja.AssertFunction(call.Argument(0))
+		if !ok {
+			panic(vm.NewTypeError("gif.onToolCall: handler must be a function"))
+		}
+		e.hooks["tool.call"] = append(e.hooks["tool.call"], fn)
+		return goja.Undefined()
+	})
+	_ = gifObj.Set("onSessionStart", func(call goja.FunctionCall) goja.Value {
+		fn, ok := goja.AssertFunction(call.Argument(0))
+		if !ok {
+			panic(vm.NewTypeError("gif.onSessionStart: handler must be a function"))
+		}
+		e.hooks["session.start"] = append(e.hooks["session.start"], fn)
 		return goja.Undefined()
 	})
 	toolsObj := vm.NewObject()
@@ -248,7 +277,8 @@ func (e *Extension) Execute(ctx context.Context, name string, args json.RawMessa
 		}
 	}()
 	e.curCtx = ctx
-	defer func() { e.curCtx = nil }()
+	e.executing.Store(true)
+	defer func() { e.curCtx = nil; e.executing.Store(false) }()
 	var argsAny any
 	if len(args) > 0 {
 		_ = json.Unmarshal(args, &argsAny)
@@ -377,4 +407,97 @@ func Discover(root, home string, trustWorkspace bool) []string {
 		}
 	}
 	return out
+}
+
+func (e *Extension) callHook(ctx context.Context, fn goja.Callable, arg any) (goja.Value, error) {
+	if e.opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.opts.Timeout)
+		defer cancel()
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			e.vm.Interrupt("extension hook timed out or cancelled")
+		case <-done:
+		}
+	}()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.curCtx = ctx
+	defer func() { e.curCtx = nil }()
+	val, err := fn(goja.Undefined(), e.vm.ToValue(arg))
+	if err != nil {
+		return nil, fmt.Errorf("extension %s hook: %s", e.Name, jsErr(err))
+	}
+	if p, ok := val.Export().(*goja.Promise); ok {
+		switch p.State() {
+		case goja.PromiseStateRejected:
+			return nil, fmt.Errorf("extension %s hook: %s", e.Name, p.Result().String())
+		case goja.PromiseStatePending:
+			return nil, fmt.Errorf("extension %s hook did not finish (async awaiting unresolved work)", e.Name)
+		}
+		val = p.Result()
+	}
+	return val, nil
+}
+
+// RunToolCallHooks invokes "tool.call" handlers for pending call. A handler
+// may return a string or {block:true, reason:"..."} to block the call
+// with that reason; anything else allows it. Reentrant calls (a hook
+// calling gif.tools.*, which re-enters the tool path) skip hooks for
+// this extension so handlers cannot recurse into themselves.
+func (e *Extension) RunToolCallHooks(ctx context.Context, toolName string, args json.RawMessage) (string, error) {
+	fns := e.hooks["tool.call"]
+	if len(fns) == 0 {
+		return "", nil
+	}
+	if e.executing.Load() {
+		// Bridge-initiated call from within this extension's own tool
+		// execution: hooks already ran for the outer call and re-running
+		// them here would deadlock on the VM mutex.
+		return "", nil
+	}
+	if !e.inHook.CompareAndSwap(false, true) {
+		return "", nil
+	}
+	defer e.inHook.Store(false)
+	var argsAny any
+	if len(args) > 0 {
+		_ = json.Unmarshal(args, &argsAny)
+	}
+	for _, fn := range fns {
+		val, err := e.callHook(ctx, fn, map[string]any{"name": toolName, "args": argsAny})
+		if err != nil {
+			return "", err
+		}
+		if val == nil || goja.IsUndefined(val) || goja.IsNull(val) {
+			continue
+		}
+		if s, ok := val.Export().(string); ok && s != "" {
+			return s, nil
+		}
+		if m, ok := val.Export().(map[string]any); ok {
+			if blocked, _ := m["block"].(bool); blocked {
+				reason, _ := m["reason"].(string)
+				if reason == "" {
+					reason = "blocked by extension " + e.Name
+				}
+				return reason, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// SessionStart invokes "session.start" handlers once per run.
+func (e *Extension) SessionStart(ctx context.Context, workspace string) error {
+	for _, fn := range e.hooks["session.start"] {
+		if _, err := e.callHook(ctx, fn, map[string]any{"workspace": workspace}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

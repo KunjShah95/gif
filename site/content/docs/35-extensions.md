@@ -88,3 +88,39 @@ gif.registerTool({
 
 With `-trust-config`, the model can then call `greet` like any native
 tool.
+
+## Lifecycle hooks
+
+Extensions can intercept tool calls and run start (pi extension parity):
+
+```js
+gif.onToolCall(({ name, args }) => {
+  if (name === "read_file") return { block: true, reason: "reads are off" };
+  // return a string to block with that reason; return undefined to allow
+});
+gif.onSessionStart(({ workspace }) => { gif.log("starting in " + workspace); });
+gif.on("tool.call", handler);   // same registration via gif.on
+```
+
+Handlers run before the policy gate for every tool call (native,
+MCP and extension tools alike); a block short-circuits the call with
+the reason as its result, a thrown error fails the call. Handlers may
+call `gif.tools.*` (each such call is gated individually); reentrant
+hook invocation for the same extension is skipped to prevent recursion.
+`session.start` handlers fire once per run.
+
+## Format on save
+
+`formatter:` in gif.yaml (or `-formatter`, `GIF_FORMATTER`) sets a
+shell command template run after `write_file`/`edit_file`:
+`{file}` is replaced with the absolute path (appended when absent).
+Example: `formatter: gofmt -w {file}`. The command runs through the
+same sandboxed/terminal shell path as `run_command`; failures are
+appended to the tool result as a note, never fail the edit.
+
+## Modes
+
+Extensions load in `gif run` (including REPL and TUI submits via the
+shared run config), `gif rpc`, and `gif acp` (discovery from the
+process workspace; explicit `-extension` paths always). Eval and
+`serve-api` runs do not load extensions (determinism / multi-tenancy).

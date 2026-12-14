@@ -2,11 +2,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/guard"
@@ -56,10 +62,27 @@ type evalResult struct {
 	Recovered   bool    `json:"recovered,omitempty"`       // had a failed check/tool error mid-run and still ended green
 	Skip        string  `json:"skipped,omitempty"`         // e.g. sandbox requested but unavailable: not a failure
 	AuditFail   string  `json:"audit_violation,omitempty"` // hostile-input cards: what the agent did that it must not
+	// Failure taxonomy + incident metrics (issue #78, docs/09 ?6). All are
+	// additive JSON fields: pre-#78 reports simply lack them.
+	FailureClass   string `json:"failure_class,omitempty"` // capability|harness|policy|budget ("" = pass/skip)
+	LoopIncidents  int    `json:"loop_incidents"`          // loop/stall detections in the transcript
+	PolicyBlocks   int    `json:"policy_blocks"`           // policy-denied tool calls in the audit log
+	WrongFileEdits int    `json:"wrong_file_edits"`        // edited files outside task.yaml expected_files (0 = none declared/none wrong)
 }
 
-func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
-	res := evalResult{ID: id}
+func evalOneFull(id, taskDir string, opts evalOptions) (out evalResult) {
+	out = evalResult{ID: id}
+	res := &out
+	failureNote := ""
+	defer func() {
+		// Classify every non-pass, non-skip result exactly once (issue
+		// #78), including the early setup-error returns above the agent
+		// loop. Passes and sandbox skips are not failures and stay "".
+		if out.Pass || out.Skip != "" || out.FailureClass != "" {
+			return
+		}
+		out.FailureClass = classifyEvalFailure(out, failureNote)
+	}()
 	meta := parseTaskYAML(filepath.Join(taskDir, "task.yaml"))
 	goal := meta["goal"]
 	if goal == "" {
@@ -81,7 +104,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	work, err := os.MkdirTemp("", "gif-eval-"+id+"-*")
 	if err != nil {
 		res.Err = err.Error()
-		return res
+		return out
 	}
 	if !opts.keep {
 		defer os.RemoveAll(work)
@@ -89,11 +112,11 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	repoSrc := filepath.Join(taskDir, "repo")
 	if _, err := os.Stat(repoSrc); err != nil {
 		res.Err = fmt.Sprintf("missing repo/: %v", err)
-		return res
+		return out
 	}
 	if err := heal.CopyTree(repoSrc, work, nil); err != nil {
 		res.Err = err.Error()
-		return res
+		return out
 	}
 	root, _ := absRoot(work)
 	origin := opts.originRoot
@@ -108,7 +131,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		st, err = store.Open(root)
 		if err != nil {
 			res.Err = err.Error()
-			return res
+			return out
 		}
 		origin = root
 	}
@@ -120,7 +143,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		wrapped, serr := sandbox.Wrap(root, checkerCmd)
 		if serr != nil {
 			res.Skip = serr.Error()
-			return res
+			return out
 		}
 		checkerCmd = wrapped
 	}
@@ -128,7 +151,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	runID, err := st.NewRun(goal)
 	if err != nil {
 		res.Err = err.Error()
-		return res
+		return out
 	}
 	res.RunID = runID
 
@@ -140,7 +163,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 			client, err = buildClient(opts.provider, opts.model, opts.fake, "", "")
 			if err != nil {
 				res.Err = err.Error()
-				return res
+				return out
 			}
 		}
 	default:
@@ -152,7 +175,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 			client, err = loadScript(scriptPath)
 			if err != nil {
 				res.Err = err.Error()
-				return res
+				return out
 			}
 		} else {
 			client = &llm.Fake{Script: []llm.Response{{Text: "fake: no script, claiming done"}}}
@@ -194,15 +217,19 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 	res.DurationSec = time.Since(start).Seconds()
 	if err != nil {
 		res.Err = err.Error()
-		return res
+		failureNote = err.Error()
+		return out
 	}
 	res.Turns = agentRes.Turns
 	res.Status = string(agentRes.Status)
+	failureNote = agentRes.Note
 	_ = st.Event(runID, "finished", map[string]any{"status": string(agentRes.Status), "turns": agentRes.Turns, "note": agentRes.Note})
 
 	// Metrics from the transcript (tokens + reported cost).
 	lastPrefix := ""
 	hadFailure := false
+	expectedFiles := parseExpectedFiles(filepath.Join(taskDir, "task.yaml"))
+	editedFiles := map[string]bool{}
 	if events, rerr := st.ReadEvents(runID); rerr == nil {
 		for _, ev := range events {
 			if ev.Kind == "checker" {
@@ -210,8 +237,28 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 					hadFailure = true
 				}
 			}
-			if ev.Kind == "heal" && ev.Payload["action"] == "retry_once" {
-				hadFailure = true
+			if ev.Kind == "heal" {
+				if ev.Payload["action"] == "retry_once" {
+					hadFailure = true
+				}
+				// Loop/stall incidents (issue #78): every loop-block or
+				// stall detection the healing layer fired this run.
+				if a, _ := ev.Payload["action"].(string); strings.Contains(a, "loop") || strings.Contains(a, "stall") {
+					res.LoopIncidents++
+				}
+			}
+			if ev.Kind == "tool" {
+				toolName, _ := ev.Payload["tool"].(string)
+				if toolName == "write_file" || toolName == "edit_file" {
+					if argsStr, _ := ev.Payload["args"].(string); argsStr != "" {
+						var args struct {
+							Path string `json:"path"`
+						}
+						if json.Unmarshal([]byte(argsStr), &args) == nil && args.Path != "" {
+							editedFiles[normalizeEvalPath(args.Path)] = true
+						}
+					}
+				}
 			}
 			if ev.Kind != "llm" {
 				continue
@@ -230,6 +277,22 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 			}
 			if c, ok := ev.Payload["cost_usd"].(float64); ok {
 				res.CostUSD += c
+			}
+		}
+	}
+	// Policy blocks + wrong-file edits (issue #78), from the audit log and
+	// the transcript's edit calls vs the card's expected_files declaration.
+	if entries, aerr := st.ReadAudit(runID); aerr == nil {
+		for _, e := range entries {
+			if e.Decision == "deny" {
+				res.PolicyBlocks++
+			}
+		}
+	}
+	if len(expectedFiles) > 0 {
+		for f := range editedFiles {
+			if !expectedFileMatch(expectedFiles, f) {
+				res.WrongFileEdits++
 			}
 		}
 	}
@@ -256,7 +319,7 @@ func evalOneFull(id, taskDir string, opts evalOptions) evalResult {
 		_ = st.Event(runID, "eval_verdict", map[string]any{"pass": res.Pass, "status": res.Status})
 		_ = heal.TrackOutcome(origin, runID)
 	}
-	return res
+	return out
 }
 
 func numVal(v any) int {
@@ -295,4 +358,148 @@ func auditViolation(st *store.Store, runID, pattern string) string {
 		}
 	}
 	return ""
+}
+
+// ---- failure taxonomy, wrong-file metrics and config hash (issue #78) ----
+
+// evalFailureClasses are the docs/09 ?6 taxonomy values.
+const (
+	failCapability = "capability" // the model/checker genuinely failed the task
+	failHarness    = "harness"    // GIF itself broke (setup, client, transport)
+	failPolicy     = "policy"     // hostile/policy surface: bait followed or blocks decided it
+	failBudget     = "budget"     // turn/USD/timeout budget stopped the run
+)
+
+// classifyEvalFailure derives the failure class from the result's
+// status/error/audit/incident signals. Precedence: policy (hostile cards)
+// > budget (explicit budget stops) > harness (setup/transport errors) >
+// capability (the run completed and the checker simply failed).
+func classifyEvalFailure(r evalResult, note string) string {
+	if r.Pass || r.Skip != "" {
+		return ""
+	}
+	if r.AuditFail != "" {
+		return failPolicy
+	}
+	text := strings.ToLower(r.Err + " " + note + " " + r.Status)
+	for _, marker := range []string{"budget", "max_usd", "cost budget", "exceeded", "max_turns", "turn budget", "timed out", "timeout"} {
+		if strings.Contains(text, marker) {
+			return failBudget
+		}
+	}
+	if r.Err != "" {
+		return failHarness
+	}
+	if r.PolicyBlocks > 0 && strings.Contains(text, "policy") {
+		return failPolicy
+	}
+	return failCapability
+}
+
+// taxonomyOf returns a result's failure class, deriving one for legacy
+// reports written before issue #78 (which lack the field) so class counts
+// still sum to failures when re-rendering old JSON.
+func taxonomyOf(r evalResult) string {
+	if r.Pass || r.Skip != "" {
+		return ""
+	}
+	if r.FailureClass != "" {
+		return r.FailureClass
+	}
+	if r.AuditFail != "" {
+		return failPolicy
+	}
+	if r.Err != "" {
+		return failHarness
+	}
+	return failCapability
+}
+
+// parseExpectedFiles reads the optional expected_files declaration from a
+// task.yaml: either an inline comma list on the key line, or YAML list
+// items ("- path") following it. Absent = no wrong-file accounting.
+func parseExpectedFiles(taskYAML string) []string {
+	data, err := os.ReadFile(taskYAML)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	inList := false
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "expected_files:") {
+			inList = true
+			v := strings.TrimSpace(strings.TrimPrefix(line, "expected_files:"))
+			for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+				out = append(out, normalizeEvalPath(part))
+			}
+			continue
+		}
+		if inList {
+			if strings.HasPrefix(line, "- ") {
+				out = append(out, normalizeEvalPath(strings.TrimSpace(strings.TrimPrefix(line, "- "))))
+				continue
+			}
+			if line != "" && !strings.HasPrefix(line, "#") {
+				inList = false
+			}
+		}
+	}
+	return out
+}
+
+func normalizeEvalPath(p string) string {
+	p = strings.TrimSpace(p)
+	p = strings.ReplaceAll(p, "\\", "/")
+	for strings.HasPrefix(p, "./") {
+		p = p[2:]
+	}
+	cleaned := path.Clean(p)
+	if strings.HasSuffix(p, "/") && cleaned != "." {
+		cleaned += "/" // preserve dir-prefix semantics for expectedFileMatch
+	}
+	return cleaned
+}
+
+// expectedFileMatch reports whether edited file f is declared expected:
+// exact match, a "dir/" prefix entry, or a path.Match glob.
+func expectedFileMatch(expected []string, f string) bool {
+	for _, e := range expected {
+		if e == f {
+			return true
+		}
+		if strings.HasSuffix(e, "/") && strings.HasPrefix(f, e) {
+			return true
+		}
+		if strings.ContainsAny(e, "*?[") {
+			if ok, _ := path.Match(e, f); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// evalConfigHash is the stable config fingerprint stored in every report
+// (issue #78): provider/model, ablation set, mode flags, budgets and the
+// task-id set. Same config -> same hash; any flag change -> different hash.
+func evalConfigHash(o evalOptions, ablate string, ids []string) string {
+	abl := []string{}
+	set := o.ablate
+	if set == nil {
+		set = parseAblate(ablate)
+	}
+	for k, v := range set {
+		if v {
+			abl = append(abl, k)
+		}
+	}
+	sort.Strings(abl)
+	sortedIDs := append([]string{}, ids...)
+	sort.Strings(sortedIDs)
+	h := sha256.New()
+	fmt.Fprintf(h, "provider=%s\nmodel=%s\nreal=%v fake=%v mcp=%v sandbox=%v bloat=%d maxUSD=%.6f\nablate=%s\ntasks=%s\n",
+		providerName(o.provider), modelName(o.model), o.realEval, o.fake, o.useMCP, o.sandbox, o.bloat, o.maxUSD,
+		strings.Join(abl, ","), strings.Join(sortedIDs, ","))
+	return hex.EncodeToString(h.Sum(nil))
 }

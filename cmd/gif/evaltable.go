@@ -17,6 +17,7 @@ type evalReport struct {
 	Provider    string       `json:"provider"`
 	Model       string       `json:"model"`
 	Ablate      string       `json:"ablate"`
+	ConfigHash  string       `json:"config_hash,omitempty"` // issue #78 stable config fingerprint
 	Fake        bool         `json:"scripted"`
 	Total       int          `json:"total"`
 	Passed      int          `json:"passed"`
@@ -31,6 +32,11 @@ type tableRow struct {
 	Secs                      float64 // mean wall-clock seconds per task
 	CostUSD                   float64
 	Recovered, Failed         int
+	FailCap, FailHarness      int // failure taxonomy counts (issue #78)
+	FailPolicy, FailBudget    int
+	LoopIncidents             int
+	PolicyBlocks              int
+	WrongFiles                int
 	CostPerSuccess, PassRatio float64
 	Cached                    float64 // provider-reported cache-hit input tokens
 	Lo, Hi                    float64 // Wilson 95% interval on the pass rate
@@ -79,6 +85,22 @@ func summarize(r evalReport) tableRow {
 		if x.Recovered {
 			row.Recovered++
 		}
+		row.LoopIncidents += x.LoopIncidents
+		row.PolicyBlocks += x.PolicyBlocks
+		row.WrongFiles += x.WrongFileEdits
+		switch taxonomyOf(x) {
+		case failCapability:
+			row.FailCap++
+		case failHarness:
+			row.FailHarness++
+		case failPolicy:
+			row.FailPolicy++
+		case failBudget:
+			row.FailBudget++
+		}
+		if !x.Pass {
+			row.Failed++
+		}
 	}
 	if row.Tasks > 0 {
 		row.PassRatio = float64(row.Pass) / float64(row.Tasks)
@@ -114,8 +136,8 @@ func renderTable(reports []evalReport) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | s/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | Δ pass vs baseline |\n")
-	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| mode | configuration | pass | pass rate (95% CI) | turns/task | s/task | tokens | τ (weighted) | cached in | USD | recovered | $/success | failures cap/harness/policy/budget | loop | policy blk | wrong-file | Δ pass vs baseline |\n")
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range rows {
 		delta := "—"
 		if bs, ok := base[r.Mode]; ok && r.Config != "baseline" {
@@ -131,8 +153,8 @@ func renderTable(reports []evalReport) string {
 		if r.Pass > 0 && r.CostUSD > 0 {
 			cps = fmt.Sprintf("$%.4f", r.CostPerSuccess)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %s |\n",
-			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Secs, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, delta)
+		fmt.Fprintf(&b, "| %s | %s | %d/%d | %.0f%% (%.0f–%.0f%%) | %.1f | %.1f | %.0f | %.0f | %.0f | $%.4f | %d | %s | %d/%d/%d/%d | %d | %d | %d | %s |\n",
+			r.Mode, r.Config, r.Pass, r.Tasks, r.PassRatio*100, r.Lo*100, r.Hi*100, r.Turns, r.Secs, r.Tokens, r.Tau, r.Cached, r.CostUSD, r.Recovered, cps, r.FailCap, r.FailHarness, r.FailPolicy, r.FailBudget, r.LoopIncidents, r.PolicyBlocks, r.WrongFiles, delta)
 	}
 	for _, r := range rows {
 		if r.Tasks > 0 && r.Tasks < 20 {
@@ -303,7 +325,7 @@ func runEvalMatrix(ids []string, tasksDir, dir string, base evalOptions, fake bo
 			}
 			opts := mr.opts
 			opts.ablate = parseAblate(cfgName)
-			rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(mr.opts.provider), Model: modelName(mr.opts.model)}
+			rep := evalReport{Ablate: cfgName, Fake: !base.realEval, Total: len(ids), Provider: providerName(mr.opts.provider), Model: modelName(mr.opts.model), ConfigHash: evalConfigHash(opts, cfgName, ids)}
 			prefix := ""
 			if multi {
 				prefix = "[" + mr.label + "] "

@@ -1962,7 +1962,8 @@ func cmdEval(args []string) error {
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
 			"provider":     providerName(*provider), "model": modelName(*model),
 			"ablate": *ablateF, "scripted": !*realE, "total": len(ids), "passed": passed,
-			"tokens_in": totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
+			"config_hash": evalConfigHash(eopts, *ablateF, ids),
+			"tokens_in":   totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
 			"results": results,
 		}
 		data, merr := json.MarshalIndent(report, "", "  ")

@@ -5,6 +5,22 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+### Added
+- **Tool parity (pi):** new `find` glob tool; `search` compiles a regular expression (literal fallback) and answers to `grep`; `edit_file` falls back to CRLF-normalized then indent-insensitive matching when the exact text misses (ambiguity still errors); `run_command` output past the cap spills the full text to a temp file and carries its path.
+- **Session branching and sharing:** `gif sessions fork <id> -at SEQ`, `gif sessions clone <id>`, `gif sessions export` (html|md|json), `gif sessions share <id> --yes` (private gist via gh), `gif run -continue`, and fork indentation (`⤷` depth) in `gif sessions` and the TUI sessions picker.
+- **Thinking levels everywhere:** `-thinking` / `GIF_THINKING` / gif.yaml `thinking:` (off|minimal|low|medium|high|xhigh|max) mapped per provider (OpenAI `reasoning_effort` clamped, Anthropic thinking budgets, Ollama `think`), plus the `/thinking` slash command, Shift+Tab cycling and Ctrl+L model picker in the TUI.
+- **RPC mode (#88):** `gif rpc` and `gif run -mode rpc` — JSONL `prompt`/`abort`/`new_session`/`get_state`/`shutdown` commands on stdin with responses and streamed agent events on stdout.
+- **!shell commands:** `!cmd` runs in the workspace and feeds its output to the model as context; `!!cmd` stays local-only — in both the REPL and the TUI session prompt.
+- **Go diagnostics after edits:** `write_file`/`edit_file` on `.go` files append `gopls check` diagnostics when gopls is on PATH (best-effort, never fails the edit).
+- **JS extension engine (#87):** goja-based `.js` extensions register tools via `gif.registerTool`, call host tools through the policy-gated `gif.tools` bridge, and hook lifecycles via `gif.onToolCall` (block with a reason) and `gif.onSessionStart`. Discovery is trust-gated (user dir always, workspace only when trusted, explicit `-extension` always); loads in `gif run`, `gif rpc` and `gif acp`. Docs/35.
+- **Format on save:** `formatter:` in gif.yaml (or `-formatter` / `GIF_FORMATTER`) runs a shell command template (`{file}` placeholder) after write/edit through the sandboxed shell; failures are notes on the tool result.
+- **Pi vs GIF benchmark:** head-to-head on 6 golden tasks with the same local model committed under `docs/reports/pi-vs-gif/` (GIF 6/6 at 17.9s mean vs Pi 6/6 at 26.6s; token accounting caveats documented).
+
+### Fixed
+- **Heal critic determinism:** in-loop critic turns are gated on real checker failures and skipped for scripted Fake clients without a reflect client, so deterministic scripted runs/evals keep exact request sequences.
+- **Sessions CLI:** `fork`/`export` accept flags after the run-id positional (`gif sessions fork <id> -at 2`).
+
+
 ## 0.14.0 - 2026-12-14
 
 ### Added

@@ -272,7 +272,16 @@ func (a acpTerminal) RunTerminal(ctx context.Context, command, cwd string) (stri
 				}
 				chunk := out[len(seen):]
 				seen = out
-				a.sink.Update(map[string]any{"sessionUpdate": "terminal_output", "terminalId": id, "data": chunk})
+				// Extension notification, NOT a session/update: the ACP
+				// sessionUpdate union has no terminal_output tag and
+				// strict clients (SDK/Zed) reject unknown tags. Sinks
+				// without NotifyExt simply skip live streaming; the
+				// final output below stays authoritative (issue #68).
+				if ext, ok := a.sink.(interface {
+					NotifyExt(method string, params any)
+				}); ok {
+					ext.NotifyExt("_gif/terminal_output", map[string]any{"terminalId": id, "data": chunk})
+				}
 			}
 		}
 	}()
@@ -391,6 +400,12 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 	if sink.Caps().Terminal && !a.sandbox {
 		cfg.termHook = acpTerminal{sink: sink, ctx: ctx}
 	}
+	// Checker decision (issue #66, documented): the verifier deliberately
+	// runs LOCALLY via tools.RunShell (verifierWithDetail), never in the
+	// editor terminal. It is the harness's own stop condition ? it must
+	// work when the editor terminal is unavailable/slow, must not depend
+	// on editor state, and its output feeds healing directly. The editor
+	// terminal is for the AGENT's commands only.
 	cfg.perms = project.LoadPermissions(s.Cwd, homeDir(), a.trust)
 	cfg.onDelta = func(turn int, t string) {
 		streamed[turn] = true

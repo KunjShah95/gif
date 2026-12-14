@@ -753,6 +753,9 @@ type streamSink struct {
 }
 
 func (s *streamSink) Update(u map[string]any) { s.updates = append(s.updates, u) }
+func (s *streamSink) NotifyExt(method string, params any) {
+	s.updates = append(s.updates, map[string]any{"sessionUpdate": method, "params": params})
+}
 func (s *streamSink) Permission(context.Context, acp.PermissionRequest) (bool, error) {
 	return true, nil
 }
@@ -792,7 +795,7 @@ func TestACPTerminalStreamsOutputBeforeExit(t *testing.T) {
 	}
 	streamed := 0
 	for _, u := range sink.updates {
-		if u["sessionUpdate"] == "terminal_output" {
+		if u["sessionUpdate"] == "_gif/terminal_output" {
 			streamed++
 		}
 	}

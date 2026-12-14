@@ -2301,6 +2301,27 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 		} else {
 			state.Task = line
 		}
+		// !shell (pi/OpenCode parity): run the command now; !cmd also feeds
+		// its output into the next model turn, !!cmd stays local-only.
+		if strings.HasPrefix(line, "!") {
+			silent := strings.HasPrefix(line, "!!")
+			cmdText := strings.TrimSpace(line[1:])
+			if silent {
+				cmdText = strings.TrimSpace(line[2:])
+			}
+			if cmdText == "" {
+				continue
+			}
+			out, serr := tools.RunShell(context.Background(), root, cmdText, 120*time.Second)
+			fmt.Printf("$ %s\n%s\n", cmdText, out)
+			if serr != nil {
+				fmt.Println("error:", serr)
+			}
+			if silent {
+				continue
+			}
+			state.Task = fmt.Sprintf("User ran this shell command in the workspace (output follows; act on it if relevant):\n$ %s\n%s", cmdText, out)
+		}
 		// One agent run for this task line.
 		runID, err := st.NewRun(state.Task)
 		if err != nil {

@@ -295,7 +295,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err := r.writeText(ctx, abs, strArg(m, "content")); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("wrote %s (%d bytes)", strArg(m, "path", "file"), len(strArg(m, "content"))), nil
+		return fmt.Sprintf("wrote %s (%d bytes)%s", strArg(m, "path", "file"), len(strArg(m, "content")), r.goplsDiagnostics(ctx, abs)), nil
 	case "edit_file":
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
@@ -317,7 +317,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err := r.writeText(ctx, abs, out); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("edited %s (%d replacement(s))", strArg(m, "path", "file"), count), nil
+		return fmt.Sprintf("edited %s (%d replacement(s))%s", strArg(m, "path", "file"), count, r.goplsDiagnostics(ctx, abs)), nil
 	case "search", "grep":
 		return r.search(ctx, strArg(m, "query"), strArg(m, "path", "dir"))
 	case "find":
@@ -638,4 +638,26 @@ func spillOutput(content string) (string, error) {
 		return "", err
 	}
 	return f.Name(), nil
+}
+
+// goplsDiagnostics runs `gopls check` on an edited Go file and returns an
+// advisory diagnostics block appended to the tool result (OpenCode-style
+// LSP feedback loop). Best-effort: no gopls on PATH, timeouts and empty
+// output all yield "" — diagnostics never fail the edit itself.
+func (r Registry) goplsDiagnostics(ctx context.Context, abs string) string {
+	if !strings.HasSuffix(strings.ToLower(abs), ".go") {
+		return ""
+	}
+	exe, err := exec.LookPath("gopls")
+	if err != nil {
+		return ""
+	}
+	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(dctx, exe, "check", abs).CombinedOutput()
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return ""
+	}
+	return "\n[gopls diagnostics]\n" + capOut(s)
 }

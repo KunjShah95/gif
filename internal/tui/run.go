@@ -436,6 +436,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case SessionEventMsg:
 		return m.routeSessionMsg(msg)
+	case shellBangMsg:
+		out := msg.out
+		if msg.err != nil {
+			out += "\n" + msg.err.Error()
+		}
+		m.transcript.Append(fg(theme.Muted).Render("$ " + msg.cmd + "\n" + truncate(out, 4000)))
+		if msg.silent {
+			return m, nil
+		}
+		task := fmt.Sprintf("User ran this shell command in the workspace (output follows; act on it if relevant):\n$ %s\n%s", msg.cmd, out)
+		return m, m.startSubmit(task)
 	case editorDoneMsg:
 		if msg.err != nil {
 			return m, m.showToast("editor: "+truncate(msg.err.Error(), 80), true)

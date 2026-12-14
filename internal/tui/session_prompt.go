@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -17,6 +18,7 @@ import (
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
 	"github.com/KunjShah95/gif/internal/store"
+	"github.com/KunjShah95/gif/internal/tools"
 )
 
 // Persistent session prompt (GIF-style): the Task box stays docked at
@@ -401,6 +403,32 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return *m, cmd
 }
 
+// shellBangMsg carries a finished !shell command (pi/OpenCode parity):
+// !cmd runs and its output joins the conversation; !!cmd runs silently
+// (transcript only, never sent to the model).
+type shellBangMsg struct {
+	cmd    string
+	out    string
+	silent bool
+	err    error
+}
+
+// parseBang splits a !/!! shell line from a regular prompt.
+func parseBang(v string) (cmd string, silent bool, ok bool) {
+	if !strings.HasPrefix(v, "!") {
+		return "", false, false
+	}
+	rest := strings.TrimSpace(v[1:])
+	if strings.HasPrefix(rest, "!") {
+		silent = true
+		rest = strings.TrimSpace(rest[1:])
+	}
+	if rest == "" {
+		return "", false, false
+	}
+	return rest, silent, true
+}
+
 func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 	v := strings.TrimSpace(m.prompt.Value())
 	if v == "" {
@@ -425,6 +453,15 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 			}
 		}
 		return *m, m.openPermissionsDialog()
+	}
+	if cmdText, silent, ok := parseBang(v); ok {
+		m.prompt.SetValue("")
+		m.syncPromptHeight()
+		ws := m.workspace
+		return *m, func() tea.Msg {
+			out, err := tools.RunShell(context.Background(), ws, cmdText, 120*time.Second)
+			return shellBangMsg{cmd: cmdText, out: out, silent: silent, err: err}
+		}
 	}
 	// Record history (skip consecutive duplicates).
 	if len(m.history) == 0 || m.history[len(m.history)-1] != v {

@@ -76,6 +76,8 @@ func main() {
 		err = cmdRestore(os.Args[2:])
 	case "sessions":
 		err = cmdSessions(os.Args[2:])
+	case "replay":
+		err = cmdReplay(os.Args[2:])
 	case "stats":
 		err = cmdStats(os.Args[2:])
 	case "mcp":
@@ -148,6 +150,7 @@ Usage:
   gif serve-mcp [-workspace DIR]
   gif restore [-workspace DIR] -run RUNID -seq N
   gif sessions [-workspace DIR] [-json]   list past runs (all local, resumable)
+  gif replay [-workspace DIR] RUNID        re-run a recorded run offline in a disposable copy and diff it
   gif stats [-workspace DIR] [-json]      token, cost and token-savings totals across runs
   gif mcp [list|add NAME CMD|URL|remove NAME]   manage external MCP servers in gif.yaml
   gif privacy [-workspace DIR]           show where data is stored and what leaves the device
@@ -273,14 +276,22 @@ func hookedWith(cfg runConfig, hk project.Hooks, next agent.ToolFunc) agent.Tool
 		var args any
 		_ = json.Unmarshal(call.Args, &args)
 		pl := map[string]any{"tool": call.Name, "args": args, "workspace": cfg.root}
-		if blocked, msg := hk.Run(ctx, "PreToolUse", cfg.root, call.Name, pl); blocked {
+		// Hooks run inside the sandbox when -sandbox is on (issue #65);
+		// RunSandboxed fails closed instead of running a hook unwrapped.
+		runHook := func(event string) (bool, string) {
+			if cfg.sandbox {
+				return hk.RunSandboxed(ctx, event, cfg.root, call.Name, pl, cfg.sandboxNet)
+			}
+			return hk.Run(ctx, event, cfg.root, call.Name, pl)
+		}
+		if blocked, msg := runHook("PreToolUse"); blocked {
 			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", msg)
 			return msg + ". Choose a different approach.", nil
 		}
 		out, err := next(ctx, call)
 		pl["result"] = truncate(out, 4000)
 		pl["error"] = err != nil
-		if _, msg := hk.Run(ctx, "PostToolUse", cfg.root, call.Name, pl); msg != "" {
+		if _, msg := runHook("PostToolUse"); msg != "" {
 			out += "\n[hook] " + msg
 		}
 		return out, err
@@ -440,6 +451,7 @@ func parseAblate(s string) map[string]bool {
 func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noRetry = ablate["heal"] || ablate["retry"]
 	cfg.noLoopBlock = ablate["heal"] || ablate["loopblock"]
+	cfg.noHealReflect = ablate["heal"] || ablate["reflect"]
 	cfg.noDetail = ablate["detail"]
 	cfg.noPrune = ablate["heal"] || ablate["prune"]
 	cfg.noMemory = ablate["memory"]
@@ -609,6 +621,8 @@ type runConfig struct {
 	perms            *project.PermSet                       // persisted allow/ask/deny rules
 	clientFor        func(model string) (llm.Client, error) // client for a named subagent model
 	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
+	plannerClient    llm.Client                             // per-role routing (issue #82): planner calls; nil = main client
+	reflectClient    llm.Client                             // per-role routing (issue #82): post-run reflection; nil = main client
 	depth            int                                    // >0 = inside a task session (cannot delegate)
 	coordAsync       bool                                   // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
@@ -620,6 +634,7 @@ type runConfig struct {
 	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
 	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
+	noHealReflect                                            bool     // ablate heal/reflect: no in-loop critic/stall (issue #77)
 	noToolSearch, noPTC, noCoord                             bool     // mechanism ablations (docs/25)
 	sandbox                                                  bool     // agent shell/git tools run sandboxed (-sandbox)
 	sandboxNet                                               []string // sandbox network allowlist (-sandbox-allow-net)
@@ -627,6 +642,8 @@ type runConfig struct {
 	maxUSD                                                   float64
 	// Opt-in OpenTelemetry export (issue #48); empty = GIF_OTEL_* env.
 	otelExporter, otelEndpoint, otelFile string
+	otelProvider, otelModel              string
+	telCollector                         *telemetry.Collector // shared with coord/subagent runs (issue #70)
 	otelContent                          bool
 	memScope                             string // forced learn memory scope (agent:<name>) for isolated subagents
 	// ACP editor hooks (issue #42): fs reads/writes + terminal via the editor.
@@ -635,21 +652,57 @@ type runConfig struct {
 	termHook    tools.TerminalRunner
 }
 
+// planReplansFor bounds in-flight re-planning (issue #77): 2 revised
+// plans where budget allows, 0 when the heal ablation disables it.
+func planReplansFor(cfg runConfig) int {
+	if cfg.noHealReflect {
+		return 0
+	}
+	return 2
+}
+
+// plannerClientFor picks the planner-role client for RunPlan (issue #82):
+// the configured planner model when set, otherwise the main client, so
+// unset roles behave identically to a single-model run.
+func plannerClientFor(cfg runConfig, client llm.Client) llm.Client {
+	if cfg.plannerClient != nil {
+		return cfg.plannerClient
+	}
+	return client
+}
+
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
-	// Opt-in OpenTelemetry export (issue #48): off unless GIF_OTEL_* env or
-	// -otel flags say otherwise. Failures are logged, never fatal.
-	telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
-	collector, telErr := telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
-	if telErr != nil {
-		fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+	// Opt-in OpenTelemetry export (issues #48/#70): off unless GIF_OTEL_*
+	// env or -otel flags say otherwise. Failures are logged, never fatal.
+	// A coord/subagent run reuses its parent's collector (cfg.telCollector)
+	// so the whole tree is one trace; only the owning top-level run
+	// creates and closes it. Every entrypoint funneling through runAgent
+	// (run/eval/improve/acp/serve-*) therefore gets coverage from env.
+	collector := cfg.telCollector
+	if collector == nil {
+		telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
+		if telCfg.Provider == "" {
+			telCfg.Provider = cfg.otelProvider
+		}
+		if telCfg.Model == "" {
+			telCfg.Model = cfg.otelModel
+		}
+		var telErr error
+		collector, telErr = telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
+		if telErr != nil {
+			fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+		}
+		if collector != nil {
+			cfg.telCollector = collector // nested coord runs share this collector
+			defer func() {
+				if cerr := collector.Close(); cerr != nil {
+					fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
+				}
+			}()
+		}
 	}
 	var telRecord func(tool, decision string)
 	if collector != nil {
-		defer func() {
-			if cerr := collector.Close(); cerr != nil {
-				fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
-			}
-		}()
 		telRecord = func(tool, decision string) { collector.RecordDecision(cfg.runID, tool, decision) }
 	}
 	if cfg.checker == "" {
@@ -999,6 +1052,8 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		CompactSoftRatio: compactSoftRatio(),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
+		NoHealReflect:    cfg.noHealReflect,
+		ReflectClient:    cfg.reflectClient,
 		NoLoopBlock:      cfg.noLoopBlock,
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
@@ -1143,6 +1198,10 @@ func cmdRun(args []string) error {
 	otelFileF := fs.String("otel-file", "", "OTLP/JSON file exporter path (default <ws>/.gif/telemetry/otlp.jsonl)")
 	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
+	plannerModelF := fs.String("planner-model", "", "model for planner calls in -plan mode (per-role routing, issue #82; default: -model)")
+	var summariseModelF string
+	fs.StringVar(&summariseModelF, "summarise-model", "", "model for reflection/summarisation calls (per-role routing, issue #82; default: -model)")
+	fs.StringVar(&summariseModelF, "reflect-model", "", "alias of -summarise-model")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
 	_ = fs.Parse(args)
@@ -1337,6 +1396,8 @@ func cmdRun(args []string) error {
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 		otelExporter:     *otelExpF,
+		otelProvider:     providerName(effProvider),
+		otelModel:        modelName(effModel),
 		otelEndpoint:     *otelEpF,
 		otelFile:         *otelFileF,
 		otelContent:      *otelContentF,
@@ -1344,6 +1405,14 @@ func cmdRun(args []string) error {
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
 	cfg.clientFor = func(m string) (llm.Client, error) { return buildClient(effProvider, m, *fake, *script, effBase) }
 	cfg.coordAsync = *coordF || os.Getenv("GIF_COORD") == "on"
+	if *workerModel == "" {
+		// Profile/env worker routing (issue #82): flag wins, then env, then gif.yaml.
+		if os.Getenv("GIF_WORKER_MODEL") != "" {
+			*workerModel = os.Getenv("GIF_WORKER_MODEL")
+		} else {
+			*workerModel = prof.WorkerModel
+		}
+	}
 	if *workerModel != "" {
 		if wc, werr := buildClient(effProvider, *workerModel, *fake, *script, effBase); werr == nil {
 			cfg.workerClient = wc
@@ -1351,6 +1420,39 @@ func cmdRun(args []string) error {
 			fmt.Fprintln(os.Stderr, "worker-model:", werr)
 		}
 	}
+	// Per-role models (issue #82): flag > env > gif.yaml > main model.
+	// Fake/scripted runs keep the single scripted client so recordings stay
+	// deterministic; role clients are only built for real providers.
+	buildRoleClient := func(roleModel string) llm.Client {
+		if roleModel == "" || roleModel == effModel || *fake || *script != "" {
+			return nil
+		}
+		c, cerr := buildClient(effProvider, roleModel, false, "", effBase)
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "role model:", cerr)
+			return nil
+		}
+		return c
+	}
+	effPlannerModel := *plannerModelF
+	if effPlannerModel == "" {
+		effPlannerModel = os.Getenv("GIF_PLANNER_MODEL")
+	}
+	if effPlannerModel == "" {
+		effPlannerModel = prof.RoleModel("planner")
+	}
+	cfg.plannerClient = buildRoleClient(effPlannerModel)
+	effSummariseModel := summariseModelF
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_SUMMARISE_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_REFLECT_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = prof.RoleModel("reflect")
+	}
+	cfg.reflectClient = buildRoleClient(effSummariseModel)
 	cfg.perms = project.LoadPermissions(root, homeDir(), trusted)
 	tui.PermissionsHandler = permissionsHandler(cfg.perms, root)
 	tui.PermissionsSnapshot = func() (allow, ask, deny, sess []string) {
@@ -1455,7 +1557,7 @@ func cmdRun(args []string) error {
 			var e error
 			if plan {
 				var planOut agent.PlanResult
-				planOut, e = agent.RunPlan(rctx, client, task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+				planOut, e = agent.RunPlanOpts(rctx, plannerClientFor(cfg, client), task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 					subID, serr := st.NewRun(brief)
 					if serr != nil {
 						return agent.Result{}, serr
@@ -1468,7 +1570,7 @@ func cmdRun(args []string) error {
 					_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 					_ = heal.TrackOutcome(root, subID)
 					return sub, serr
-				}, func(kind string, p map[string]any) {
+				}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 					_ = st.Event(runID2, kind, p)
 					send(sess, tui.FormatEvent(kind, p))
 				})
@@ -1573,7 +1675,7 @@ func cmdRun(args []string) error {
 		mu.Unlock()
 	} else if *planFlag {
 		var planOut agent.PlanResult
-		planOut, err = agent.RunPlan(ctx, client, *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+		planOut, err = agent.RunPlanOpts(ctx, plannerClientFor(cfg, client), *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 			subID, serr := st.NewRun(brief)
 			if serr != nil {
 				return agent.Result{}, serr
@@ -1585,7 +1687,7 @@ func cmdRun(args []string) error {
 			_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 			_ = heal.TrackOutcome(root, subID)
 			return sub, serr
-		}, func(kind string, p map[string]any) {
+		}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 			_ = st.Event(runID, kind, p)
 			if kind == "plan" {
 				fmt.Fprintf(os.Stderr, "plan steps: %v\n", p["steps"])
@@ -1933,7 +2035,8 @@ func cmdEval(args []string) error {
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
 			"provider":     providerName(*provider), "model": modelName(*model),
 			"ablate": *ablateF, "scripted": !*realE, "total": len(ids), "passed": passed,
-			"tokens_in": totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
+			"config_hash": evalConfigHash(eopts, *ablateF, ids),
+			"tokens_in":   totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
 			"results": results,
 		}
 		data, merr := json.MarshalIndent(report, "", "  ")
@@ -2565,6 +2668,32 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 				return "", err
 			}
 			return fmt.Sprintf("%s rule saved (%s): %s", f[0], scope, rule), nil
+		case "remove-from":
+			// remove-from <session|persisted> <kind> <rule...> (issue #72):
+			// scoped removal so a session copy shadowing a persisted rule
+			// can be dropped without touching the persisted one.
+			if len(f) < 4 {
+				return "", fmt.Errorf("usage: remove-from <session|persisted> <kind> <rule>")
+			}
+			scopedRule := strings.Join(f[3:], " ")
+			ok, err := ps.RemoveScoped(f[1], f[2], scopedRule, root, homeDir())
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", fmt.Errorf("no such %s %s rule %q", f[1], f[2], scopedRule)
+			}
+			return "removed " + scopedRule, nil
+		case "setkind":
+			// setkind <session|persisted> <from> <to> <rule...> (issue #72).
+			if len(f) < 5 {
+				return "", fmt.Errorf("usage: setkind <session|persisted> <from> <to> <rule>")
+			}
+			setRule := strings.Join(f[4:], " ")
+			if err := ps.SetKindScoped(f[1], f[2], f[3], setRule, root, homeDir()); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("moved %s rule to %s: %s", f[2], f[3], setRule), nil
 		case "remove", "rm":
 			ok, err := ps.Remove(rule, root, homeDir())
 			if err != nil {

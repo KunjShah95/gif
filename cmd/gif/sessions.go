@@ -15,6 +15,9 @@ import (
 // cmdSessions lists past runs stored under <workspace>/.gif/runs. Everything
 // stays on this device; the command only reads local JSONL.
 func cmdSessions(args []string) error {
+	if len(args) > 0 && args[0] == "prune" {
+		return cmdSessionsPrune(args[1:])
+	}
 	fs := flag.NewFlagSet("sessions", flag.ExitOnError)
 	ws := fs.String("workspace", ".", "workspace root")
 	asJSON := fs.Bool("json", false, "machine-readable output")
@@ -142,4 +145,54 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// cmdSessionsPrune implements `gif sessions prune` (issue #76): dry-run by
+// default, mirroring `gif package prune`. Pass -apply to delete.
+func cmdSessionsPrune(args []string) error {
+	fs := flag.NewFlagSet("sessions prune", flag.ExitOnError)
+	ws := fs.String("workspace", ".", "workspace root")
+	keep := fs.Int("keep", -1, "retain this many newest runs (-1 = unset)")
+	older := fs.Duration("older-than", 0, "prune runs older than this duration (e.g. 720h)")
+	apply := fs.Bool("apply", false, "actually delete (default is a dry-run listing)")
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	_ = fs.Parse(args)
+	if *keep < 0 && *older <= 0 {
+		return fmt.Errorf("sessions prune needs -keep N or -older-than D (dry-run; add -apply to delete)")
+	}
+	root, err := absRoot(*ws)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(root)
+	if err != nil {
+		return err
+	}
+	candidates, err := st.PruneRuns(store.PruneOptions{Keep: *keep, OlderThan: *older, Apply: *apply})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if candidates == nil {
+			candidates = []string{}
+		}
+		return enc.Encode(map[string]any{"candidates": candidates, "applied": *apply})
+	}
+	if len(candidates) == 0 {
+		fmt.Println("nothing to prune")
+		return nil
+	}
+	verb := "would prune"
+	if *apply {
+		verb = "pruned"
+	}
+	for _, id := range candidates {
+		fmt.Printf("%s %s\n", verb, id)
+	}
+	if !*apply {
+		fmt.Printf("dry-run only (%d run(s)): re-run with -apply to delete\n", len(candidates))
+	}
+	return nil
 }

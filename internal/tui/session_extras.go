@@ -155,28 +155,61 @@ func (m *Model) openTimeline() tea.Cmd {
 	return nil
 }
 
-// openPermissionsDialog lists every tool rule (persisted + session-scoped);
-// picking one removes it and re-opens the list (issue #46 rule editor).
+// permValue encodes a rule's source+kind+text into one picker value
+// (issue #72): a session rule shadowing a persisted rule of the same text
+// must stay distinguishable, so options never carry the bare rule string.
+func permValue(source, kind, rule string) string {
+	return source + "\x1f" + kind + "\x1f" + rule
+}
+
+func parsePermValue(v string) (source, kind, rule string, ok bool) {
+	parts := strings.SplitN(v, "\x1f", 3)
+	if len(parts) != 3 {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
+}
+
+// openPermissionsDialog lists every tool rule (persisted + session-scoped)
+// and always offers "+ add rule" first (issue #72). Picking a rule opens
+// its actions (remove / switch kind); picking add opens the kind picker,
+// then composes the rule text in the prompt (argument-aware suggestion
+// prefilled from the last approval).
 func (m *Model) openPermissionsDialog() tea.Cmd {
 	if PermissionsSnapshot == nil {
 		return m.showToast("no permission store in this build", true)
 	}
 	allow, ask, deny, sess := PermissionsSnapshot()
-	var opts []Option
-	add := func(kind string, rules []string, desc string) {
+	opts := []Option{{Name: "+ add rule", Desc: "compose a new rule", Value: "__add__"}}
+	add := func(source, kind string, rules []string) {
 		for _, r := range rules {
-			opts = append(opts, Option{Name: kind + " " + r, Desc: desc, Value: r})
+			opts = append(opts, Option{Name: kind + " " + r, Desc: source, Value: permValue(source, kind, r)})
 		}
 	}
-	add("deny", deny, "")
-	add("ask", ask, "")
-	add("allow", allow, "")
-	add("allow", sess, "session only")
-	if len(opts) == 0 {
-		return m.showToast("no tool rules yet — approve a call with a/s to add one", false)
-	}
-	m.enterRunPicker("Tool rules (enter removes)", opts, "perms")
+	add("persisted", "deny", deny)
+	add("persisted", "ask", ask)
+	add("persisted", "allow", allow)
+	add("session", "allow", sess)
+	m.enterRunPicker("Tool rules (enter: actions, + add rule first)", opts, "perms")
 	return nil
+}
+
+// permActions opens the action picker for one encoded rule (issue #72).
+func (m *Model) permActions(encoded string) (tea.Cmd, bool) {
+	source, kind, rule, ok := parsePermValue(encoded)
+	if !ok {
+		return nil, false
+	}
+	opts := []Option{{Name: "remove rule", Desc: source + " " + kind, Value: "remove\x1f" + encoded}}
+	if source == "persisted" {
+		for _, other := range []string{"allow", "ask", "deny"} {
+			if other != kind {
+				opts = append(opts, Option{Name: "switch to " + other, Desc: "move this rule", Value: "setkind\x1f" + other + "\x1f" + encoded})
+			}
+		}
+	}
+	m.enterRunPicker("Rule: "+rule, opts, "perms-action")
+	return nil, true
 }
 
 // pickedExtra handles picker kinds owned by this file. ok=false means the
@@ -203,8 +236,62 @@ func (m *Model) pickedExtra(kind, value string) (tea.Cmd, bool) {
 		m.focus = focusPrompt
 		return m.prompt.Focus(), true
 	case "perms":
+		if value == "__add__" {
+			m.enterRunPicker("New rule kind", []Option{
+				{Name: "allow", Desc: "auto-approve matching calls", Value: "allow"},
+				{Name: "ask", Desc: "always ask first", Value: "ask"},
+				{Name: "deny", Desc: "never allow matching calls", Value: "deny"},
+			}, "perms-add-kind")
+			return nil, true
+		}
+		if _, handled := m.permActions(value); handled {
+			return nil, true
+		}
+		// Legacy bare-rule values (older tests/callers): remove everywhere.
 		if PermissionsHandler != nil {
 			if _, err := PermissionsHandler("remove " + value); err != nil {
+				return m.showToast(truncate(err.Error(), 120), true), true
+			}
+		}
+		return m.openPermissionsDialog(), true
+	case "perms-add-kind":
+		// Compose in the prompt with the argument-aware suggestion prefilled.
+		m.permsAddKind = value
+		m.pickMode = false
+		suggestion := m.lastSuggestedRule
+		if suggestion == "" {
+			suggestion = "run_command(go test*)"
+		}
+		m.prompt.SetValue(suggestion)
+		m.syncPromptHeight()
+		m.focus = focusPrompt
+		return m.prompt.Focus(), true
+	case "perms-action":
+		action, rest, found := strings.Cut(value, "\x1f")
+		if !found {
+			return m.showToast("bad rule action", true), true
+		}
+		encoded := rest
+		toKind := ""
+		if action == "setkind" {
+			// setkind values carry the target kind before the perm value.
+			toKind, encoded, found = strings.Cut(rest, "\x1f")
+			if !found {
+				return m.showToast("bad rule action", true), true
+			}
+		}
+		source, kind, rule, ok := parsePermValue(encoded)
+		if !ok {
+			return m.showToast("bad rule reference", true), true
+		}
+		if PermissionsHandler != nil {
+			var cmd string
+			if action == "remove" {
+				cmd = "remove-from " + source + " " + kind + " " + rule
+			} else {
+				cmd = "setkind " + source + " " + kind + " " + toKind + " " + rule
+			}
+			if _, err := PermissionsHandler(cmd); err != nil {
 				return m.showToast(truncate(err.Error(), 120), true), true
 			}
 		}

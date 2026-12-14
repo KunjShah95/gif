@@ -7,11 +7,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/KunjShah95/gif/internal/agent"
+	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
 )
 
@@ -291,5 +296,162 @@ func TestOpenAPISpecDescribesEveryRoute(t *testing.T) {
 		if spec.Comp.Schemas[s] == nil {
 			t.Errorf("schema %s missing", s)
 		}
+	}
+}
+
+func apiWriteFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPIListRunsLimitAndStatusFilter(t *testing.T) {
+	api, _, srv := newTestAPI(t, 2)
+	ids := make([]string, 0, 3)
+	for i, st := range []string{"done", "partial", "done"} {
+		id, err := api.st.NewRun("task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+		_ = api.st.Event(id, "finished", map[string]any{"status": st, "turns": i})
+	}
+	_, b := call(t, srv, "GET", "/api/runs?limit=2", "", nil)
+	var limited []map[string]any
+	_ = json.Unmarshal([]byte(b), &limited)
+	if len(limited) != 2 {
+		t.Fatalf("limit=2 returned %d runs: %s", len(limited), b)
+	}
+	_, b = call(t, srv, "GET", "/api/runs?status=done", "", nil)
+	var done []map[string]any
+	_ = json.Unmarshal([]byte(b), &done)
+	if len(done) != 2 {
+		t.Fatalf("status=done returned %d runs: %s", len(done), b)
+	}
+	if c, _ := call(t, srv, "GET", "/api/runs?limit=-1", "", nil); c != 400 {
+		t.Fatalf("invalid limit must be 400, got %d", c)
+	}
+	_, b = call(t, srv, "GET", "/api/runs?status=done&limit=1", "", nil)
+	var one []map[string]any
+	_ = json.Unmarshal([]byte(b), &one)
+	if len(one) != 1 {
+		t.Fatalf("status+limit must compose, got %d", len(one))
+	}
+}
+
+func TestAPIGetRunIncludesDelegatedPatch(t *testing.T) {
+	api, _, srv := newTestAPI(t, 1)
+	id, _ := api.st.NewRun("isolated task")
+	dir := api.st.RunDir(id)
+	patch := "diff --git a/new.txt b/new.txt\n+hello\n"
+	if err := os.WriteFile(filepath.Join(dir, "delegated.patch"), []byte(patch), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, b := call(t, srv, "GET", "/api/runs/"+id, "", nil)
+	if !strings.Contains(b, "delegated.patch") || !strings.Contains(b, "new.txt") {
+		t.Fatalf("get-run must surface the patch artifact: %s", b)
+	}
+}
+
+// Issue #73: a persisted allow rule fast-paths a destructive-pattern
+// command in an API run (no tty approval exists in serve-api).
+func TestAPIRunnerPersistedAllowRuleFastPathsDestructive(t *testing.T) {
+	ws := t.TempDir()
+	home := t.TempDir()
+	apiWriteFile(t, filepath.Join(home, ".gif", "settings.json"), `{"permissions":{"allow":["run_command(rm *)"]}}`)
+	perms := project.LoadPermissions(ws, home, false)
+	st, _ := store.Open(ws)
+	runID, _ := st.NewRun("cleanup")
+	fake := &llm.Fake{Script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{jc("run_command", map[string]any{"command": "rm -rf definitely-not-present-xyz"})}},
+		{Text: "done"},
+	}}
+	runner := buildAPIRunner(apiRunnerConfig{
+		root: ws, st: st, maxTurns: 5, isolate: false, perms: perms,
+		clientFactory: func(string, string) (llm.Client, error) { return fake, nil },
+	})
+	res, err := runner(context.Background(), runID, apiRunRequest{Task: "cleanup"})
+	if err != nil || res.Status != agent.StatusDone {
+		t.Fatalf("runner: %v %+v", err, res)
+	}
+	evs, _ := st.ReadEvents(runID)
+	var toolResult string
+	for _, ev := range evs {
+		if ev.Kind == "tool" {
+			toolResult, _ = ev.Payload["result"].(string)
+		}
+	}
+	if strings.Contains(toolResult, "policy denied") || strings.Contains(toolResult, "needs approval") {
+		t.Fatalf("persisted allow rule must fast-path the destructive-pattern command, got: %s", toolResult)
+	}
+}
+
+// Issue #73: a sandboxed API run must not write outside the workspace.
+func TestAPIRunnerSandboxBlocksOutsideWrite(t *testing.T) {
+	ws := t.TempDir()
+	st, _ := store.Open(ws)
+	runID, _ := st.NewRun("escape")
+	fake := &llm.Fake{Script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{jc("run_command", map[string]any{"command": "echo pwned > ../outside-api.txt"})}},
+		{Text: "done"},
+	}}
+	runner := buildAPIRunner(apiRunnerConfig{
+		root: ws, st: st, maxTurns: 5, isolate: false, sandbox: true,
+		clientFactory: func(string, string) (llm.Client, error) { return fake, nil },
+	})
+	_, _ = runner(context.Background(), runID, apiRunRequest{Task: "escape"})
+	outside := filepath.Join(filepath.Dir(ws), "outside-api.txt")
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("sandboxed API run wrote outside the workspace (err=%v)", err)
+	}
+}
+
+// Issue #73: an isolated API run returns its edits as delegated.patch
+// instead of deleting the worktree and throwing them away.
+func TestAPIRunnerIsolatedRunReturnsPatch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ws := t.TempDir()
+	gitRun := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", ws}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	gitRun("init")
+	gitRun("config", "user.email", "test@example.com")
+	gitRun("config", "user.name", "Test")
+	apiWriteFile(t, filepath.Join(ws, "seed.txt"), "seed\n")
+	gitRun("add", ".")
+	gitRun("commit", "-m", "seed")
+
+	st, _ := store.Open(ws)
+	runID, _ := st.NewRun("add file")
+	fake := &llm.Fake{Script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{jc("write_file", map[string]any{"path": "new-api-file.txt", "content": "from api\n"})}},
+		{Text: "done"},
+	}}
+	runner := buildAPIRunner(apiRunnerConfig{
+		root: ws, st: st, maxTurns: 5, isolate: true,
+		clientFactory: func(string, string) (llm.Client, error) { return fake, nil },
+	})
+	res, err := runner(context.Background(), runID, apiRunRequest{Task: "add file"})
+	if err != nil || res.Status != agent.StatusDone {
+		t.Fatalf("runner: %v %+v", err, res)
+	}
+	patch, err := os.ReadFile(filepath.Join(st.RunDir(runID), "delegated.patch"))
+	if err != nil {
+		t.Fatalf("isolated run must save delegated.patch: %v", err)
+	}
+	if !strings.Contains(string(patch), "new-api-file.txt") {
+		t.Fatalf("patch must contain the edit:\n%s", patch)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "new-api-file.txt")); !os.IsNotExist(err) {
+		t.Fatalf("isolated edit must not land in the shared workspace (err=%v)", err)
 	}
 }

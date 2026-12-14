@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/KunjShah95/gif/internal/pack"
+	"github.com/KunjShah95/gif/internal/sandbox"
 )
 
 var instructionNames = []string{"AGENTS.md", "CLAUDE.md", "GIF.md"}
@@ -181,6 +182,19 @@ func LoadHooks(root, home string, trustWorkspace bool) (Hooks, []string) {
 // stderr is returned as the reason; any other failure is reported but does
 // not block.
 func (h Hooks) Run(ctx context.Context, event, root, tool string, payload map[string]any) (blocked bool, message string) {
+	return h.runHooks(ctx, event, root, tool, payload, false, nil)
+}
+
+// RunSandboxed is Run with every hook command routed through the sandbox
+// wrapper (issue #65): the hook runs with the network off and the filesystem
+// writable only inside root, exactly like a sandboxed checker. It fails
+// closed: when no sandbox primitive is available the hook is NOT run
+// unsandboxed -- a PreToolUse hook blocks the call instead.
+func (h Hooks) RunSandboxed(ctx context.Context, event, root, tool string, payload map[string]any, allowNet []string) (blocked bool, message string) {
+	return h.runHooks(ctx, event, root, tool, payload, true, allowNet)
+}
+
+func (h Hooks) runHooks(ctx context.Context, event, root, tool string, payload map[string]any, sandboxOn bool, allowNet []string) (blocked bool, message string) {
 	var list []Hook
 	switch event {
 	case "PreToolUse":
@@ -204,7 +218,19 @@ func (h Hooks) Run(ctx context.Context, event, root, tool string, payload map[st
 		}
 		cctx, cancel := context.WithTimeout(ctx, to)
 		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
+		if sandboxOn {
+			wrapped, werr := sandbox.WrapWithOpts(root, hk.Command, sandbox.WrapOpts{AllowNet: allowNet})
+			if werr != nil {
+				cancel()
+				reason := "sandbox requested but unavailable; hook not run unsandboxed: " + werr.Error()
+				if event == "PreToolUse" {
+					return true, "blocked by " + event + " hook: " + reason
+				}
+				msgs = append(msgs, fmt.Sprintf("hook %q failed: %s", hk.Command, reason))
+				continue
+			}
+			cmd = sandbox.ShellExec(cctx, wrapped)
+		} else if runtime.GOOS == "windows" {
 			cmd = exec.CommandContext(cctx, "cmd", "/C", hk.Command)
 		} else {
 			cmd = exec.CommandContext(cctx, "sh", "-c", hk.Command)

@@ -352,28 +352,94 @@ func (s *PermSet) Remove(rule, root, home string) (bool, error) {
 // plus, for shell commands, the program and subcommand as a prefix glob
 // (`run_command(go test*)`), never the whole raw command.
 func SuggestRule(tool string, args json.RawMessage) string {
+	rule, _ := SuggestRuleEx(tool, args)
+	return rule
+}
+
+// SuggestRuleEx is SuggestRule plus the refusal reason (issue #72): when
+// no safe generalisation exists the rule is "" and reason explains why
+// (pipe/redirection/substitution compounds are never generalised; only
+// cd-prefixed &&/; chains ending in a test/build command produce a
+// segment rule `run_command(&& make test*)`).
+func SuggestRuleEx(tool string, args json.RawMessage) (string, string) {
 	switch tool {
 	case "run_command":
-		words, compound := shellWords(strings.TrimSpace(argText(args)))
-		if len(words) == 0 || compound {
-			return "" // compound commands are not generalised
+		raw := strings.TrimSpace(argText(args))
+		segs := splitShellSegments(raw)
+		if len(segs) > 1 {
+			return suggestCompoundRule(segs)
+		}
+		words, compound := shellWords(raw)
+		if len(words) == 0 {
+			return "", "empty command"
+		}
+		if compound {
+			return "", "compound commands with pipes, redirection or substitution are never generalised"
 		}
 		prefix := words[0]
 		if len(words) > 1 && !strings.HasPrefix(words[1], "-") {
 			prefix += " " + words[1]
 		}
-		return "run_command(" + prefix + "*)"
+		return "run_command(" + prefix + "*)", ""
+
 	case "write_file", "edit_file", "patch":
 		// Path-prefix rule: allow this directory tree, not every path.
 		p := normPath(strings.TrimSpace(argText(args)))
 		dir := path.Dir(p)
 		if dir == "" || dir == "." {
-			return tool
+			return tool, ""
 		}
-		return tool + "(" + dir + "/*)"
+		return tool + "(" + dir + "/*)", ""
 	default:
-		return tool
+		return tool, ""
 	}
+}
+
+// suggestCompoundRule generalises ONLY cd-prefixed &&/; chains whose final
+// segment is a test/build command (issue #72), as a segment rule. Every
+// other compound (pipes, redirection, substitution, arbitrary tails) is
+// refused with an explanation rather than guessed.
+func suggestCompoundRule(segs []string) (string, string) {
+	for _, seg := range segs {
+		words, compound := shellWords(seg)
+		if compound || len(words) == 0 {
+			return "", "compound commands with pipes, redirection or substitution are never generalised"
+		}
+	}
+	for _, seg := range segs[:len(segs)-1] {
+		words, _ := shellWords(seg)
+		if len(words) == 0 || words[0] != "cd" {
+			return "", "only cd-prefixed chains ending in a test/build command can be generalised"
+		}
+	}
+	last, _ := shellWords(segs[len(segs)-1])
+	if !isSafeTailCommand(last) {
+		return "", "only cd-prefixed chains ending in a test/build command (go test, go vet, make test, cargo test, pytest, npm test) can be generalised"
+	}
+	prefix := last[0]
+	if len(last) > 1 && !strings.HasPrefix(last[1], "-") {
+		prefix += " " + last[1]
+	}
+	return "run_command(&& " + prefix + "*)", ""
+}
+
+func isSafeTailCommand(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "go":
+		return len(words) > 1 && (words[1] == "test" || words[1] == "vet")
+	case "make":
+		return len(words) > 1 && words[1] == "test"
+	case "cargo":
+		return len(words) > 1 && words[1] == "test"
+	case "pytest":
+		return true
+	case "npm":
+		return len(words) > 1 && words[1] == "test"
+	}
+	return false
 }
 
 // Describe renders the rules for /permissions and doctor.
@@ -398,4 +464,147 @@ func (s *PermSet) Describe() string {
 		b.WriteString("  ! " + w + "\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// RemoveScoped deletes one rule from ONE source (issue #72): "session"
+// removes only the session-scoped copy (a persisted rule of the same text
+// survives), "persisted" removes it from the given kind's persisted lists
+// and live set only.
+func (s *PermSet) RemoveScoped(source, kind, rule, root, home string) (bool, error) {
+	if source == "session" {
+		if s.RemoveSessionRule(rule) {
+			return true, nil
+		}
+		return false, nil
+	}
+	removed := false
+	dropFrom := func(list []string) ([]string, bool) {
+		out := list[:0]
+		dropped := false
+		for _, r := range list {
+			if r == rule {
+				dropped = true
+				continue
+			}
+			out = append(out, r)
+		}
+		return out, dropped
+	}
+	for _, p := range []string{UserSettingsPath(home), WorkspaceSettingsPath(root)} {
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		cur, err := readSettings(p)
+		if err != nil {
+			return false, err
+		}
+		var dropped bool
+		switch kind {
+		case "allow":
+			cur.Allow, dropped = dropFrom(cur.Allow)
+		case "ask":
+			cur.Ask, dropped = dropFrom(cur.Ask)
+		case "deny":
+			cur.Deny, dropped = dropFrom(cur.Deny)
+		default:
+			return false, fmt.Errorf("kind must be allow, ask or deny")
+		}
+		if dropped {
+			removed = true
+			if err := writeSettings(p, cur); err != nil {
+				return false, err
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var dropped bool
+	switch kind {
+	case "allow":
+		s.p.Allow, dropped = dropFrom(s.p.Allow)
+	case "ask":
+		s.p.Ask, dropped = dropFrom(s.p.Ask)
+	case "deny":
+		s.p.Deny, dropped = dropFrom(s.p.Deny)
+	}
+	return removed || dropped, nil
+}
+
+// SetKindScoped moves one rule between allow/ask/deny (issue #72, the
+// panel's edit action). Persisted rules keep their file(s); a session
+// rule switched away from "allow" becomes a persisted rule of the new
+// kind (session rules can only allow).
+func (s *PermSet) SetKindScoped(source, fromKind, toKind, rule, root, home string) error {
+	if fromKind == toKind {
+		return nil
+	}
+	if source == "session" {
+		s.RemoveSessionRule(rule)
+		return s.Persist(toKind, rule, "user", root, home)
+	}
+	// Persisted: move the rule within whichever settings file(s) hold it,
+	// so an edit never silently changes its scope.
+	found := false
+	for _, path := range []string{UserSettingsPath(home), WorkspaceSettingsPath(root)} {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		cur, err := readSettings(path)
+		if err != nil {
+			return err
+		}
+		var from *[]string
+		switch fromKind {
+		case "allow":
+			from = &cur.Allow
+		case "ask":
+			from = &cur.Ask
+		case "deny":
+			from = &cur.Deny
+		default:
+			return fmt.Errorf("kind must be allow, ask or deny")
+		}
+		present := false
+		kept := (*from)[:0]
+		for _, r := range *from {
+			if r == rule {
+				present = true
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if !present {
+			continue
+		}
+		*from = kept
+		if err := addRule(&cur, toKind, rule); err != nil {
+			return err
+		}
+		if err := writeSettings(path, cur); err != nil {
+			return err
+		}
+		found = true
+	}
+	if !found {
+		return fmt.Errorf("no such %s rule %q", fromKind, rule)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var liveFrom *[]string
+	switch fromKind {
+	case "allow":
+		liveFrom = &s.p.Allow
+	case "ask":
+		liveFrom = &s.p.Ask
+	case "deny":
+		liveFrom = &s.p.Deny
+	}
+	kept := (*liveFrom)[:0]
+	for _, r := range *liveFrom {
+		if r != rule {
+			kept = append(kept, r)
+		}
+	}
+	*liveFrom = kept
+	return addRule(&s.p, toKind, rule)
 }

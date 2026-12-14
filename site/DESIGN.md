@@ -28,7 +28,7 @@ References studied: Aceternity UI (framed product shell, asymmetric hero), 21st.
 ## Page order
 
 1. **Hero**: centered two-line claim, lede and CTAs, then the live terminal framed with a session panel (todo, files, heal, budget), then four facts.
-2. **What it does**: capability tiles, each a dotted media panel with the caption underneath, on a 7/5, 4/8, 4/4/4, 7/5, 7/5 grid.
+2. **What it does**: capability tiles, each a clean media panel with the caption underneath, on a 7/5, 4/8, 4/4/4, 7/5, 7/5 grid.
 3. **Self-healing**: centered head over the L0-L5 ladder, with a scroll-linked orange line.
 4. **Sleep cycle**: six steps in a hairline grid.
 5. **See it run**: the real TUI demo in a shell.

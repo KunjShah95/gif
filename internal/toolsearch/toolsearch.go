@@ -497,9 +497,10 @@ func (ix *Index) SetEmbedder(ctx context.Context, e Embedder) error {
 	if e == nil || len(ix.schemas) == 0 {
 		return nil
 	}
-	// Disk cache (issue #44): keyed by embedder model + schema hash. A hit
-	// skips every schema embed call; query embeds still happen per search.
-	if modelID := modelIDof(e); modelID != "" {
+	// Disk cache (issues #44/#71): keyed by endpoint-aware embedder
+	// identity + schema hash. A hit skips every schema embed call; query
+	// embeds still happen per search.
+	if modelID := embedderID(e); modelID != "" {
 		dir := embedCacheDir()
 		key := schemasKey(modelID, ix.schemas)
 		if vecs, ok := loadVecCache(dir, modelID, key, len(ix.schemas)); ok {

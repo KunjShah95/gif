@@ -13,7 +13,6 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -39,6 +38,14 @@ type OllamaEmbedder struct {
 }
 
 func (e *OllamaEmbedder) Model() string { return e.ModelID }
+
+// Endpoint() is the normalized embedder base URL (issue #71): the same model
+// name served from a different endpoint must not share cache entries.
+func (e *OllamaEmbedder) Endpoint() string {
+	base := strings.TrimRight(e.BaseURL, "/")
+	base = strings.TrimSuffix(base, "/v1")
+	return strings.TrimRight(base, "/")
+}
 
 func (e *OllamaEmbedder) client() *http.Client {
 	if e.Client != nil {
@@ -168,22 +175,33 @@ func (ix *Index) embedFiles(ctx context.Context, emb Embedder) error {
 	if limit := maxEmbedFiles(); limit > 0 && len(paths) > limit {
 		paths = paths[:limit]
 	}
-	const batch = 16
+	// Incremental reuse (issue #81): paths whose cached vector is still
+	// valid (same embed model, unchanged file entry carried by Build)
+	// are not re-embedded; only missing/changed files cost embed calls.
 	vecs := make(map[string][]float32, len(paths))
-	for start := 0; start < len(paths); start += batch {
+	var missing []string
+	for _, p := range paths {
+		if v, ok := ix.reuseEmbeddings[p]; ok && len(v) > 0 {
+			vecs[p] = v
+		} else {
+			missing = append(missing, p)
+		}
+	}
+	const batch = 16
+	for start := 0; start < len(missing); start += batch {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		end := min(start+batch, len(paths))
+		end := min(start+batch, len(missing))
 		texts := make([]string, 0, end-start)
-		for _, p := range paths[start:end] {
+		for _, p := range missing[start:end] {
 			texts = append(texts, ix.fileSummary(p))
 		}
 		got, err := emb.Embed(ctx, texts)
 		if err != nil {
 			return err
 		}
-		for i, p := range paths[start:end] {
+		for i, p := range missing[start:end] {
 			vecs[p] = normalize(got[i])
 		}
 	}
@@ -199,10 +217,10 @@ func (ix *Index) fileSummary(rel string) string {
 	for _, s := range f.Symbols {
 		b.WriteString(" " + s.Kind + " " + s.Name)
 	}
-	data, err := os.ReadFile(filepath.Join(ix.Root, rel))
+	textData, err := ix.readRel(rel)
 	if err == nil {
 		b.WriteString("\n")
-		text := string(data)
+		text := textData
 		if len(text) > 1500 {
 			text = text[:1500]
 		}

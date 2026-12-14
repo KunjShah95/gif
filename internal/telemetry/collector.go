@@ -85,6 +85,7 @@ type runState struct {
 	tools     map[string]int64
 	decisions map[string]int64
 	seq       int
+	flushed   int // spans[:flushed] already exported by Flush (issue #70)
 }
 
 func (r *runState) nextSpanID() string {
@@ -101,7 +102,9 @@ type Collector struct {
 	exporter Exporter
 	mu       sync.Mutex
 	runs     map[string]*runState
+	links    map[string]string // child runID -> parent runID (one trace tree, issue #70)
 	closed   bool
+	stop     chan struct{}
 }
 
 // NewCollector creates a collector with an explicit exporter.
@@ -109,7 +112,38 @@ func NewCollector(cfg Config, exp Exporter) *Collector {
 	if exp == nil {
 		exp = NopExporter{}
 	}
-	return &Collector{cfg: cfg.withDefaults(), exporter: exp, runs: map[string]*runState{}}
+	c := &Collector{cfg: cfg.withDefaults(), exporter: exp, runs: map[string]*runState{}, links: map[string]string{}}
+	if c.cfg.FlushInterval > 0 {
+		c.stop = make(chan struct{})
+		go func(stop chan struct{}, interval time.Duration) {
+			t := time.NewTicker(interval)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					_ = c.Flush()
+				case <-stop:
+					return
+				}
+			}
+		}(c.stop, c.cfg.FlushInterval)
+	}
+	return c
+}
+
+// LinkChildRun makes child a child of parent in the same trace (issue #70):
+// coord/subagent runs share the coordinator's trace instead of starting a
+// fresh one per run. Call before the child's first event.
+func (c *Collector) LinkChildRun(childID, parentID string) {
+	if c == nil || childID == "" || parentID == "" || childID == parentID {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.links == nil {
+		c.links = map[string]string{}
+	}
+	c.links[childID] = parentID
 }
 
 // NewFromConfig returns a collector for cfg, or nil when telemetry is off.
@@ -135,15 +169,32 @@ func (c *Collector) runLocked(runID string, now time.Time) *runState {
 		start: now, turnSpans: map[int]string{},
 		tools: map[string]int64{}, decisions: map[string]int64{},
 	}
+	attrs := []attribute{
+		strAttr("gif.run_id", runID),
+		strAttr("service.name", "gif"),
+		strAttr("service.version", serviceVersion()),
+	}
+	if c.cfg.Provider != "" {
+		attrs = append(attrs, strAttr("gen_ai.provider.name", c.cfg.Provider))
+	}
+	if c.cfg.Model != "" {
+		attrs = append(attrs, strAttr("gen_ai.response.model", c.cfg.Model))
+	}
+	root := span{
+		TraceID: r.traceID, Name: "gif.run", Kind: 1,
+		StartTimeUnixNano: nano(now), Attributes: attrs,
+	}
+	// Child runs (coord/subagents) join the parent's trace (issue #70).
+	if parentID, linked := c.links[runID]; linked && parentID != runID {
+		parent := c.runLocked(parentID, now)
+		r.traceID = parent.traceID
+		root.ParentSpanID = parent.runSpanID
+		root.Attributes = append(root.Attributes, strAttr("gif.parent_run_id", parentID))
+	}
 	r.runSpanID = r.nextSpanID()
-	r.spans = append(r.spans, span{
-		TraceID: r.traceID, SpanID: r.runSpanID, Name: "gif.run", Kind: 1,
-		StartTimeUnixNano: nano(now), Attributes: []attribute{
-			strAttr("gif.run_id", runID),
-			strAttr("service.name", "gif"),
-			strAttr("service.version", serviceVersion()),
-		},
-	})
+	root.TraceID = r.traceID
+	root.SpanID = r.runSpanID
+	r.spans = append(r.spans, root)
 	c.runs[runID] = r
 	return r
 }
@@ -221,6 +272,12 @@ func (c *Collector) OnEvent(runID, kind string, p map[string]any) {
 			strAttr("gif.prefix_hash", str(p["prefix"])),
 			intAttr("llm.duration_ms", int64(num(p["duration_ms"]))),
 		}
+		if c.cfg.Provider != "" {
+			attrs = append(attrs, strAttr("gen_ai.provider.name", c.cfg.Provider))
+		}
+		if c.cfg.Model != "" {
+			attrs = append(attrs, strAttr("gen_ai.response.model", c.cfg.Model))
+		}
 		if a, ok := c.contentAttr("gen_ai.completion", str(p["text"])); ok {
 			attrs = append(attrs, a)
 		}
@@ -232,6 +289,24 @@ func (c *Collector) OnEvent(runID, kind string, p map[string]any) {
 		}
 		r.spans = append(r.spans, sp)
 		r.turnSpans[turn] = sp.SpanID
+	case "llm_error":
+		// Error spans (issue #70): an llm_error must not vanish, and must
+		// not look like a successful turn. Status code 2 = OTLP Error.
+		turn := int(num(p["turn"]))
+		msg := errorMessage(str(p["error"]))
+		r.spans = append(r.spans, span{
+			TraceID: r.traceID, SpanID: r.nextSpanID(), ParentSpanID: r.turnSpans[turn],
+			Name: "gif.llm.error", Kind: 3,
+			StartTimeUnixNano: nano(now), EndTimeUnixNano: nano(now),
+			Attributes: []attribute{
+				intAttr("gif.turn", int64(turn)),
+				strAttr("error.type", "llm_error"),
+			},
+			Status: spanStatus{Code: 2, Message: msg},
+		})
+		if r.turnSpans[turn] == "" {
+			r.spans[len(r.spans)-1].ParentSpanID = r.runSpanID
+		}
 	case "tool":
 		tool := str(p["tool"])
 		r.tools[tool]++
@@ -249,11 +324,16 @@ func (c *Collector) OnEvent(runID, kind string, p map[string]any) {
 		if a, ok := c.contentAttr("gen_ai.tool.result", str(p["result"])); ok {
 			attrs = append(attrs, a)
 		}
+		status := spanStatus{Code: 1}
+		if failed, why := toolFailure(p); failed {
+			status = spanStatus{Code: 2, Message: errorMessage(why)}
+			attrs = append(attrs, strAttr("error.type", "tool_error"))
+		}
 		r.spans = append(r.spans, span{
 			TraceID: r.traceID, SpanID: r.nextSpanID(), ParentSpanID: r.turnSpans[turn],
 			Name: "gif.tool " + tool, Kind: 1,
 			StartTimeUnixNano: nano(start), EndTimeUnixNano: nano(now),
-			Attributes: attrs, Status: spanStatus{Code: 1},
+			Attributes: attrs, Status: status,
 		})
 	}
 }
@@ -275,6 +355,86 @@ func (c *Collector) RecordDecision(runID, tool, decision string) {
 	r.decisions[tool+"="+decision]++
 }
 
+// errorMessage bounds and redacts an error string for a span status
+// (always redacted, even without content opt-in: errors can carry URLs
+// with keys, paths and provider payloads).
+func errorMessage(s string) string {
+	s = strings.TrimSpace(guard.RedactString(s))
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len(s) > 300 {
+		s = s[:300] + "...[truncated]"
+	}
+	return s
+}
+
+// toolFailure reports whether a tool event represents a failed call
+// (issue #70): explicit error flag, or the result shapes the loop/policy
+// layer produces for failures.
+func toolFailure(p map[string]any) (bool, string) {
+	if p["error"] == true {
+		return true, str(p["result"])
+	}
+	result := str(p["result"])
+	low := strings.ToLower(strings.TrimSpace(result))
+	if strings.HasPrefix(low, "tool error") || strings.HasPrefix(low, "policy denied") || strings.HasPrefix(low, "policy:") || strings.HasPrefix(low, "blocked by") {
+		return true, result
+	}
+	return false, ""
+}
+
+// Flush exports spans recorded since the last flush/close for every run,
+// without closing the collector: long runs survive a crash instead of
+// losing everything at Close (issue #70). Metrics are exported at Close.
+func (c *Collector) Flush() error {
+	if c == nil {
+		return nil
+	}
+	type snapshot struct {
+		r     *runState
+		spans []span
+		from  int
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	var snaps []snapshot
+	for _, r := range c.runs {
+		spans := append([]span{}, r.spans...)
+		from := r.flushed
+		if from > len(spans) {
+			from = len(spans)
+		}
+		snaps = append(snaps, snapshot{r, spans, from})
+	}
+	c.mu.Unlock()
+	var firstErr error
+	for _, sn := range snaps {
+		payload, err := spansPayload(sn.r, sn.spans, sn.from)
+		if err == nil {
+			err = c.exporter.Export(context.Background(), payload, nil)
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+			continue
+		}
+		c.mu.Lock()
+		if sn.from == len(sn.spans) && sn.r.flushed < len(sn.spans) {
+			sn.r.flushed = len(sn.spans)
+		} else if sn.r.flushed < len(sn.spans) && len(sn.spans) > sn.r.flushed {
+			// Advance only past what this snapshot exported.
+			if len(sn.spans) > sn.r.flushed {
+				sn.r.flushed = len(sn.spans)
+			}
+		}
+		c.mu.Unlock()
+	}
+	return firstErr
+}
+
 // Close flushes every run's spans+metrics and stops recording. Export
 // failures are returned, never fatal to the caller (cmd/gif logs them).
 func (c *Collector) Close() error {
@@ -287,13 +447,17 @@ func (c *Collector) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.stop != nil {
+		close(c.stop)
+		c.stop = nil
+	}
 	runs := c.runs
 	c.runs = map[string]*runState{}
 	c.mu.Unlock()
 
 	var firstErr error
 	for _, r := range runs {
-		traces, err := r.tracesJSON()
+		traces, err := r.tracesJSONRange(r.flushed)
 		if err == nil {
 			var metrics []byte
 			metrics, err = r.metricsJSON()
@@ -308,12 +472,29 @@ func (c *Collector) Close() error {
 	return firstErr
 }
 
-func (r *runState) tracesJSON() ([]byte, error) {
-	spans := append([]span{}, r.spans...)
-	if len(spans) > 0 {
-		spans[0].EndTimeUnixNano = nano(r.end)
-		if spans[0].Status.Code == 0 {
-			spans[0].Status.Code = 1
+func (r *runState) tracesJSON() ([]byte, error) { return r.tracesJSONRange(0) }
+
+// tracesJSONRange renders the root span plus spans[from:] (from<=1 renders
+// everything; from>=len renders the root alone as a final heartbeat).
+func (r *runState) tracesJSONRange(from int) ([]byte, error) {
+	return spansPayload(r, append([]span{}, r.spans...), from)
+}
+
+func spansPayload(r *runState, all []span, from int) ([]byte, error) {
+	var spans []span
+	if len(all) > 0 {
+		root := all[0]
+		root.EndTimeUnixNano = nano(r.end)
+		if root.Status.Code == 0 {
+			root.Status.Code = 1
+		}
+		spans = append(spans, root)
+		start := from
+		if start < 1 {
+			start = 1
+		}
+		if start < len(all) {
+			spans = append(spans, all[start:]...)
 		}
 	}
 	payload := map[string]any{

@@ -12,7 +12,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KunjShah95/gif/internal/llm"
 )
@@ -36,6 +39,104 @@ func modelIDof(e Embedder) string {
 		return strings.TrimSpace(m.Model())
 	}
 	return ""
+}
+
+// embedderID is the endpoint-aware cache identity (issue #71): model name
+// PLUS the embedder's base URL when it exposes one (rag.OllamaEmbedder via
+// Endpoint(), or any embedder with a BaseURL() string method). The same
+// model name on a different hosted endpoint therefore gets a different
+// cache key and filename family.
+func embedderID(e Embedder) string {
+	model := modelIDof(e)
+	if model == "" {
+		return ""
+	}
+	endpoint := ""
+	if ep, ok := e.(interface{ Endpoint() string }); ok {
+		endpoint = strings.TrimSpace(ep.Endpoint())
+	}
+	if endpoint == "" {
+		if bp, ok := e.(interface{ BaseURL() string }); ok {
+			endpoint = strings.TrimSpace(bp.BaseURL())
+		}
+	}
+	endpoint = strings.TrimRight(endpoint, "/")
+	endpoint = strings.TrimSuffix(endpoint, "/v1")
+	if endpoint == "" {
+		return model
+	}
+	return model + "|" + endpoint
+}
+
+// Cache eviction bounds (issue #71). Package vars so tests can shrink them;
+// GIF_TOOLSEARCH_CACHE_MAX / _MAX_AGE_DAYS override at runtime.
+var (
+	vecCacheMaxEntries = 64
+	vecCacheMaxAge     = 90 * 24 * time.Hour
+)
+
+func vecCacheLimits() (int, time.Duration) {
+	maxEntries, maxAge := vecCacheMaxEntries, vecCacheMaxAge
+	if v := strings.TrimSpace(os.Getenv("GIF_TOOLSEARCH_CACHE_MAX")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxEntries = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("GIF_TOOLSEARCH_CACHE_MAX_AGE_DAYS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxAge = time.Duration(n) * 24 * time.Hour
+		}
+	}
+	return maxEntries, maxAge
+}
+
+// pruneVecCache enforces the entry-count and age caps (issue #71): oldest
+// cache files go first. Best-effort -- cache maintenance never fails a run.
+func pruneVecCache(dir string) {
+	maxEntries, maxAge := vecCacheLimits()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type cand struct {
+		path string
+		mod  time.Time
+	}
+	var cands []cand
+	now := time.Now()
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+			continue
+		}
+		cands = append(cands, cand{filepath.Join(dir, e.Name()), info.ModTime()})
+	}
+	if maxEntries <= 0 || len(cands) <= maxEntries {
+		return
+	}
+	sort.Slice(cands, func(i, j int) bool { return cands[i].mod.Before(cands[j].mod) })
+	for _, c := range cands[:len(cands)-maxEntries] {
+		_ = os.Remove(c.path)
+	}
+}
+
+// replaceFile atomically replaces dest with tmp where the OS allows it, and
+// degrades to remove-then-rename on Windows (where Rename onto an existing
+// file fails). Concurrent writers use unique temp names (CreateTemp), so an
+// interleaved replace can at worst drop to a fresh rename -- never corrupt.
+func replaceFile(tmp, dest string) error {
+	if err := os.Rename(tmp, dest); err == nil {
+		return nil
+	}
+	_ = os.Remove(dest)
+	return os.Rename(tmp, dest)
 }
 
 // schemasKey hashes the embedder model plus every schema's embedded text,
@@ -110,5 +211,9 @@ func storeVecCache(dir, modelID, key string, vecs [][]float32) {
 		_ = os.Remove(tmp.Name())
 		return
 	}
-	_ = os.Rename(tmp.Name(), cachePath(dir, modelID, key))
+	if err := replaceFile(tmp.Name(), cachePath(dir, modelID, key)); err != nil {
+		_ = os.Remove(tmp.Name())
+		return
+	}
+	pruneVecCache(dir)
 }

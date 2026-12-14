@@ -1001,3 +1001,81 @@ func TestFanOutMergesInInputOrderBounded(t *testing.T) {
 		}
 	}
 }
+
+// fanFailModel: input-one finishes fast; every other subagent blocks until
+// its task context is cancelled (issue #69 test rig).
+type fanFailModel struct {
+	mu     sync.Mutex
+	reqs   []llm.Request
+	coordQ []llm.ToolCall
+	turn   int
+}
+
+func (m *fanFailModel) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	m.mu.Lock()
+	m.reqs = append(m.reqs, req)
+	m.mu.Unlock()
+	if strings.Contains(req.System, "task session delegated") {
+		brief := ""
+		if len(req.Messages) > 0 {
+			brief = req.Messages[0].Content
+		}
+		if strings.Contains(brief, "input-one") {
+			return llm.Response{Text: "output-one"}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return llm.Response{}, ctx.Err()
+		case <-time.After(30 * time.Second):
+			return llm.Response{Text: "output-late"}, nil
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.turn < len(m.coordQ) {
+		call := m.coordQ[m.turn]
+		m.turn++
+		return llm.Response{ToolCalls: []llm.ToolCall{call}}, nil
+	}
+	return llm.Response{Text: "coordinator done"}, nil
+}
+
+func TestFanOutWaitTimeoutCancelsSiblingsAndKeepsFinished(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	st, _ := store.Open(ws)
+	id, _ := st.NewRun("fan-fail")
+	fm := &fanFailModel{coordQ: []llm.ToolCall{jc("fan_out", map[string]any{
+		"brief_template": "Report on input-{}",
+		"inputs":         []string{"one", "two", "three"},
+		"title":          "fan",
+		"wait_seconds":   5, // generous under full-suite load; siblings block on ctx regardless
+	})}}
+	res, err := runAgent(context.Background(), runConfig{
+		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true,
+	}, fm, "orchestrate")
+	if err != nil || res.Status != "done" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	var joined string
+	for _, r := range fm.reqs {
+		if strings.Contains(r.System, "task session delegated") {
+			continue
+		}
+		for _, msg := range r.Messages {
+			joined += msg.Content + "\n"
+		}
+	}
+	if !strings.Contains(joined, "output-one") {
+		t.Fatalf("finished sibling report must survive a fan_out wait failure:\n%s", joined)
+	}
+	if !strings.Contains(joined, "fan_out note") {
+		t.Fatalf("merged report must carry a fan_out failure note:\n%s", joined)
+	}
+	if strings.Contains(joined, "output-late") {
+		t.Fatalf("cancelled siblings must not produce late output:\n%s", joined)
+	}
+	// Cancelled sibling goroutines may still be writing their final
+	// events; let them settle so TempDir cleanup does not race them.
+	time.Sleep(2 * time.Second)
+}

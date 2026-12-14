@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type parsedSpan struct {
@@ -16,7 +18,11 @@ type parsedSpan struct {
 	SpanID       string `json:"spanId"`
 	ParentSpanID string `json:"parentSpanId"`
 	Name         string `json:"name"`
-	Attributes   []struct {
+	Status       struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	} `json:"status"`
+	Attributes []struct {
 		Key   string         `json:"key"`
 		Value map[string]any `json:"value"`
 	} `json:"attributes"`
@@ -173,5 +179,129 @@ func TestHTTPExporterShape(t *testing.T) {
 	env := FromEnv()
 	if !env.Enabled() || !env.IncludeContent {
 		t.Fatalf("FromEnv = %+v", env)
+	}
+}
+
+func TestErrorSpansForLLMAndToolFailures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "otlp.jsonl")
+	c := NewCollector(Config{Exporter: "file", Provider: "ollama", Model: "qwen-test"}, &FileExporter{Path: path})
+	feed(c)
+	c.OnEvent("run-1", "llm_error", map[string]any{"turn": 2, "error": "provider exploded sk-secretkey999"})
+	c.OnEvent("run-1", "tool", map[string]any{
+		"turn": 2, "tool": "run_command", "args": `{"command":"false"}`,
+		"result": "tool error: exit 1", "duration_ms": int64(1),
+	})
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	spans, _ := readExported(t, path)
+	byName := map[string]parsedSpan{}
+	for _, s := range spans {
+		byName[s.Name] = s
+	}
+	llmErr, ok := byName["gif.llm.error"]
+	if !ok || llmErr.Status.Code != 2 {
+		t.Fatalf("llm_error span = %+v ok=%v, want Status code 2", llmErr, ok)
+	}
+	toolSpan, ok := byName["gif.tool run_command"]
+	if !ok || toolSpan.Status.Code != 2 {
+		t.Fatalf("failed tool span = %+v ok=%v, want Status code 2", toolSpan, ok)
+	}
+	if got := attrStr(spans[0], "gen_ai.provider.name"); got != "ollama" {
+		t.Fatalf("run provider attr = %q, want ollama", got)
+	}
+	if got := attrStr(spans[0], "gen_ai.response.model"); got != "qwen-test" {
+		t.Fatalf("run model attr = %q, want qwen-test", got)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "sk-secretkey999") {
+		t.Fatalf("error status message must be redacted: %s", raw)
+	}
+}
+
+func TestHTTPExporterRetries503ThenSucceeds(t *testing.T) {
+	oldBase := httpRetryBase
+	httpRetryBase = time.Millisecond
+	defer func() { httpRetryBase = oldBase }()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	h := &HTTPExporter{Endpoint: srv.URL, Client: srv.Client()}
+	if err := h.Export(context.Background(), []byte(`{}`), nil); err != nil {
+		t.Fatalf("export must succeed after retrying 503s: %v", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("attempts = %d, want 3 (2x503 then success)", got)
+	}
+}
+
+func TestChildRunJoinsParentTrace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "otlp.jsonl")
+	c := NewCollector(Config{Exporter: "file"}, &FileExporter{Path: path})
+	c.OnEvent("parent-run", "system", map[string]any{"task": "parent"})
+	c.LinkChildRun("child-run", "parent-run")
+	c.OnEvent("child-run", "llm", map[string]any{"turn": 1, "duration_ms": int64(1)})
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Two runs exported (one traces line per run): collect all spans.
+	data, _ := os.ReadFile(path)
+	var all []parsedSpan
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var traces struct {
+			ResourceSpans []struct {
+				ScopeSpans []struct {
+					Spans []parsedSpan `json:"spans"`
+				} `json:"scopeSpans"`
+			} `json:"resourceSpans"`
+		}
+		if err := json.Unmarshal([]byte(line), &traces); err != nil {
+			continue // metrics line
+		}
+		for _, rs := range traces.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				all = append(all, ss.Spans...)
+			}
+		}
+	}
+	var parentRoot, childRoot *parsedSpan
+	for i := range all {
+		if all[i].Name == "gif.run" && attrStr(all[i], "gif.run_id") == "parent-run" {
+			parentRoot = &all[i]
+		}
+		if all[i].Name == "gif.run" && attrStr(all[i], "gif.run_id") == "child-run" {
+			childRoot = &all[i]
+		}
+	}
+	if parentRoot == nil || childRoot == nil {
+		t.Fatalf("missing run roots in %+v", all)
+	}
+	if childRoot.TraceID != parentRoot.TraceID {
+		t.Fatalf("child trace %q != parent trace %q (issue #70: one trace tree)", childRoot.TraceID, parentRoot.TraceID)
+	}
+	if childRoot.ParentSpanID != parentRoot.SpanID {
+		t.Fatalf("child root parent = %q, want parent run span %q", childRoot.ParentSpanID, parentRoot.SpanID)
+	}
+}
+
+func TestFlushExportsSpansBeforeClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "otlp.jsonl")
+	c := NewCollector(Config{Exporter: "file"}, &FileExporter{Path: path})
+	feed(c)
+	if err := c.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "gif.run") {
+		t.Fatalf("flush must export spans before Close: %v %q", err, data)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

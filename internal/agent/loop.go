@@ -80,6 +80,14 @@ type Options struct {
 	NoRetry     bool // no transient-error retries in completeWithRetry
 	NoLoopBlock bool // repeated identical calls warn+execute instead of blocking
 	NoDetail    bool // checker pass/fail only; output not fed back to the model
+	// Healing L2-L4 (issue #77): bounded critic/reflection turn on repeated
+	// checker/tool failure, and a stall detector (no new tool-result
+	// information for 4 turns -> intervention). Distinct from the post-run
+	// learn reflection in internal/learn.
+	NoHealReflect bool
+	// ReflectClient, when set, takes critic calls instead of the main
+	// client (the configured summarise/reflect role model, issue #82).
+	ReflectClient llm.Client
 	// OnDelta, when set, streams content fragments from providers that
 	// implement llm.StreamingClient (TUI transcript). Display only: the
 	// final llm event is what gets recorded.
@@ -143,7 +151,37 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	cumCostUSD := 0.0
 	costWarned := false
 	blocked := map[string]int{} // call-hash -> last turn it stays blocked
+	// Healing L2-L4 state (issue #77).
+	checkerFailStreak, toolFailStreak := 0, 0
+	checkerFailsTotal := 0
+	reflectionsUsed := 0
+	stallStreak := 0
+	seenResults := map[string]bool{}
 	for turn := 1; turn <= budget.MaxTurns; turn++ {
+		// Critic turn (L2): repeated checker/tool failure earns ONE bounded
+		// reflection (at most 3 per run) whose advice becomes the next
+		// attempt's instruction, instead of blindly retrying the same way.
+		// Guards: a real checker must have failed this run (tool errors
+		// alone are already fed back verbatim), and a scripted Fake main
+		// client without a separate reflect client is left alone ? a
+		// critic call would silently consume its fixed script.
+		_, mainIsFake := client.(*llm.Fake)
+		if !opts.NoHealReflect && reflectionsUsed < 3 && turn > 1 && checkerFailsTotal > 0 && (checkerFailStreak >= 2 || toolFailStreak >= 2) && (!mainIsFake || opts.ReflectClient != nil) {
+			reflectionsUsed++
+			opts.emit("heal", map[string]any{"turn": turn, "action": "critic_reflect", "attempt": reflectionsUsed, "checker_streak": checkerFailStreak, "tool_streak": toolFailStreak})
+			critic := client
+			if opts.ReflectClient != nil {
+				critic = opts.ReflectClient
+			}
+			criticMsgs := append(append([]llm.Message{}, msgs...), llm.Message{Role: "user", Content: criticPrompt(checkerFailStreak, toolFailStreak)})
+			if cresp, cerr := critic.Complete(ctx, llm.Request{System: criticSystem, Messages: criticMsgs, Tools: opts.Tools}); cerr == nil && strings.TrimSpace(cresp.Text) != "" {
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: "Critic reflection (revised approach ? follow it):\n" + strings.TrimSpace(cresp.Text)})
+				opts.emit("heal", map[string]any{"turn": turn, "action": "critic_advice", "attempt": reflectionsUsed, "text": truncateStr(cresp.Text, 500)})
+			} else if cerr != nil {
+				opts.emit("heal", map[string]any{"turn": turn, "action": "critic_failed", "attempt": reflectionsUsed, "error": cerr.Error()})
+			}
+			checkerFailStreak, toolFailStreak = 0, 0
+		}
 		if opts.Inbox != nil {
 			for _, note := range opts.Inbox() {
 				msgs = append(msgs, llm.Message{Role: "user", Content: "Message from the coordinator (follow it; it supersedes earlier instructions where they conflict): " + note})
@@ -191,6 +229,10 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		}
 		if len(resp.ToolCalls) == 0 {
 			passed, detail := check()
+			if !passed {
+				checkerFailStreak++
+				checkerFailsTotal++
+			}
 			if passed {
 				return Result{Status: StatusDone, Turns: turn, Final: resp.Text}, nil
 			}
@@ -296,16 +338,47 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		// the model never sees what it did and strict APIs reject the tool
 		// results that follow.
 		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls})
+		turnUseful, turnFailed := false, false
 		for i, call := range resp.ToolCalls {
 			out := actions[i].out
 			if actions[i].run && !parallel {
 				out = runCall(i, call)
+			}
+			if actions[i].run {
+				// New information = a tool result never seen this run
+				// (issue #77 stall detection). Different-but-useless
+				// calls returning identical output do not count.
+				h := resultHash(out)
+				if !seenResults[h] {
+					seenResults[h] = true
+					turnUseful = true
+				}
+				if strings.HasPrefix(out, "tool error") || strings.HasPrefix(out, "policy denied") {
+					turnFailed = true
+				}
 			}
 			if len(out) > 10000 {
 				out = out[:10000] + "...[truncated]"
 			}
 			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out, "duration_ms": toolDurMs[i]})
 			msgs = append(msgs, llm.Message{Role: "tool", Content: out, ToolCallID: call.ID})
+		}
+		if turnFailed {
+			toolFailStreak++
+		} else {
+			toolFailStreak = 0
+		}
+		if !opts.NoHealReflect {
+			if turnUseful {
+				stallStreak = 0
+			} else if len(resp.ToolCalls) > 0 {
+				stallStreak++
+				if stallStreak >= 4 {
+					opts.emit("heal", map[string]any{"turn": turn, "action": "stall_detected", "streak": stallStreak})
+					msgs = append(msgs, llm.Message{Role: "user", Content: "STALL DETECTED: your last 4 tool turns produced no new information (identical results). Stop repeating variations of the same exploration. Re-plan now: choose a materially different strategy ? edit the most likely file, run the checker, or search for the exact symbol ? and do not re-read files you have already seen."})
+					stallStreak = 0
+				}
+			}
 		}
 		msgs = pruneOldToolOutputs(msgs, opts, turn)
 		msgs = maybeCompact(msgs, opts, turn)
@@ -506,4 +579,17 @@ func prefixHash(system string, tools []llm.ToolSchema) string {
 		h.Write(t.Parameters)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// criticSystem/criticPrompt bound the in-loop reflection turn (L2, issue
+// #77): diagnose the repeated failure and propose ONE revised approach.
+const criticSystem = "You are the reflection step of a coding agent, acting as an in-loop critic for a coding agent that keeps failing. Reply with ONLY a concise revised approach: the most likely root cause (one line), then the single next concrete action that differs from what was tried (files, command or strategy). No tools, no preamble."
+
+func criticPrompt(checkerStreak, toolStreak int) string {
+	return fmt.Sprintf("The agent has failed repeatedly (checker failures in a row: %d, tool-error turns in a row: %d). Review the conversation above and give the revised approach now.", checkerStreak, toolStreak)
+}
+
+func resultHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:8])
 }

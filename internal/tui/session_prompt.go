@@ -412,6 +412,20 @@ func (m *Model) promptEnter() (tea.Model, tea.Cmd) {
 	if m.acceptMention() {
 		return *m, nil // first Enter completes the @mention; second submits
 	}
+	if m.permsAddKind != "" {
+		// Composing a new rule from the permissions panel (issue #72):
+		// the prompt text IS the rule; save it, then re-open the panel.
+		kind := m.permsAddKind
+		m.permsAddKind = ""
+		m.prompt.SetValue("")
+		m.syncPromptHeight()
+		if PermissionsHandler != nil {
+			if _, err := PermissionsHandler(kind + " " + v); err != nil {
+				return *m, m.showToast(truncate(err.Error(), 120), true)
+			}
+		}
+		return *m, m.openPermissionsDialog()
+	}
 	// Record history (skip consecutive duplicates).
 	if len(m.history) == 0 || m.history[len(m.history)-1] != v {
 		m.history = append(m.history, v)

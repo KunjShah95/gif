@@ -96,7 +96,15 @@ func anthropicMessages(msgs []Message) []anthMessage {
 					if c == "" {
 						c = "(no output)"
 					}
-					results = append(results, anthBlock{"type": "tool_result", "tool_use_id": tm.ToolCallID, "content": c})
+					var content any = c
+					if len(tm.Images) > 0 {
+						parts := []anthBlock{{"type": "text", "text": c}}
+						for _, im := range tm.Images {
+							parts = append(parts, anthImage(im))
+						}
+						content = parts
+					}
+					results = append(results, anthBlock{"type": "tool_result", "tool_use_id": tm.ToolCallID, "content": content})
 				} else {
 					extra = append(extra, text(tm.Content)...)
 				}
@@ -543,4 +551,12 @@ func anthropicEffort(model, level string) string {
 		return "xhigh"
 	}
 	return ""
+}
+
+func anthImage(im Image) anthBlock {
+	mt := im.MediaType
+	if mt == "" {
+		mt = "image/png"
+	}
+	return anthBlock{"type": "image", "source": map[string]any{"type": "base64", "media_type": mt, "data": im.DataB64}}
 }

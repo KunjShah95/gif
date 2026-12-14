@@ -105,3 +105,50 @@ func TestUserInboxSteersRun(t *testing.T) {
 		t.Fatalf("steer not delivered: %+v", c.req.Messages)
 	}
 }
+
+func TestImageToolResultAttachedAndReadFileNotCut(t *testing.T) {
+	big := strings.Repeat("a", 20000)
+	f := &scriptClient{script: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{ID: "1", Name: "read_file", Args: []byte(`{"path":"p.png"}`)}, {ID: "2", Name: "read_file", Args: []byte(`{"path":"big"}`)}}},
+		{Text: "done"},
+	}}
+	var got []llm.Message
+	tool := func(_ context.Context, c llm.ToolCall) (string, error) {
+		if strings.Contains(string(c.Args), "png") {
+			return llm.EncodeImageResult("[image p.png attached]", llm.Image{MediaType: "image/png", DataB64: strings.Repeat("Q", 30000)}), nil
+		}
+		return big, nil
+	}
+	_, _ = RunWithOptions(context.Background(), f, "t", Budget{MaxTurns: 3}, Options{Tool: tool, OnEvent: func(string, map[string]any) {}, History: nil})
+	got = f.last
+	var img, txt *llm.Message
+	for i := range got {
+		if got[i].ToolCallID == "1" {
+			img = &got[i]
+		}
+		if got[i].ToolCallID == "2" {
+			txt = &got[i]
+		}
+	}
+	if img == nil || len(img.Images) != 1 || len(img.Images[0].DataB64) != 30000 || img.Content != "[image p.png attached]" {
+		t.Fatalf("image result not attached intact: %+v", img)
+	}
+	if txt == nil || len(txt.Content) != 20000 {
+		t.Fatalf("read_file output must not be cut at 10000: %d", len(txt.Content))
+	}
+}
+
+type scriptClient struct {
+	script []llm.Response
+	last   []llm.Message
+}
+
+func (c *scriptClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	c.last = req.Messages
+	if len(c.script) == 0 {
+		return llm.Response{Text: "done"}, nil
+	}
+	r := c.script[0]
+	c.script = c.script[1:]
+	return r, nil
+}

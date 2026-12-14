@@ -412,11 +412,19 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 					turnFailed = true
 				}
 			}
-			if len(out) > 10000 {
-				out = out[:10000] + "...[truncated]"
+			var images []llm.Image
+			if note, img, ok := llm.DecodeImageResult(out); ok {
+				out, images = note, []llm.Image{img}
 			}
-			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out, "duration_ms": toolDurMs[i]})
-			msgs = append(msgs, llm.Message{Role: "tool", Content: out, ToolCallID: call.ID})
+			// read_file pages itself (bounded window + continuation hint);
+			// cutting it here would drop the hint the model pages by.
+			if limit := 10000; call.Name != "read_file" && len(out) > limit {
+				out = out[:limit] + "...[truncated]"
+			} else if len(out) > 40000 {
+				out = out[:40000] + "...[truncated]"
+			}
+			opts.emit("tool", map[string]any{"turn": turn, "tool": call.Name, "args": string(call.Args), "result": out, "images": len(images), "duration_ms": toolDurMs[i]})
+			msgs = append(msgs, llm.Message{Role: "tool", Content: out, ToolCallID: call.ID, Images: images})
 		}
 		if turnFailed {
 			toolFailStreak++
@@ -665,7 +673,7 @@ func pruneOldToolOutputs(msgs []llm.Message, opts Options, turn int) []llm.Messa
 		if m.Role != "tool" || strings.HasPrefix(m.Content, prunedMarker) {
 			continue
 		}
-		t := len(m.Content) / 4
+		t := len(m.Content)/4 + len(m.Images)*1000
 		if kept < protect {
 			kept += t
 			continue
@@ -682,6 +690,7 @@ func pruneOldToolOutputs(msgs []llm.Message, opts Options, turn int) []llm.Messa
 	out := append([]llm.Message{}, msgs...)
 	for _, c := range cands {
 		out[c.idx].Content = prunedMarker + firstLineOf(msgs[c.idx].Content) + "]"
+		out[c.idx].Images = nil
 	}
 	opts.emit("heal", map[string]any{"turn": turn, "action": "prune", "pruned": len(cands), "saved_tokens_est": saved})
 	return out

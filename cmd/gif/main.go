@@ -693,6 +693,26 @@ func compactSummarizer(cfg runConfig, client llm.Client) func(context.Context, s
 	return agent.LLMSummarizer(c)
 }
 
+// clientSeesImages decides whether read_file may hand images to the model:
+// GIF_TOOL_IMAGES=on|off overrides; Anthropic models all take images;
+// other providers need a catalog entry marked vision.
+func clientSeesImages(client llm.Client) bool {
+	switch strings.ToLower(os.Getenv("GIF_TOOL_IMAGES")) {
+	case "on", "1", "true":
+		return true
+	case "off", "0", "false":
+		return false
+	}
+	switch c := client.(type) {
+	case *llm.AnthropicClient:
+		return true
+	case *llm.HTTPClient:
+		info, ok := llm.CatalogLookup(c.Provider, c.Model)
+		return ok && info.Vision
+	}
+	return false
+}
+
 func joinNonEmpty(sep string, parts ...string) string {
 	var keep []string
 	for _, p := range parts {
@@ -744,6 +764,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	}
 	reg := tools.NewRegistry(cfg.root)
 	reg.FSRead, reg.FSWrite, reg.Terminal = cfg.fsReadHook, cfg.fsWriteHook, cfg.termHook
+	reg.Vision = clientSeesImages(client)
 	if cfg.sandbox {
 		// HTTP MCP servers cannot be wrapped (they run elsewhere over the
 		// network, which the sandbox forbids anyway): refuse loudly

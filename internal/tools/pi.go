@@ -8,6 +8,7 @@ package tools
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/KunjShah95/gif/internal/guard"
+	"github.com/KunjShah95/gif/internal/llm"
 )
 
 const (
@@ -369,4 +371,41 @@ func boolArg(m map[string]any, keys ...string) bool {
 
 func clampInt(v, lo, hi int) int {
 	return min(max(v, lo), hi)
+}
+
+const maxImageBytes = 5 << 20
+
+func imageMediaType(p string) string {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	}
+	return ""
+}
+
+// readImage returns an image file to a vision model (encoded for the loop
+// to attach), or a short description when the model cannot see images.
+func (r Registry) readImage(abs, rel, mt string) (string, error) {
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !r.Vision {
+		return fmt.Sprintf("[image file %s (%s, %d bytes) — the current model cannot view images]", rel, mt, st.Size()), nil
+	}
+	if st.Size() > maxImageBytes {
+		return fmt.Sprintf("[image file %s is %d bytes, over the %d-byte limit for viewing]", rel, st.Size(), maxImageBytes), nil
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return "", err
+	}
+	note := fmt.Sprintf("[image %s (%s, %d bytes) attached]", rel, mt, len(data))
+	return llm.EncodeImageResult(note, llm.Image{MediaType: mt, DataB64: base64.StdEncoding.EncodeToString(data)}), nil
 }

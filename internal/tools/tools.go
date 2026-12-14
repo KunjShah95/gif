@@ -101,6 +101,9 @@ type Registry struct {
 	// Terminal, when set (and sandbox is off), runs shell commands in the
 	// editor's terminal (ACP terminal/*) instead of a local subprocess.
 	Terminal TerminalRunner
+	// Vision lets read_file return image files to the model (the client
+	// model accepts images). Off: images are described, not sent.
+	Vision bool
 }
 
 // FSReader reads a file's text (editor-backed in ACP mode).
@@ -287,6 +290,9 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
 			return "", err
+		}
+		if mt := imageMediaType(abs); mt != "" {
+			return r.readImage(abs, strArg(m, "path", "file"), mt)
 		}
 		data, err := r.readText(ctx, abs)
 		if err != nil {

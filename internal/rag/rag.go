@@ -14,6 +14,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -35,10 +36,15 @@ type FileIdx struct {
 	Hash    string   `json:"hash"`
 	Symbols []Symbol `json:"symbols,omitempty"`
 	Imports []string `json:"imports,omitempty"`
+	// Refs are the lowercased identifier names this file references
+	// (issue #80, GraphRAG-lite edges): used for one-hop neighbour
+	// expansion from top hits to importers/referenced-symbol files.
+	Refs []string `json:"refs,omitempty"`
 }
 
 type Index struct {
 	Root    string              `json:"root"`
+	Module  string              `json:"module,omitempty"` // go.mod module path (import matching, issue #80)
 	Files   map[string]FileIdx  `json:"files"`
 	BySym   map[string][]Symbol `json:"-"`
 	Skipped int                 `json:"skipped"`
@@ -52,6 +58,9 @@ type Index struct {
 	lspMu       sync.Mutex          `json:"-"`
 	lspCache    map[string][]Symbol `json:"-"`
 	lspDisabled bool                `json:"-"`
+	// reuseEmbeddings carries hash-valid cached vectors into embedFiles
+	// during an incremental build (issue #81); never serialized.
+	reuseEmbeddings map[string][]float32 `json:"-"`
 }
 
 var skipDirs = map[string]bool{".git": true, ".gif": true, "vendor": true, "node_modules": true, "target": true, "dist": true, "build": true}
@@ -83,8 +92,25 @@ func BuildWithEmbedder(root string, emb Embedder) (*Index, error) {
 }
 
 // BuildWithEmbedderContext is BuildWithEmbedder with a caller context.
+//
+// Incremental builds (issue #81): when <root>/.gif/index.json from a
+// previous build exists, entries whose content hash still matches are
+// reused (symbols/imports) and their embeddings are reused when the embed
+// model is unchanged, so a steady-state build makes zero embed calls and
+// a one-file change re-embeds exactly that file. A corrupt cache, a changed
+// embed model or a missing cache all degrade to the full-build path.
+// Files deleted since the save drop out naturally (only walked files are
+// indexed). The refreshed index is saved back best-effort.
 func BuildWithEmbedderContext(ctx context.Context, root string, emb Embedder) (*Index, error) {
 	idx := &Index{Root: root, Files: map[string]FileIdx{}, BySym: map[string][]Symbol{}}
+	idx.Module = modulePath(root)
+	var cached *Index
+	if c, err := LoadIndex(cacheIndexPath(root)); err == nil {
+		cached = c
+	}
+	if cached != nil && emb != nil && cached.EmbedModel == emb.Model() && len(cached.Embeddings) > 0 {
+		idx.reuseEmbeddings = cached.Embeddings
+	}
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
@@ -109,11 +135,30 @@ func BuildWithEmbedderContext(ctx context.Context, root string, emb Embedder) (*
 			return nil
 		}
 		sum := sha256.Sum256(data)
-		fi := FileIdx{Path: rel, Hash: hex.EncodeToString(sum[:8])}
-		if strings.HasSuffix(path, ".go") {
-			fi.Symbols, fi.Imports = goSymbols(rel, data)
-		} else {
-			fi.Symbols = genericSymbols(rel, string(data))
+		hash := hex.EncodeToString(sum[:8])
+		var fi FileIdx
+		if cached != nil {
+			if cf, ok := cached.Files[rel]; ok && cf.Hash == hash {
+				// Unchanged since the saved build: reuse the parsed
+				// entry (issue #81). Refs are recomputed below only
+				// when the cached entry predates reference edges.
+				fi = cf
+			}
+		}
+		if fi.Path == "" {
+			fi = FileIdx{Path: rel, Hash: hash}
+			if strings.HasSuffix(path, ".go") {
+				fi.Symbols, fi.Imports = goSymbols(rel, data)
+			} else {
+				fi.Symbols = genericSymbols(rel, string(data))
+			}
+		}
+		if len(fi.Refs) == 0 {
+			if strings.HasSuffix(path, ".go") {
+				fi.Refs = goRefs(data)
+			} else {
+				fi.Refs = genericRefs(string(data))
+			}
 		}
 		idx.Files[rel] = fi
 		for _, s := range fi.Symbols {
@@ -121,6 +166,19 @@ func BuildWithEmbedderContext(ctx context.Context, root string, emb Embedder) (*
 		}
 		return nil
 	})
+	// Only unchanged files may reuse cached vectors (issue #81): a changed
+	// file must be re-embedded even though its path has a cached vector.
+	if cached != nil && len(idx.reuseEmbeddings) > 0 {
+		filtered := make(map[string][]float32, len(idx.reuseEmbeddings))
+		for rel, v := range idx.reuseEmbeddings {
+			cf, cok := cached.Files[rel]
+			cur, wok := idx.Files[rel]
+			if cok && wok && cf.Hash == cur.Hash {
+				filtered[rel] = v
+			}
+		}
+		idx.reuseEmbeddings = filtered
+	}
 	idx.Embedder = emb
 	if err == nil && emb != nil {
 		if eerr := idx.embedFiles(ctx, emb); eerr != nil {
@@ -129,7 +187,99 @@ func BuildWithEmbedderContext(ctx context.Context, root string, emb Embedder) (*
 			idx.EmbedError = eerr.Error()
 		}
 	}
+	if err == nil {
+		// Persist for the next incremental build (best-effort: a torn or
+		// unwritable cache degrades to a full build next time).
+		_ = idx.Save(cacheIndexPath(root))
+	}
 	return idx, err
+}
+
+// cacheIndexPath is the on-disk incremental-build cache (issue #81).
+func cacheIndexPath(root string) string {
+	return filepath.Join(root, ".gif", "index.json")
+}
+
+// LoadIndex reads a saved index snapshot. Corrupt files are an error the
+// caller treats as "no cache" (full build).
+func LoadIndex(path string) (*Index, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var idx Index
+	if err := json.Unmarshal(data, &idx); err != nil {
+		return nil, err
+	}
+	if idx.Files == nil {
+		idx.Files = map[string]FileIdx{}
+	}
+	idx.rebuildBySym()
+	return &idx, nil
+}
+
+func (ix *Index) rebuildBySym() {
+	ix.BySym = map[string][]Symbol{}
+	for _, f := range ix.Files {
+		for _, s := range f.Symbols {
+			ix.BySym[strings.ToLower(s.Name)] = append(ix.BySym[strings.ToLower(s.Name)], s)
+		}
+	}
+}
+
+// modulePath reads the module path from <root>/go.mod ("" when absent).
+func modulePath(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "module "); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+// goRefs returns the lowercased identifier names referenced in a Go file
+// (issue #80): every ast.Ident, deduplicated. Best-effort: on parse error
+// it falls back to the generic token scan.
+func goRefs(data []byte) []string {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "file.go", data, 0)
+	if err != nil {
+		return genericRefs(string(data))
+	}
+	seen := map[string]bool{}
+	var out []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			name := strings.ToLower(id.Name)
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+		return true
+	})
+	sort.Strings(out)
+	return out
+}
+
+// genericRefs is the non-Go reference scan: identifier tokens in the text.
+func genericRefs(text string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, tok := range identRe.FindAllString(text, -1) {
+		name := strings.ToLower(tok)
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func goSymbols(rel string, data []byte) ([]Symbol, []string) {
@@ -359,6 +509,10 @@ func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) s
 		scores[p] += 8
 		lspFiles++
 	}
+	// One-hop graph expansion (issue #80): importers of a top hit and
+	// files defining/referencing its symbols join the pack below exact
+	// hits, so a goal that never names the causal file still surfaces it.
+	linked := ix.neighbourBoost(scores)
 	var ranked []scored
 	for p, s := range scores {
 		ranked = append(ranked, scored{p, s})
@@ -383,6 +537,9 @@ func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) s
 	for _, r := range ranked {
 		f := ix.Files[r.path]
 		fmt.Fprintf(&b, "## %s (score %d)\n", r.path, r.score)
+		if rs := linked[r.path]; len(rs) > 0 {
+			b.WriteString("linked: " + strings.Join(rs, "; ") + "\n")
+		}
 		if len(f.Symbols) > 0 {
 			var parts []string
 			for _, s := range f.Symbols {
@@ -427,4 +584,131 @@ func (ix *Index) QueryContext(ctx context.Context, query string, maxBytes int) s
 		out = out[:maxBytes] + "\n...[truncated]"
 	}
 	return out
+}
+
+// neighbourBoost expands the top-3 scored files one hop through the
+// reference/import graph (issue #80) and returns human-readable link
+// reasons per boosted file. Boost is +4 per relation (capped at +8 per
+// file), strictly below an exact symbol hit (10): neighbours support a
+// pack, they never outrank a direct hit.
+func (ix *Index) neighbourBoost(scores map[string]int) map[string][]string {
+	reasons := map[string][]string{}
+	if len(scores) == 0 {
+		return reasons
+	}
+	type seedT struct {
+		path  string
+		score int
+	}
+	var seeds []seedT
+	for pth, s := range scores {
+		if s > 0 {
+			seeds = append(seeds, seedT{pth, s})
+		}
+	}
+	sort.Slice(seeds, func(i, j int) bool { return seeds[i].score > seeds[j].score })
+	if len(seeds) > 3 {
+		seeds = seeds[:3]
+	}
+	boosted := map[string]int{}
+	lineCache := map[string]int{}
+	lineOf := func(rel, needle string) int {
+		key := rel + "\x00" + needle
+		if v, ok := lineCache[key]; ok {
+			return v
+		}
+		line := 1
+		if data, err := os.ReadFile(filepath.Join(ix.Root, rel)); err == nil {
+			for i, ln := range strings.Split(string(data), "\n") {
+				if strings.Contains(ln, needle) {
+					line = i + 1
+					break
+				}
+			}
+		}
+		lineCache[key] = line
+		return line
+	}
+	boost := func(rel, reason string) {
+		reasons[rel] = append(reasons[rel], reason)
+		if boosted[rel] < 8 {
+			boosted[rel] += 4
+			scores[rel] += 4
+		}
+	}
+	for _, seed := range seeds {
+		seedFile := ix.Files[seed.path]
+		seedSyms := map[string]string{}
+		for _, s := range seedFile.Symbols {
+			seedSyms[strings.ToLower(s.Name)] = s.Name
+		}
+		for rel, f := range ix.Files {
+			if rel == seed.path {
+				continue
+			}
+			// Importer of the seed?
+			for _, imp := range f.Imports {
+				if importMatchesSeed(ix.Module, imp, seed.path) {
+					boost(rel, fmt.Sprintf("imports %s (neighbour of %s:%d)", imp, seed.path, lineOf(rel, imp)))
+					break
+				}
+			}
+			// References a symbol the seed defines?
+			for _, ref := range f.Refs {
+				if name, ok := seedSyms[ref]; ok {
+					boost(rel, fmt.Sprintf("references %s from %s (%s:%d)", name, seed.path, rel, lineOf(rel, name)))
+					break
+				}
+			}
+			// Defined symbols the seed references?
+			for _, ref := range seedFile.Refs {
+				if syms, ok := ix.BySym[ref]; ok {
+					found := false
+					for _, s := range syms {
+						if s.Path == rel {
+							boost(rel, fmt.Sprintf("defines %s referenced by %s (%s:%d)", s.Name, seed.path, rel, s.Line))
+							found = true
+							break
+						}
+					}
+					if found {
+						break
+					}
+				}
+			}
+		}
+	}
+	return reasons
+}
+
+// importMatchesSeed reports whether import path imp resolves to the
+// directory containing seedRel, using the go.mod module when known and a
+// segment-suffix match otherwise (best-effort without a module).
+func importMatchesSeed(module, imp, seedRel string) bool {
+	imp = strings.Trim(strings.TrimSpace(imp), `"`)
+	seedDir := path.Dir(filepath.ToSlash(seedRel))
+	if module != "" {
+		if imp == module {
+			return seedDir == "."
+		}
+		if strings.HasPrefix(imp, module+"/") {
+			return strings.TrimPrefix(imp, module+"/") == seedDir
+		}
+		return false
+	}
+	if seedDir == "." {
+		return !strings.Contains(imp, "/")
+	}
+	impParts := strings.Split(imp, "/")
+	seedParts := strings.Split(seedDir, "/")
+	if len(impParts) < len(seedParts) {
+		return false
+	}
+	suffix := impParts[len(impParts)-len(seedParts):]
+	for i := range seedParts {
+		if suffix[i] != seedParts[i] {
+			return false
+		}
+	}
+	return true
 }

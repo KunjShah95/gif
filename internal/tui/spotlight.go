@@ -153,7 +153,27 @@ func (m *Model) spotSessionsN(limit int) []spotItem {
 		}
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	parents := map[string]string{}
 	var out []spotItem
+	depthOf := func(id string) int {
+		d, seen := 0, map[string]bool{}
+		for cur := parents[id]; cur != "" && !seen[cur] && d < 8; cur = parents[cur] {
+			seen[cur] = true
+			d++
+		}
+		return d
+	}
+	for _, id := range names {
+		parent := ""
+		if data, err := os.ReadFile(filepath.Join(m.cmdState.Workspace, ".gif", "runs", id, "meta.json")); err == nil {
+			var meta struct {
+				ForkedFrom string `json:"forked_from"`
+			}
+			_ = json.Unmarshal(data, &meta)
+			parent = meta.ForkedFrom
+		}
+		parents[id] = parent
+	}
 	for _, id := range names {
 		task := ""
 		if data, err := os.ReadFile(filepath.Join(m.cmdState.Workspace, ".gif", "runs", id, "meta.json")); err == nil {
@@ -163,7 +183,11 @@ func (m *Model) spotSessionsN(limit int) []spotItem {
 			_ = json.Unmarshal(data, &meta)
 			task = meta.Task
 		}
-		out = append(out, spotItem{"session", id, truncate(task, 60), id})
+		label := truncate(task, 60)
+		if d := depthOf(id); d > 0 {
+			label = strings.Repeat("  ", d) + "⤷ " + label
+		}
+		out = append(out, spotItem{"session", id, label, id})
 		if len(out) >= limit {
 			break
 		}

@@ -25,6 +25,8 @@ func cmdSessions(args []string) error {
 			return cmdSessionsFork(args[1:], true)
 		case "export":
 			return cmdSessionsExport(args[1:])
+		case "share":
+			return cmdSessionsShare(args[1:])
 		}
 	}
 	fs := flag.NewFlagSet("sessions", flag.ExitOnError)
@@ -58,8 +60,24 @@ func cmdSessions(args []string) error {
 	}
 	fmt.Printf("sessions in %s\n", filepath.Join(root, ".gif", "runs"))
 	fmt.Printf("%-24s %-10s %-6s %s\n", "RUN ID", "STATUS", "TURNS", "TASK")
+	byID := map[string]string{}
 	for _, r := range runs {
-		fmt.Printf("%-24s %-10s %-6d %s\n", r.ID, r.Status, r.Turns, truncate(firstLine(r.Task), 60))
+		byID[r.ID] = r.ForkedFrom
+	}
+	depthOf := func(id string) int {
+		d, seen := 0, map[string]bool{}
+		for cur := byID[id]; cur != "" && !seen[cur] && d < 8; cur = byID[cur] {
+			seen[cur] = true
+			d++
+		}
+		return d
+	}
+	for _, r := range runs {
+		indent := ""
+		if d := depthOf(r.ID); d > 0 {
+			indent = strings.Repeat("  ", d) + "⤷ "
+		}
+		fmt.Printf("%s%-24s %-10s %-6d %s\n", indent, r.ID, r.Status, r.Turns, truncate(firstLine(r.Task), 60))
 	}
 	fmt.Println("\nresume one with: gif run -resume <RUN ID> [-task \"next step\"]  (or -continue for the newest, sessions fork/clone to branch, sessions export to render)")
 	return nil

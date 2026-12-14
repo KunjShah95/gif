@@ -81,3 +81,34 @@ func TestForkRunTruncatesAtSeqAndCloneCopiesAll(t *testing.T) {
 		t.Fatal("missing run must error")
 	}
 }
+
+func TestListRunsReportsForkedFrom(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig, _ := st.NewRun("parent task")
+	forkID, err := st.ForkRun(orig, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.ListRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range runs {
+		if r.ID == forkID {
+			found = true
+			if r.ForkedFrom != orig {
+				t.Fatalf("fork ForkedFrom = %q, want %q", r.ForkedFrom, orig)
+			}
+		}
+		if r.ID == orig && r.ForkedFrom != "" {
+			t.Fatalf("original must have no forked_from, got %q", r.ForkedFrom)
+		}
+	}
+	if !found {
+		t.Fatal("fork missing from ListRuns")
+	}
+}

@@ -1407,7 +1407,7 @@ func cmdRun(args []string) error {
 		}
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice && *modeF != "rpc" {
-		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills)
+		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills, effThinking)
 	}
 	if strings.TrimSpace(*task) == "" && !*useTUI && *modeF != "rpc" {
 		// -voice already filled the task above; reaching here means no
@@ -1570,6 +1570,7 @@ func cmdRun(args []string) error {
 		wts := newWorktreeSessions(root)
 		ctl := newSessionControl(root, wts.rootFor)
 		send := func(sess string, msg tea.Msg) { prog.Send(tui.SessionEventMsg{Session: sess, Msg: msg}) }
+		var liveCS *commands.State // set below once cs exists; submit reads its Thinking live
 		submit := func(sess, task string, imgPaths []string, plan bool) {
 			runID2, serr := st.NewRun(task)
 			if serr != nil {
@@ -1589,6 +1590,9 @@ func cmdRun(args []string) error {
 			cfg2 := cfg
 			cfg2.runID = runID2
 			cfg2.images = imgs
+			if liveCS != nil && liveCS.Thinking != "" {
+				cfg2.reasoningEffort = liveCS.Thinking
+			}
 			if wroot := wts.rootFor(sess); wroot != cfg2.root {
 				cfg2.root = wroot // this session works in its own git worktree
 				cfg2.policy.Root = wroot
@@ -1700,7 +1704,8 @@ func cmdRun(args []string) error {
 		}
 		defer func() { st.TapRun = nil }()
 		cs := &commands.State{Provider: provInfo, Model: modelInfo, MCP: *useMCP, Speak: *speak,
-			Plan: *planFlag, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
+			Plan: *planFlag, Thinking: effThinking, Task: *task, Workspace: root, Files: workspaceFiles(root), Images: append([]string{}, imagePaths...)}
+		liveCS = cs
 		if effProvider == "" {
 			tui.ApplyPrefs(cs)
 			if cs.Provider == "" {
@@ -2241,7 +2246,7 @@ func cmdModels(args []string) error {
 
 // cmdRepl is the plain-terminal interactive loop: type a task to run it,
 // slash commands manage provider/model/images/voice for the session.
-func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill) error {
+func cmdRepl(root, provider, model string, fake bool, script, checker string, useMCP, approve bool, maxTurns int, speakFlag bool, initImages []string, baseURL string, ctxFallback int, ablate map[string]bool, maxUSD float64, mcpHTTP string, mcpServers []config.MCPServer, skills []plugins.Skill, thinking string) error {
 	st, err := store.Open(root)
 	if err != nil {
 		return err
@@ -2250,7 +2255,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 	if err != nil {
 		return err
 	}
-	state := &commands.State{Provider: providerName(provider), Model: modelName(model), MCP: useMCP, Speak: speakFlag, Workspace: root, Images: append([]string{}, initImages...)}
+	state := &commands.State{Provider: providerName(provider), Model: modelName(model), Thinking: thinking, MCP: useMCP, Speak: speakFlag, Workspace: root, Images: append([]string{}, initImages...)}
 	cb := commands.Callbacks{
 		Models: func() ([]string, error) {
 			return llm.ListModelsFor(context.Background(), state.Provider)
@@ -2346,6 +2351,7 @@ func cmdRepl(root, provider, model string, fake bool, script, checker string, us
 			prompt:           true,
 			systemAppend:     heal.ContextText(root, state.Task),
 			maxContextTokens: contextTokenBudget(ctxFallback),
+			reasoningEffort:  state.Thinking,
 		}
 		applyAblate(&replCfg, ablate, maxUSD)
 		res, err := runAgent(ctx, replCfg, client, state.Task)

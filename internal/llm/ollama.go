@@ -81,6 +81,9 @@ func (c *OllamaClient) payload(req Request, stream bool) ([]byte, error) {
 		}
 		body["tools"] = tools
 	}
+	if e := normalizeThinking(req.ReasoningEffort); e == "high" || e == "xhigh" || e == "max" {
+		body["think"] = true
+	}
 	return json.Marshal(body)
 }
 

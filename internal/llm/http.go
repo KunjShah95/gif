@@ -76,6 +76,9 @@ func (c *HTTPClient) payload(req Request, stream bool) ([]byte, error) {
 	if n := affordCapFor(c); n > 0 {
 		body["max_tokens"] = n
 	}
+	if eff := openAIThinking(req.ReasoningEffort); eff != "" {
+		body["reasoning_effort"] = eff
+	}
 	if key := cacheKey(c.Provider, req.System); key != "" {
 		body["prompt_cache_key"] = key
 	}

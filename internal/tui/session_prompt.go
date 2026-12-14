@@ -360,9 +360,11 @@ func (m *Model) promptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.prompt.Blur()
 		return *m, nil
 	case "shift+tab":
-		m.focus = focusTabs
-		m.prompt.Blur()
-		return *m, nil
+		// Pi parity: Shift+Tab in the prompt cycles the thinking level.
+		// (Tab-focus navigation remains available via Tab from content.)
+		return *m, m.cycleThinking()
+	case "ctrl+l":
+		return *m, m.sessionSlash("/models")
 	case "ctrl+k", "ctrl+p":
 		return *m, m.openSpotlight()
 	case "ctrl+r":
@@ -427,6 +429,17 @@ func parseBang(v string) (cmd string, silent bool, ok bool) {
 		return "", false, false
 	}
 	return rest, silent, true
+}
+
+// cycleThinking advances the session thinking level (pi Shift+Tab parity)
+// and toasts the new level. The level lives on cmdState and is applied by
+// the submit closure in cmd/gif (cfg2.reasoningEffort).
+func (m *Model) cycleThinking() tea.Cmd {
+	if m.cmdState == nil {
+		m.cmdState = &commands.State{Provider: m.provider, Model: m.model}
+	}
+	m.cmdState.Thinking = commands.NextThinking(m.cmdState.Thinking)
+	return m.showToast("thinking: "+m.cmdState.Thinking, false)
 }
 
 func (m *Model) promptEnter() (tea.Model, tea.Cmd) {

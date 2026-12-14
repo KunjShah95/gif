@@ -32,6 +32,7 @@ type State struct {
 	Files     []string // workspace-relative file paths for @-mention completion
 	Lessons   int      // sleep-consolidation lessons available
 	Plan      bool     // plan-and-execute mode for submitted tasks
+	Thinking  string   // reasoning-effort level for submitted tasks ("" = provider default)
 }
 
 // Callbacks supply context-specific effects. Nil callbacks fall back to
@@ -88,6 +89,7 @@ var All = []Command{
 	{"status", "show session configuration", "/status"},
 	{"clear", "clear the transcript/output area", "/clear"},
 	{"plan", "toggle plan-and-execute mode", "/plan [on|off]"},
+	{"thinking", "show/cycle reasoning effort level", "/thinking [level]"},
 	{"sessions", "list past runs, or reopen a transcript", "/sessions [run-id]"},
 	{"undo", "revert the file changes of the last task", "/undo"},
 	{"redo", "re-apply the changes you just undid", "/redo"},
@@ -323,13 +325,23 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		return Result{Output: toolsText()}, nil
 	case "status":
-		return Result{Output: fmt.Sprintf("provider=%s model=%s mcp=%v speak=%v images=%d task=%q",
-			st.Provider, orNone(st.Model), st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
+		return Result{Output: fmt.Sprintf("provider=%s model=%s thinking=%s mcp=%v speak=%v images=%d task=%q",
+			st.Provider, orNone(st.Model), orNone(st.Thinking), st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
 	case "clear":
 		if cb.Clear != nil {
 			cb.Clear()
 		}
 		return Result{Output: ""}, nil
+	case "thinking":
+		if args == "" {
+			st.Thinking = NextThinking(st.Thinking)
+			return Result{Output: fmt.Sprintf("thinking: %s (applies to the next task; /thinking <level> to set)", st.Thinking)}, nil
+		}
+		if !llm.ValidThinkingLevel(args) {
+			return Result{Output: fmt.Sprintf("thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", args)}, nil
+		}
+		st.Thinking = strings.ToLower(strings.TrimSpace(args))
+		return Result{Output: fmt.Sprintf("thinking set: %s (applies to the next task)", st.Thinking)}, nil
 	case "plan":
 		switch args {
 		case "on":
@@ -443,4 +455,18 @@ func truncate(s string, n int) string {
 		return s[:n] + "…"
 	}
 	return s
+}
+
+// ThinkingLevels are the reasoning-effort levels in cycle order (pi parity).
+var ThinkingLevels = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// NextThinking returns the next level after cur (wrapping to off).
+func NextThinking(cur string) string {
+	idx := -1
+	for i, l := range ThinkingLevels {
+		if l == strings.ToLower(strings.TrimSpace(cur)) {
+			idx = i
+		}
+	}
+	return ThinkingLevels[(idx+1)%len(ThinkingLevels)]
 }

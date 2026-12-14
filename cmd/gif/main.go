@@ -451,6 +451,7 @@ func parseAblate(s string) map[string]bool {
 func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noRetry = ablate["heal"] || ablate["retry"]
 	cfg.noLoopBlock = ablate["heal"] || ablate["loopblock"]
+	cfg.noHealReflect = ablate["heal"] || ablate["reflect"]
 	cfg.noDetail = ablate["detail"]
 	cfg.noPrune = ablate["heal"] || ablate["prune"]
 	cfg.noMemory = ablate["memory"]
@@ -633,6 +634,7 @@ type runConfig struct {
 	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
 	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
 	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
+	noHealReflect                                            bool     // ablate heal/reflect: no in-loop critic/stall (issue #77)
 	noToolSearch, noPTC, noCoord                             bool     // mechanism ablations (docs/25)
 	sandbox                                                  bool     // agent shell/git tools run sandboxed (-sandbox)
 	sandboxNet                                               []string // sandbox network allowlist (-sandbox-allow-net)
@@ -648,6 +650,15 @@ type runConfig struct {
 	fsReadHook  tools.FSReader
 	fsWriteHook tools.FSWriter
 	termHook    tools.TerminalRunner
+}
+
+// planReplansFor bounds in-flight re-planning (issue #77): 2 revised
+// plans where budget allows, 0 when the heal ablation disables it.
+func planReplansFor(cfg runConfig) int {
+	if cfg.noHealReflect {
+		return 0
+	}
+	return 2
 }
 
 // plannerClientFor picks the planner-role client for RunPlan (issue #82):
@@ -1041,6 +1052,8 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		CompactSoftRatio: compactSoftRatio(),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
+		NoHealReflect:    cfg.noHealReflect,
+		ReflectClient:    cfg.reflectClient,
 		NoLoopBlock:      cfg.noLoopBlock,
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
@@ -1544,7 +1557,7 @@ func cmdRun(args []string) error {
 			var e error
 			if plan {
 				var planOut agent.PlanResult
-				planOut, e = agent.RunPlan(rctx, plannerClientFor(cfg, client), task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+				planOut, e = agent.RunPlanOpts(rctx, plannerClientFor(cfg, client), task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 					subID, serr := st.NewRun(brief)
 					if serr != nil {
 						return agent.Result{}, serr
@@ -1557,7 +1570,7 @@ func cmdRun(args []string) error {
 					_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 					_ = heal.TrackOutcome(root, subID)
 					return sub, serr
-				}, func(kind string, p map[string]any) {
+				}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 					_ = st.Event(runID2, kind, p)
 					send(sess, tui.FormatEvent(kind, p))
 				})
@@ -1662,7 +1675,7 @@ func cmdRun(args []string) error {
 		mu.Unlock()
 	} else if *planFlag {
 		var planOut agent.PlanResult
-		planOut, err = agent.RunPlan(ctx, plannerClientFor(cfg, client), *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+		planOut, err = agent.RunPlanOpts(ctx, plannerClientFor(cfg, client), *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 			subID, serr := st.NewRun(brief)
 			if serr != nil {
 				return agent.Result{}, serr
@@ -1674,7 +1687,7 @@ func cmdRun(args []string) error {
 			_ = st.Event(subID, "finished", map[string]any{"status": string(sub.Status), "turns": sub.Turns, "note": sub.Note})
 			_ = heal.TrackOutcome(root, subID)
 			return sub, serr
-		}, func(kind string, p map[string]any) {
+		}, agent.PlanOptions{MaxReplans: planReplansFor(cfg)}, func(kind string, p map[string]any) {
 			_ = st.Event(runID, kind, p)
 			if kind == "plan" {
 				fmt.Fprintf(os.Stderr, "plan steps: %v\n", p["steps"])

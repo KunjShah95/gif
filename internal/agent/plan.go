@@ -82,11 +82,25 @@ type PlanResult struct {
 // StepExec executes one brief step (a worker run) and returns its result.
 type StepExec func(ctx context.Context, step string, idx int) (Result, error)
 
-// RunPlan is plan-and-execute orchestration (doc 05): a planner call turns
-// the task into steps; each step runs as a self-contained worker brief via
-// exec; execution stops at the first non-done step (remaining steps are
-// reported as skipped in the partial handoff, never silently dropped).
+// PlanOptions tunes RunPlan (issue #77). MaxReplans bounds in-flight
+// re-planning: when a step fails, the planner is asked for a revised
+// remaining plan instead of stopping at the first non-done step.
+type PlanOptions struct {
+	MaxReplans int
+}
+
+// RunPlan is plan-and-execute orchestration (doc 05) with no re-planning:
+// execution stops at the first non-done step.
 func RunPlan(ctx context.Context, planner llm.Client, task string, exec StepExec, onEvent func(kind string, payload map[string]any)) (PlanResult, error) {
+	return RunPlanOpts(ctx, planner, task, exec, PlanOptions{}, onEvent)
+}
+
+// RunPlanOpts is RunPlan with options. With MaxReplans > 0 a failed step
+// triggers a bounded re-plan of the REMAINING work (failed step included
+// as context, never silently dropped): the planner sees the overall task,
+// completed steps, the failure and the remaining steps, and returns a
+// revised remaining plan. Total executions stay bounded.
+func RunPlanOpts(ctx context.Context, planner llm.Client, task string, exec StepExec, opts PlanOptions, onEvent func(kind string, payload map[string]any)) (PlanResult, error) {
 	emit := func(kind string, p map[string]any) {
 		if onEvent != nil {
 			onEvent(kind, p)
@@ -102,6 +116,9 @@ func RunPlan(ctx context.Context, planner llm.Client, task string, exec StepExec
 	steps := ParseSteps(resp.Text, task)
 	emit("plan", map[string]any{"steps": steps, "task": task})
 	out := PlanResult{Steps: steps, Status: StatusDone}
+	if opts.MaxReplans > 0 {
+		return runPlanReplanning(ctx, planner, task, steps, exec, opts, emit, out)
+	}
 	for i, step := range steps {
 		emit("step", map[string]any{"index": i, "step": step})
 		res, err := exec(ctx, fmt.Sprintf("Overall task: %s\n\nYour step %d of %d: %s", task, i+1, len(steps), step), i)
@@ -121,5 +138,63 @@ func RunPlan(ctx context.Context, planner llm.Client, task string, exec StepExec
 		out.CompletedAt++
 		out.Final = res.Final
 	}
+	return out, nil
+}
+
+// runPlanReplanning executes the queue with bounded re-planning (L4,
+// issue #77): a failed step asks the planner for a revised remaining
+// plan (bounded by opts.MaxReplans and a hard execution cap) instead of
+// returning an immediate partial where budget allows continuing.
+func runPlanReplanning(ctx context.Context, planner llm.Client, task string, steps []string, exec StepExec, opts PlanOptions, emit func(kind string, payload map[string]any), out PlanResult) (PlanResult, error) {
+	pending := append([]string{}, steps...)
+	var completed []string
+	replans := 0
+	maxExecs := len(steps) + 3*opts.MaxReplans + 2
+	execs := 0
+	for len(pending) > 0 {
+		if execs >= maxExecs {
+			out.Status = StatusPartial
+			out.Final = fmt.Sprintf("plan execution cap reached; remaining steps skipped: %v", pending)
+			return out, nil
+		}
+		step := pending[0]
+		pending = pending[1:]
+		emit("step", map[string]any{"index": execs, "step": step})
+		res, err := exec(ctx, fmt.Sprintf("Overall task: %s\n\nYour step %d: %s", task, execs+1, step), execs)
+		execs++
+		out.TotalTurns += res.Turns
+		if err == nil && res.Status == StatusDone {
+			out.CompletedAt++
+			completed = append(completed, step)
+			out.Final = res.Final
+			out.Results = append(out.Results, res)
+			continue
+		}
+		// Failed step (or exec error): record it, then re-plan if allowed.
+		failNote := res.Note
+		if err != nil {
+			failNote = err.Error()
+		}
+		out.Results = append(out.Results, Result{Status: StatusPartial, Note: failNote})
+		if replans >= opts.MaxReplans {
+			out.Status = StatusPartial
+			out.Final = fmt.Sprintf("step %q ended %s: %s ? remaining steps skipped: %v", step, res.Status, failNote, pending)
+			return out, nil
+		}
+		replans++
+		resp, perr := planner.Complete(ctx, llm.Request{
+			System:   "You are a planning agent. Reply with ONLY a JSON array of short imperative steps (strings), no prose, no markdown fences.",
+			Messages: []llm.Message{{Role: "user", Content: fmt.Sprintf("Overall task: %s\nCompleted steps: %v\nFailed step: %s (outcome: %s)\nRemaining planned steps: %v\nThe failed step did not complete. Produce a REVISED remaining plan (different approach where needed, at most 5 steps) starting from the failed work.", task, completed, step, failNote, pending)}},
+		})
+		if perr != nil {
+			out.Status = StatusPartial
+			out.Final = fmt.Sprintf("step %q failed (%s) and re-planning failed: %v ? remaining steps skipped: %v", step, failNote, perr, pending)
+			return out, nil
+		}
+		revised := ParseSteps(resp.Text, task)
+		emit("plan_replan", map[string]any{"attempt": replans, "failed": step, "note": failNote, "revised": revised})
+		pending = revised
+	}
+	out.Status = StatusDone
 	return out, nil
 }

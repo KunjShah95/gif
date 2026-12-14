@@ -34,12 +34,15 @@ type Config struct {
 	SummariseModel string // summarise + reflection extraction
 	ReflectModel   string // reflection only; falls back to SummariseModel
 	WorkerModel    string // coord task sessions
-	BaseURL        string
-	Checker        string
-	MaxTurns       int
-	ContextTokens  int
-	Approve        bool
-	SystemAppend   string
+	// Thinking is the reasoning-effort level (off|minimal|low|medium|
+	// high|xhigh|max); empty = provider default.
+	Thinking      string
+	BaseURL       string
+	Checker       string
+	MaxTurns      int
+	ContextTokens int
+	Approve       bool
+	SystemAppend  string
 	// Websearch selects the opt-in web_search/web_fetch backend
 	// (duckduckgo|searxng|brave|tavily|exa); empty/off = local-only.
 	Websearch string
@@ -171,6 +174,8 @@ func Parse(text string) (Config, error) {
 			cfg.ReflectModel = val
 		case "worker_model", "workermodel":
 			cfg.WorkerModel = val
+		case "thinking":
+			cfg.Thinking = val
 		case "base_url", "baseurl":
 			cfg.BaseURL = val
 		case "checker":

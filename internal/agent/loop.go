@@ -97,6 +97,10 @@ type Options struct {
 	// ReflectClient, when set, takes critic calls instead of the main
 	// client (the configured summarise/reflect role model, issue #82).
 	ReflectClient llm.Client
+	// ReasoningEffort is the thinking level forwarded on every main-loop
+	// request (pi --thinking parity); "" = provider default. Critic and
+	// planner calls deliberately leave it unset (cheap by default).
+	ReasoningEffort string
 	// OnDelta, when set, streams content fragments from providers that
 	// implement llm.StreamingClient (TUI transcript). Display only: the
 	// final llm event is what gets recorded.
@@ -213,7 +217,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			}
 		}
 		llmStart := time.Now()
-		resp, err := completeWithRetry(ctx, client, llm.Request{System: system, Messages: msgs, Tools: opts.Tools}, opts, turn)
+		resp, err := completeWithRetry(ctx, client, llm.Request{System: system, Messages: msgs, Tools: opts.Tools, ReasoningEffort: opts.ReasoningEffort}, opts, turn)
 		if err != nil {
 			opts.emit("llm_error", map[string]any{"turn": turn, "error": err.Error()})
 			return Result{Status: StatusPartial, Turns: turn, Note: fmt.Sprintf("llm error at turn %d: %v", turn, err)}, nil

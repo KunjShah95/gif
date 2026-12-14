@@ -154,8 +154,16 @@ func (c *AnthropicClient) payload(req Request, stream bool) ([]byte, error) {
 	for _, m := range msgs {
 		wire = append(wire, map[string]any{"role": m.Role, "content": m.Content})
 	}
+	maxTokens := c.maxOutputTokens()
+	thinkingBudget := anthropicThinkingBudget(req.ReasoningEffort)
+	if thinkingBudget > 0 && thinkingBudget >= maxTokens {
+		maxTokens = thinkingBudget + 1024 // Messages requires budget < max_tokens
+	}
 	body := map[string]any{
-		"model": c.Model, "max_tokens": c.maxOutputTokens(), "messages": wire,
+		"model": c.Model, "max_tokens": maxTokens, "messages": wire,
+	}
+	if thinkingBudget > 0 {
+		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": thinkingBudget}
 	}
 	if req.System != "" {
 		body["system"] = []anthBlock{{"type": "text", "text": req.System, "cache_control": map[string]any{"type": "ephemeral"}}}

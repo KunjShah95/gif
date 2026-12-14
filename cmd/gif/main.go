@@ -623,9 +623,10 @@ type runConfig struct {
 	clientFor        func(model string) (llm.Client, error) // client for a named subagent model
 	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
 	plannerClient    llm.Client                             // per-role routing (issue #82): planner calls; nil = main client
-	reflectClient    llm.Client                             // per-role routing (issue #82): post-run reflection; nil = main client
-	depth            int                                    // >0 = inside a task session (cannot delegate)
-	coordAsync       bool                                   // expose task_create/list/report/cancel/retry/review
+	reflectClient    llm.Client
+	reasoningEffort  string // thinking level forwarded on main-loop calls (pi parity)                             // per-role routing (issue #82): post-run reflection; nil = main client
+	depth            int    // >0 = inside a task session (cannot delegate)
+	coordAsync       bool   // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
 	maxContextTokens int
 	onDelta          func(turn int, text string) // stream fragments to the TUI
@@ -1055,6 +1056,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoRetry:          cfg.noRetry,
 		NoHealReflect:    cfg.noHealReflect,
 		ReflectClient:    cfg.reflectClient,
+		ReasoningEffort:  cfg.reasoningEffort,
 		NoLoopBlock:      cfg.noLoopBlock,
 		NoStallExit:      cfg.noStallExit,
 		NoDetail:         cfg.noDetail,
@@ -1225,6 +1227,7 @@ func cmdRun(args []string) error {
 	speak := fs.Bool("speak", false, "speak the final answer aloud (TTS)")
 	voice := fs.Bool("voice", false, "dictate the task by microphone (STT) instead of typing")
 	resume := fs.String("resume", "", "resume a past run id (see gif sessions): loads its local transcript as history")
+	continueF := fs.Bool("continue", false, "resume the most recent run in this workspace (pi --continue parity)")
 	var imagePaths listFlag
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
@@ -1235,6 +1238,7 @@ func cmdRun(args []string) error {
 	otelFileF := fs.String("otel-file", "", "OTLP/JSON file exporter path (default <ws>/.gif/telemetry/otlp.jsonl)")
 	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
+	thinkingF := fs.String("thinking", "", "reasoning effort: off|minimal|low|medium|high|xhigh|max (pi --thinking parity; default: provider)")
 	plannerModelF := fs.String("planner-model", "", "model for planner calls in -plan mode (per-role routing, issue #82; default: -model)")
 	var summariseModelF string
 	fs.StringVar(&summariseModelF, "summarise-model", "", "model for reflection/summarisation calls (per-role routing, issue #82; default: -model)")
@@ -1309,7 +1313,28 @@ func cmdRun(args []string) error {
 		effMaxTurns = prof.MaxTurns
 	}
 	effApprove := *approve || (!set["approve"] && prof.Approve)
+	effThinking := *thinkingF
+	if effThinking == "" {
+		effThinking = os.Getenv("GIF_THINKING")
+	}
+	if effThinking == "" {
+		effThinking = prof.Thinking
+	}
+	if !llm.ValidThinkingLevel(effThinking) {
+		return fmt.Errorf("-thinking: invalid level %q (want off|minimal|low|medium|high|xhigh|max)", effThinking)
+	}
 	var resumeHistory []llm.Message
+	if *continueF && *resume == "" {
+		// pi --continue parity: resume the newest run in this workspace.
+		if st0, serr := store.Open(root); serr == nil {
+			if runs, lerr := st0.ListRuns(); lerr == nil && len(runs) > 0 {
+				*resume = runs[0].ID
+			}
+		}
+		if *resume == "" {
+			return fmt.Errorf("-continue: no previous runs in %s (run `gif run` first)", root)
+		}
+	}
 	if *resume != "" {
 		h, prevTask, rerr := loadResume(root, *resume)
 		if rerr != nil {
@@ -1433,6 +1458,7 @@ func cmdRun(args []string) error {
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 		otelExporter:     *otelExpF,
+		reasoningEffort:  effThinking,
 		otelProvider:     providerName(effProvider),
 		otelModel:        modelName(effModel),
 		otelEndpoint:     *otelEpF,
@@ -2748,7 +2774,7 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 // ptcReadOnly lists the tools a run_code dry run may really execute.
 func ptcReadOnly(name string) bool {
 	switch name {
-	case "read_file", "list_dir", "search", "code_context", "git_diff", "git_status":
+	case "read_file", "list_dir", "search", "find", "code_context", "git_diff", "git_status":
 		return true
 	}
 	return false

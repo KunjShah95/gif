@@ -112,6 +112,8 @@ func main() {
 		err = cmdServeA2A(os.Args[2:])
 	case "acp":
 		err = cmdACP(os.Args[2:])
+	case "rpc":
+		err = cmdRPC(os.Args[2:])
 	case "delegate":
 		err = cmdDelegate(os.Args[2:])
 	case "tts":
@@ -1232,6 +1234,7 @@ func cmdRun(args []string) error {
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
 	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
+	modeF := fs.String("mode", "", "run mode: rpc (JSONL commands on stdin/stdout, pi parity); empty = normal")
 	coordF := fs.Bool("coord", false, "coordinator mode: background task sessions (task_create/list/report/cancel/retry/review), FIFO queue, restart recovery")
 	otelExpF := fs.String("otel", "", "OpenTelemetry export: off|file|http (default GIF_OTEL_EXPORTER, off)")
 	otelEpF := fs.String("otel-endpoint", "", "OTLP/HTTP collector base URL (default GIF_OTEL_ENDPOINT or http://localhost:4318)")
@@ -1403,10 +1406,10 @@ func cmdRun(args []string) error {
 			*task += " " + text
 		}
 	}
-	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice {
+	if strings.TrimSpace(*task) == "" && !*useTUI && !*voice && *modeF != "rpc" {
 		return cmdRepl(root, effProvider, effModel, *fake, *script, effChecker, *useMCP, effApprove, effMaxTurns, *speak, imagePaths, effBase, prof.ContextTokens, parseAblate(*ablateF), *maxUSDF, *mcpHTTP, prof.MCPServers, skills)
 	}
-	if strings.TrimSpace(*task) == "" && !*useTUI {
+	if strings.TrimSpace(*task) == "" && !*useTUI && *modeF != "rpc" {
 		// -voice already filled the task above; reaching here means no
 		// usable task source. (-tui is exempt: the session prompt starts
 		// idle and the user types their first task there.)
@@ -1427,6 +1430,19 @@ func cmdRun(args []string) error {
 	client, err := buildClient(effProvider, effModel, *fake, *script, effBase)
 	if err != nil {
 		return err
+	}
+	if *modeF == "rpc" {
+		// pi --mode rpc parity (#88): JSONL commands on stdin, events +
+		// responses on stdout (stderr stays for diagnostics).
+		return runRPCLoop(context.Background(), os.Stdin, os.Stdout, rpcOptions{
+			root: root, st: st, client: client, checker: effChecker,
+			maxTurns: effMaxTurns, sandbox: *sandboxRun, sandboxNet: splitCommaList(*sandboxNetF),
+			trust: trusted, thinking: effThinking, maxContext: contextTokenBudget(prof.ContextTokens),
+			perms: project.LoadPermissions(root, homeDir(), trusted), initHist: resumeHistory,
+		})
+	}
+	if *modeF != "" {
+		return fmt.Errorf("-mode: unknown mode %q (want rpc or empty)", *modeF)
 	}
 	images, err := loadImages(imagePaths)
 	if err != nil {

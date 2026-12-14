@@ -204,3 +204,29 @@ func TestRetentionKeepOnNewRun(t *testing.T) {
 		t.Fatalf("retention kept %d runs, want exactly 2", remaining)
 	}
 }
+
+func TestListRunsSeesAPIFinished(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := st.NewRun("api task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// serve-api records api_finished, not finished (regression: API runs
+	// used to list as unfinished/0 turns forever).
+	if err := st.Event(id, "api_finished", map[string]any{"status": "done", "turns": 3}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.ListRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != id {
+		t.Fatalf("runs=%+v", runs)
+	}
+	if runs[0].Status != "done" || runs[0].Turns != 3 {
+		t.Fatalf("api_finished not reflected: status=%q turns=%d", runs[0].Status, runs[0].Turns)
+	}
+}

@@ -149,7 +149,10 @@ func (s *Store) ListRuns() ([]RunInfo, error) {
 			info.Status, info.Turns = st.Status, st.Turns
 		} else if evs, err := s.ReadEvents(e.Name()); err == nil {
 			for _, ev := range evs {
-				if ev.Kind == "finished" {
+				// serve-api records its terminal event as api_finished
+				// (same {status, turns} payload); both count as finished
+				// here, or API runs list as unfinished forever.
+				if ev.Kind == "finished" || ev.Kind == "api_finished" {
 					info.Status, _ = ev.Payload["status"].(string)
 					if n, ok := ev.Payload["turns"].(float64); ok {
 						info.Turns = int(n)
@@ -231,7 +234,7 @@ func (s *Store) appendLocked(runID, file string, ev map[string]any) error {
 func (s *Store) Event(runID, kind string, payload map[string]any) error {
 	ev := map[string]any{"kind": kind, "payload": payload}
 	err := s.appendLocked(runID, "events.jsonl", ev)
-	if err == nil && kind == "finished" {
+	if err == nil && (kind == "finished" || kind == "api_finished") {
 		status, _ := payload["status"].(string)
 		if status == "" {
 			status = "done"

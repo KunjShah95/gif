@@ -45,6 +45,7 @@ import (
 
 type apiRunRequest struct {
 	Task     string  `json:"task"`
+	Mode     string  `json:"mode,omitempty"` // agent mode: build|plan|readonly
 	Provider string  `json:"provider,omitempty"`
 	Model    string  `json:"model,omitempty"`
 	Checker  string  `json:"checker,omitempty"`
@@ -303,6 +304,12 @@ func (a *apiServer) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.Mode != "" {
+		if _, ok := project.LookupMode(req.Mode); !ok {
+			apiError(w, 400, "unknown agent mode (want "+project.ModeNames()+")")
+			return
+		}
+	}
 	select {
 	case a.sem <- struct{}{}:
 	default:
@@ -531,6 +538,7 @@ func openAPISpec() map[string]any {
 				"RunRequest": map[string]any{"type": "object", "required": []any{"task"}, "additionalProperties": false, "properties": map[string]any{
 					"task": map[string]any{"type": "string", "maxLength": 20000}, "provider": str, "model": str,
 					"checker":   map[string]any{"type": "string", "description": "403 unless the server runs with -allow-checker"},
+					"mode":      str,
 					"max_turns": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}, "max_usd": map[string]any{"type": "number", "minimum": 0}}},
 				"RunStarted": map[string]any{"type": "object", "properties": map[string]any{"id": str, "status": str}},
 				"RunInfo": map[string]any{"type": "object", "properties": map[string]any{"id": str, "task": str, "started_at": str, "status": map[string]any{"type": "string",
@@ -755,6 +763,7 @@ func buildAPIRunner(cfg apiRunnerConfig) apiRunner {
 			sandboxNet:       cfg.sandboxNet,
 			otelProvider:     providerName(prov),
 			otelModel:        modelName(mod),
+			agentMode:        project.NormalizeModeName(req.Mode),
 			maxContextTokens: contextTokenBudget(cfg.prof.ContextTokens),
 			systemAppend:     systemAppend,
 		}, client, req.Task)

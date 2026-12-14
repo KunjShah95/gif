@@ -306,14 +306,27 @@ func (a *acpAgent) planPrompt(ctx context.Context, s *acp.Session, text string, 
 	hist := append([]llm.Message{}, a.hist[s.ID]...)
 	a.mu.Unlock()
 	msgs := append(hist, llm.Message{Role: "user", Content: text, Images: images})
-	resp, err := a.client.Complete(ctx, llm.Request{
+	planReq := llm.Request{
 		System:   "You are a planning agent inside a coding editor. Reply with a concrete step-by-step plan (no tool calls, no code edits): ordered steps, files likely touched, and how each step will be verified.",
 		Messages: msgs,
-	})
+	}
+	var resp llm.Response
+	var err error
+	if sc, ok := a.client.(llm.StreamingClient); ok {
+		// Stream fragments as they arrive (parity with build prompts);
+		// CompleteStream returns the full text for persistence.
+		resp, err = sc.CompleteStream(ctx, planReq, func(frag string) {
+			sink.Update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": frag}})
+		})
+	} else {
+		resp, err = a.client.Complete(ctx, planReq)
+		if err == nil {
+			sink.Update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": resp.Text}})
+		}
+	}
 	if err != nil {
 		return "", err
 	}
-	sink.Update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": resp.Text}})
 	a.mu.Lock()
 	if a.hist == nil {
 		a.hist = map[string][]llm.Message{}
@@ -384,6 +397,7 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 		sandboxNet:       a.sandboxNet,
 		maxContextTokens: contextTokenBudget(0),
 		noLearn:          true,
+		agentMode:        s.Mode, // "plan" is served above; build/readonly run here
 		images:           images,
 		mcpServers:       a.mcpFor(s.ID),
 	}

@@ -17,6 +17,7 @@ import (
 //	name: reviewer
 //	description: Reviews diffs for bugs; use after code changes
 //	tools: read_file, search, run_command(go test*)
+//	mode: readonly                      (agent mode: build|plan|readonly)
 //	model: gpt-5-mini
 //	max_turns: 12
 //	skills: fix-go-tests, review-checklist   (learned skills preloaded into the prompt)
@@ -27,8 +28,12 @@ type Agent struct {
 	Name        string
 	Description string
 	Tools       []string // allow-list (rules: tool or tool(glob)); empty = all tools
-	Model       string
-	MaxTurns    int
+	// Mode, when set, is the agent mode this subagent runs in
+	// (build|plan|readonly, see LookupMode); empty = inherit the
+	// parent run's mode.
+	Mode     string
+	Model    string
+	MaxTurns int
 	// Skills lists learned skills (.gif/skills/<name>/SKILL.md, see
 	// internal/learn) whose full body is preloaded into the subagent's
 	// system prompt at spawn (issue #47).
@@ -93,10 +98,16 @@ func LoadAgents(root, home string) ([]Agent, []string) {
 			case strings.TrimSpace(body) == "":
 				warns = append(warns, fmt.Sprintf("%s: empty prompt", p))
 				continue
+			case strings.TrimSpace(meta["mode"]) != "" && !func() bool { _, ok := LookupMode(meta["mode"]); return ok }():
+				warns = append(warns, fmt.Sprintf("%s: invalid mode %q (want %s)", p, meta["mode"], ModeNames()))
+				continue
 			}
 			a := Agent{Name: name, Description: meta["description"], Model: meta["model"], Prompt: strings.TrimSpace(body), Path: p,
 				Tools:  ParseList(meta["tools"]),
 				Skills: ParseList(meta["skills"])}
+			if strings.TrimSpace(meta["mode"]) != "" {
+				a.Mode = NormalizeModeName(meta["mode"])
+			}
 			switch strings.ToLower(strings.TrimSpace(meta["memory"])) {
 			case "isolated", "true", "yes", "1":
 				a.Memory = true

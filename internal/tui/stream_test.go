@@ -45,3 +45,35 @@ func TestStreamingEventsUpdateOneEntry(t *testing.T) {
 		t.Fatalf("stream buffer should reset, got %q", m.stream)
 	}
 }
+
+func TestShellOutputEventsAccumulateOneEntry(t *testing.T) {
+	m := NewRun(func() {})
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = out.(Model)
+	for _, frag := range []string{"compiling...\n", "ok pkg\n"} {
+		out, _ = m.Update(FormatEvent("shell_output", map[string]any{"chunk": frag}))
+		m = out.(Model)
+	}
+	text := m.transcript.PlainText()
+	if !strings.Contains(text, "compiling...") || !strings.Contains(text, "ok pkg") {
+		t.Fatalf("shell chunks missing: %q", text)
+	}
+	if strings.Count(text, "compiling...") != 1 {
+		t.Fatalf("shell output should live in one updated entry:\n%s", text)
+	}
+	if !m.shellOpen {
+		t.Fatal("shell entry should still be open after shell chunks")
+	}
+	// A following tool event closes the shell entry; the stored full
+	// result is the authoritative text.
+	out, _ = m.Update(FormatEvent("tool", map[string]any{"tool": "run_tests", "args": "{\"command\":\"go test\"}", "result": "ok pkg"}))
+	m = out.(Model)
+	if m.shellOpen || m.shellStream != "" {
+		t.Fatalf("tool event must close shell entry: open=%v stream=%q", m.shellOpen, m.shellStream)
+	}
+	// Mode events render as a readable line, not a flattened payload.
+	ev := FormatEvent("mode", map[string]any{"mode": "plan"})
+	if ev.Text == "" || strings.Contains(ev.Text, "mode=plan") {
+		t.Fatalf("mode event text = %q", ev.Text)
+	}
+}

@@ -87,6 +87,26 @@ func TestPasteImagesUnimage(t *testing.T) {
 	}
 }
 
+func TestModeCommand(t *testing.T) {
+	st := &State{}
+	res, _ := Execute(context.Background(), st, Callbacks{}, "/mode")
+	if !strings.Contains(res.Output, "agent mode: build") || !strings.Contains(res.Output, "readonly") {
+		t.Fatalf("default /mode: %q", res.Output)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/mode readonly")
+	if st.Mode != "readonly" || !strings.Contains(res.Output, "agent mode set: readonly") {
+		t.Fatalf("/mode readonly: %q state=%+v", res.Output, st)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/mode bogus")
+	if !strings.Contains(res.Output, "unknown mode") || st.Mode != "readonly" {
+		t.Fatalf("/mode bogus must not change state: %q state=%+v", res.Output, st)
+	}
+	res, _ = Execute(context.Background(), st, Callbacks{}, "/status")
+	if !strings.Contains(res.Output, "mode=readonly") {
+		t.Fatalf("/status should show mode: %q", res.Output)
+	}
+}
+
 func TestUpdateCommand(t *testing.T) {
 	st := &State{}
 	if r, _ := Execute(context.Background(), st, Callbacks{}, "/update"); !strings.Contains(r.Output, "not available") {

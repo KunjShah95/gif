@@ -32,6 +32,7 @@ type State struct {
 	Files     []string // workspace-relative file paths for @-mention completion
 	Lessons   int      // sleep-consolidation lessons available
 	Plan      bool     // plan-and-execute mode for submitted tasks
+	Mode      string   // agent mode: build|plan|readonly (project.LookupMode)
 }
 
 // Callbacks supply context-specific effects. Nil callbacks fall back to
@@ -88,6 +89,7 @@ var All = []Command{
 	{"status", "show session configuration", "/status"},
 	{"clear", "clear the transcript/output area", "/clear"},
 	{"plan", "toggle plan-and-execute mode", "/plan [on|off]"},
+	{"mode", "show/set agent mode (build|plan|readonly)", "/mode [build|plan|readonly]"},
 	{"sessions", "list past runs, or reopen a transcript", "/sessions [run-id]"},
 	{"undo", "revert the file changes of the last task", "/undo"},
 	{"redo", "re-apply the changes you just undid", "/redo"},
@@ -323,8 +325,9 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 		}
 		return Result{Output: toolsText()}, nil
 	case "status":
-		return Result{Output: fmt.Sprintf("provider=%s model=%s mcp=%v speak=%v images=%d task=%q",
-			st.Provider, orNone(st.Model), st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
+		modeName, _ := project.LookupMode(st.Mode)
+		return Result{Output: fmt.Sprintf("provider=%s model=%s mode=%s mcp=%v speak=%v images=%d task=%q",
+			st.Provider, orNone(st.Model), modeName.Name, st.MCP, st.Speak, len(st.Images), truncate(st.Task, 80))}, nil
 	case "clear":
 		if cb.Clear != nil {
 			cb.Clear()
@@ -344,6 +347,22 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			state = "on"
 		}
 		return Result{Output: fmt.Sprintf("plan mode %s (applies to the next task)", state)}, nil
+	case "mode":
+		cur, _ := project.LookupMode(st.Mode)
+		if args == "" {
+			var b strings.Builder
+			b.WriteString(fmt.Sprintf("agent mode: %s (applies to the next task)\n", cur.Name))
+			for _, m := range project.AllModes() {
+				b.WriteString(fmt.Sprintf("  %-9s %s\n", m.Name, m.Description))
+			}
+			return Result{Output: strings.TrimRight(b.String(), "\n")}, nil
+		}
+		m, ok := project.LookupMode(args)
+		if !ok {
+			return Result{Output: fmt.Sprintf("unknown mode %q (want %s)", args, project.ModeNames())}, nil
+		}
+		st.Mode = m.Name
+		return Result{Output: fmt.Sprintf("agent mode set: %s (%s)", m.Name, m.Description)}, nil
 	case "sessions":
 		return Result{Output: listSessions(st.Workspace, args)}, nil
 	case "resume":

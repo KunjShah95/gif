@@ -39,8 +39,9 @@ const ProtocolVersion = 1
 type Session struct {
 	ID  string
 	Cwd string
-	// Mode is "build" (default, coding agent) or "plan" (planning only,
-	// no edits) ? set via session/set_mode (issue #68).
+	// Mode is "build" (default, coding agent), "plan" (planning only,
+	// no edits) or "readonly" (read tools only) ? set via
+	// session/set_mode (issue #68; names shared with project.LookupMode).
 	Mode string
 	// MCPServers are the MCP servers the client passed in session/new or
 	// session/load (issue #42); the agent wires them into its runs.
@@ -325,15 +326,15 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) {
 		}
 		s.smu.Lock()
 		sess := s.sessions[p.SessionID]
-		if sess != nil && (mode == "plan" || mode == "build") {
+		if sess != nil && (mode == "plan" || mode == "build" || mode == "readonly") {
 			sess.Mode = mode
 		}
 		s.smu.Unlock()
 		switch {
 		case sess == nil:
 			s.fail(m.ID, -32602, "unknown session "+p.SessionID)
-		case mode != "plan" && mode != "build":
-			s.fail(m.ID, -32602, fmt.Sprintf("unknown mode %q (want plan|build)", mode))
+		case mode != "plan" && mode != "build" && mode != "readonly":
+			s.fail(m.ID, -32602, fmt.Sprintf("unknown mode %q (want build|plan|readonly)", mode))
 		default:
 			s.reply(m.ID, map[string]any{"currentModeId": mode})
 		}
@@ -345,17 +346,22 @@ func (s *Server) handle(ctx context.Context, m rpcMsg) {
 }
 
 // sessionModes advertises the modes session/new and session/load report
-// (issue #68): build = full coding agent, plan = planning only.
+// (issue #68): build = full coding agent, plan = planning only,
+// readonly = read tools only. Ids match project.LookupMode names.
 func sessionModes() []map[string]any {
 	return []map[string]any{
 		{"id": "build", "name": "Build"},
 		{"id": "plan", "name": "Plan"},
+		{"id": "readonly", "name": "Read-only"},
 	}
 }
 
 func sessionMode(s *Session) string {
-	if s != nil && s.Mode == "plan" {
-		return "plan"
+	if s != nil {
+		switch s.Mode {
+		case "plan", "readonly":
+			return s.Mode
+		}
 	}
 	return "build"
 }

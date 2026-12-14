@@ -227,6 +227,11 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			if len(def.Tools) > 0 {
 				c.rules = project.Rules{Allow: def.Tools, Deny: cfg.rules.Deny}
 			}
+			if def.Mode != "" {
+				// The definition's agent mode overrides the parent
+				// run's posture for this subagent only.
+				c.agentMode = def.Mode
+			}
 			if def.Model != "" && cfg.clientFor != nil {
 				if mc, merr := cfg.clientFor(def.Model); merr == nil {
 					wk = mc

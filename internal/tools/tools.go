@@ -102,6 +102,12 @@ type Registry struct {
 	// Terminal, when set (and sandbox is off), runs shell commands in the
 	// editor's terminal (ACP terminal/*) instead of a local subprocess.
 	Terminal TerminalRunner
+	// OnShellOutput, when set, receives shell output chunks (complete
+	// lines, secret-redacted) as run_command/run_tests produce them, so a
+	// TUI/API/RPC client can stream a long command live instead of waiting
+	// for the buffered result. Display only: the returned tool result is
+	// unchanged. Nil = buffered behaviour exactly as before.
+	OnShellOutput func(chunk string)
 }
 
 // FSReader reads a file's text (editor-backed in ACP mode).
@@ -170,6 +176,12 @@ func (r Registry) shell(ctx context.Context, command string, timeout time.Durati
 			return "", fmt.Errorf("sandbox requested but unavailable on this host (%v); command not run. Restart without -sandbox to run unsandboxed", err)
 		}
 		command = wrapped
+	}
+	if r.OnShellOutput != nil {
+		cb := r.OnShellOutput
+		return RunShellStream(ctx, r.Root, command, timeout, func(chunk string) {
+			cb(guard.RedactString(chunk))
+		})
 	}
 	return RunShell(ctx, r.Root, command, timeout)
 }
@@ -429,6 +441,20 @@ func (r Registry) search(ctx context.Context, query, sub string) (string, error)
 // stdout+stderr, capped. A non-zero exit returns the output AND an error
 // carrying it, so the loop can show the model exactly what failed.
 func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (string, error) {
+	return runShell(ctx, dir, command, timeout, nil)
+}
+
+// RunShellStream is RunShell with live output: onChunk receives each
+// complete line of combined stdout+stderr as the process produces it (the
+// final partial line is delivered at exit). Streaming is display-only:
+// the returned (string, error) is identical to RunShell's, so callers that
+// record or feed back the result see no difference. Chunks are NOT
+// redacted here; Registry redacts before forwarding run_command output.
+func RunShellStream(ctx context.Context, dir, command string, timeout time.Duration, onChunk func(string)) (string, error) {
+	return runShell(ctx, dir, command, timeout, onChunk)
+}
+
+func runShell(ctx context.Context, dir, command string, timeout time.Duration, onChunk func(string)) (string, error) {
 	if strings.TrimSpace(command) == "" {
 		return "", fmt.Errorf("empty command")
 	}
@@ -451,10 +477,21 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 	}
 	cmd.Dir = dir
 	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	sink := (*streamSink)(nil)
+	if onChunk != nil {
+		sink = &streamSink{onChunk: onChunk}
+		cmd.Stdout = sink
+		cmd.Stderr = sink
+	} else {
+		cmd.Stdout = &buf
+		cmd.Stderr = &buf
+	}
 	err := cmd.Run()
 	rawOut := buf.String()
+	if sink != nil {
+		sink.Flush()
+		rawOut = sink.all.String()
+	}
 	out := capOut(rawOut)
 	if len(rawOut) > maxOut {
 		if spillPath, serr := spillOutput(rawOut); serr == nil {
@@ -468,6 +505,47 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 		return out, fmt.Errorf("command failed (%s): %s\n%s", command, err, out)
 	}
 	return out, nil
+}
+
+// streamSink accumulates combined shell output while forwarding complete
+// lines to onChunk as they arrive. Safe for concurrent stdout/stderr
+// writers (exec.Cmd may call Write from two goroutines when the writers
+// differ; with one shared sink they are already serialized by the pipe).
+type streamSink struct {
+	mu      sync.Mutex
+	all     bytes.Buffer // every byte, for the buffered result
+	pending []byte       // partial line not yet terminated
+	onChunk func(string)
+}
+
+func (s *streamSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.all.Write(p)
+	s.pending = append(s.pending, p...)
+	for {
+		i := bytes.IndexByte(s.pending, '\n')
+		if i < 0 {
+			break
+		}
+		if s.onChunk != nil {
+			s.onChunk(string(s.pending[:i+1]))
+		}
+		s.pending = s.pending[i+1:]
+	}
+	return len(p), nil
+}
+
+// Flush delivers the final unterminated partial line, if any.
+func (s *streamSink) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) > 0 {
+		if s.onChunk != nil {
+			s.onChunk(string(s.pending))
+		}
+		s.pending = nil
+	}
 }
 
 // applyEdit applies an edit_file replacement with pi-style fallbacks

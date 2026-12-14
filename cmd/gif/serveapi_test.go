@@ -141,6 +141,7 @@ func TestAPICreateRunValidation(t *testing.T) {
 		"turns too high":    {`{"task":"x","max_turns":1000}`, 400},
 		"negative budget":   {`{"task":"x","max_usd":-1}`, 400},
 		"unknown provider":  {`{"task":"x","provider":"nope-nope"}`, 400},
+		"unknown mode":      {`{"task":"x","mode":"yolo"}`, 400},
 	}
 	for name, c := range bad {
 		if code, body := call(t, srv, "POST", "/api/runs", c.body, nil); code != c.want {
@@ -150,6 +151,17 @@ func TestAPICreateRunValidation(t *testing.T) {
 	huge := `{"task":"` + strings.Repeat("a", 2<<20) + `"}`
 	if code, _ := call(t, srv, "POST", "/api/runs", huge, nil); code != 400 && code != 413 {
 		t.Errorf("oversized body must be rejected, got %d", code)
+	}
+}
+
+func TestAPIRunModeReachesRunner(t *testing.T) {
+	_, fr, srv := newTestAPI(t, 1)
+	code, body := call(t, srv, "POST", "/api/runs", `{"task":"review","mode":"readonly"}`, nil)
+	if code != 202 {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	if got := <-fr.seen; got.Mode != "readonly" {
+		t.Fatalf("runner got mode %q, want readonly (%+v)", got.Mode, got)
 	}
 }
 

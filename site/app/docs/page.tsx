@@ -1,70 +1,85 @@
 import type { Metadata } from "next";
-import { DocsBrowser } from "@/components/DocsBrowser";
-import { Footer } from "@/components/Footer";
+import Link from "next/link";
 import { JsonLd } from "@/components/JsonLd";
-import { Nav } from "@/components/Nav";
-import { getDocs } from "@/lib/docs";
+import { getDocs, getGroups } from "@/lib/docs";
 import { SITE_URL } from "@/lib/site";
 
+const DESCRIPTION =
+  "Documentation for GIF, the open-source self-healing coding agent in Go: install, quickstart, guides, concepts, CLI and configuration reference, evaluation and design.";
+
 export const metadata: Metadata = {
-  title: "Docs: architecture, agent loop, self-healing and evals",
-  description:
-    "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap. Copy any doc straight into your LLM.",
+  title: "Documentation",
+  description: DESCRIPTION,
   alternates: { canonical: "/docs" },
   openGraph: {
-    title: "GIF Docs: architecture, agent loop, self-healing and evals",
-    description:
-      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap.",
+    title: "GIF documentation",
+    description: DESCRIPTION,
     url: "/docs",
     images: [{ url: "/opengraph-image", width: 1200, height: 630, alt: "GIF documentation" }],
   },
-  twitter: {
-    card: "summary_large_image",
-    title: "GIF Docs: architecture, agent loop, self-healing and evals",
-    description:
-      "Every GIF design document in one place: architecture, agent loop, self-healing, guardrails, RAG, evaluation, providers and roadmap.",
-    images: ["/opengraph-image"],
-  },
+  twitter: { card: "summary_large_image", title: "GIF documentation", description: DESCRIPTION, images: ["/opengraph-image"] },
 };
 
-export default function DocsPage() {
+const START = [
+  { slug: "quickstart", title: "Quickstart", text: "Install GIF, connect a model and fix a failing test in five minutes." },
+  { slug: "cli-reference", title: "CLI reference", text: "Every command and flag, grouped by what you are trying to do." },
+  { slug: "configuration", title: "Configuration", text: "gif.yaml, environment variables, permissions and the trust model." },
+  { slug: "05-agent-loop-and-patterns", title: "How the agent works", text: "The loop, checkpoints and the six healing levels." },
+];
+
+export default function DocsIndex() {
   const docs = getDocs();
+  const groups = getGroups();
 
   const structuredData = {
     "@context": "https://schema.org",
     "@type": "CollectionPage",
     name: "GIF documentation",
     url: `${SITE_URL}/docs`,
-    hasPart: docs.map((doc) => ({
-      "@type": "TechArticle",
-      headline: doc.title,
-      url: `${SITE_URL}/docs/${doc.slug}`,
-    })),
+    hasPart: docs.map((doc) => ({ "@type": "TechArticle", headline: doc.title, url: `${SITE_URL}/docs/${doc.slug}` })),
   };
 
   return (
-    <>
+    <div className="dx-page home">
       <JsonLd data={structuredData} />
-      <a className="skip" href="#main">
-        Skip to content
-      </a>
-      <Nav />
-      <main id="main" className="docs">
-        <div className="wrap">
-          <header className="docs-head">
-            <p className="label">Documentation</p>
-            <h1>
-              Every design decision, <em>in the open.</em>
-            </h1>
-            <p className="section-lede">
-              All {docs.length} documents, readable here and copyable in one click as raw markdown
-              or as a prompt ready for Claude, ChatGPT, Gemini or any other model.
-            </p>
-          </header>
-          <DocsBrowser docs={docs} activeSlug={docs[0]?.slug ?? ""} />
+      <div className="dx-article wide">
+        <header className="dx-hero">
+          <h1>
+            GIF <em>documentation</em>
+          </h1>
+          <p>
+            A coding agent that checkpoints before it changes anything, verifies its own work, and heals when a step
+            fails. Start with the quickstart, or jump to the reference.
+          </p>
+        </header>
+
+        <ul className="dx-cards">
+          {START.map((card) => (
+            <li key={card.slug}>
+              <Link href={`/docs/${card.slug}`}>
+                <b>{card.title}</b>
+                <span>{card.text}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+
+        <div className="dx-groups">
+          {groups.map((group) => (
+            <section key={group.id} aria-labelledby={`g-${group.id}`}>
+              <h2 id={`g-${group.id}`}>{group.title}</h2>
+              <p>{group.blurb}</p>
+              <ul>
+                {group.docs.map((doc) => (
+                  <li key={doc.slug}>
+                    <Link href={`/docs/${doc.slug}`}>{doc.title}</Link>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
         </div>
-      </main>
-      <Footer />
-    </>
+      </div>
+    </div>
   );
 }

@@ -1,11 +1,11 @@
-import { getDocs } from "@/lib/docs";
+import { getGroups } from "@/lib/docs";
 import { FAQS, FITS, REPO_URL, SITE_DESCRIPTION, SITE_URL, UPDATED, VERSION } from "@/lib/site";
 
 export const dynamic = "force-static";
 
 // llms.txt (llmstxt.org): a plain-markdown map of the site for AI assistants.
 export function GET() {
-  const docs = getDocs();
+  const groups = getGroups();
 
   const body = `# GIF (Go Intelligent Fixer)
 
@@ -24,11 +24,18 @@ Key facts:
 
 ## Install
 
-- [Install and run](${SITE_URL}/docs/21-install-and-run): \`go install github.com/KunjShah95/gif/cmd/gif@latest\`, then \`gif doctor\` and \`gif run -tui\`.
+- [Quickstart](${SITE_URL}/docs/quickstart) and [Install and run](${SITE_URL}/docs/21-install-and-run): \`go install github.com/KunjShah95/gif/cmd/gif@latest\`, then \`gif doctor\` and \`gif run -tui\`.
 
 ## Docs
 
-${docs.map((doc) => `- [${doc.title}](${SITE_URL}/docs/${doc.slug})${doc.summary ? `: ${doc.summary}` : ""}`).join("\n")}
+${groups
+  .map(
+    (group) =>
+      `### ${group.title}\n\n${group.docs
+        .map((doc) => `- [${doc.title}](${SITE_URL}/docs/${doc.slug})${doc.summary ? `: ${doc.summary}` : ""}`)
+        .join("\n")}`,
+  )
+  .join("\n\n")}
 
 ## FAQ
 

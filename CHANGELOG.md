@@ -6,6 +6,7 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 ## Unreleased
 
 ### Added
+- **Docs site redesigned from scratch:** grouped sidebar (Get started, Guides, Concepts, Reference, Evaluation, Design, Project), on-this-page table of contents with scroll-spy, ⌘K full-text search, breadcrumbs, callouts, copy buttons on code, Copy page / Open in Claude / ChatGPT / Edit on GitHub actions, raw markdown at `/docs/raw/<slug>`, and new Introduction, Quickstart, CLI reference and Configuration pages.
 - **Eval suite:** 36 new cards (t21–t56; 60 total), a `split: heldout|dev` field (held-out cards never write to the origin store, so lessons cannot be learned from them), `gif eval -split`, `-repeat k` with pass@1/pass@k and flaky-card detection (`-fail-flaky`), `evals/quarantine.txt`, and a CI `eval gate` job (flake detection + mechanism non-inferiority gate).
 - **Persisted permission rules** (`settings.json` allow/ask/deny, `/permissions`, always-allow in the approval dialog) and **named subagents** (`.gif/agents/*.md`).
 - **Coordinator worktree isolation:** `isolate: true` tasks run in their own git worktree, return a patch, and merge with `task_apply` (clean merge, conflict report, overlap warnings).

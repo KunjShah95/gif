@@ -276,7 +276,10 @@ func containerBuild(workDir, cmd string) (string, error) {
 		// GIF_* hook env vars are passed through when set on the host.
 		"--env GIF_HOOK_EVENT --env GIF_TOOL --env GIF_WORKSPACE " +
 		"-v " + shellQuote(mnt) + hostMnt +
-		" -v " + shellQuote(filepath.ToSlash(f.Name())) + ":/sandbox/check.sh:ro" +
+		// The WHOLE src:dst:ro spec is one quoted argument: quoting only
+		// the source leaves the drive colon + destination + :ro looking
+		// like extra colons to docker on Windows ("too many colons").
+		" -v " + shellQuote(filepath.ToSlash(f.Name())+":/sandbox/check.sh:ro") +
 		" -w /work -e HOME=/work/.sandbox/home -e TMPDIR=/tmp" +
 		" -e GOCACHE=/work/.sandbox/gocache -e GOPATH=/work/.sandbox/gopath" +
 		" " + shellQuote(containerImage()) + " sh /sandbox/check.sh", nil
@@ -296,10 +299,62 @@ func shellQuote(s string) string {
 	return quote(s)
 }
 
+// IsContainerLine reports whether a wrapped line is a direct
+// docker/podman invocation (the container backend's output shape).
+func IsContainerLine(line string) bool {
+	line = strings.TrimSpace(line)
+	return strings.HasPrefix(line, "docker run ") || strings.HasPrefix(line, "podman run ")
+}
+
+// parseSimpleArgs tokenizes a container line built by containerBuild:
+// whitespace-separated tokens with double-quoted segments (the only
+// quoting shellQuote emits on Windows). Doubled quotes inside a quoted
+// segment are literal quotes.
+func parseSimpleArgs(line string) []string {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	started := false
+	runes := []rune(line)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		switch {
+		case inQuote && c == '"' && i+1 < len(runes) && runes[i+1] == '"':
+			cur.WriteRune('"')
+			i++
+		case c == '"':
+			inQuote = !inQuote
+			started = true
+		case !inQuote && (c == ' ' || c == '\t'):
+			if started {
+				out = append(out, cur.String())
+				cur.Reset()
+				started = false
+			}
+		default:
+			cur.WriteRune(c)
+			started = true
+		}
+	}
+	if started {
+		out = append(out, cur.String())
+	}
+	return out
+}
+
 // shellExec runs a wrapped line with the same shell the agent's run_command
-// uses on this platform.
+// uses on this platform. On Windows, container lines are executed DIRECTLY
+// as argv instead of through cmd /C: Go's quoting of the whole line makes
+// cmd preserve inner quotes, and docker then rejects the quoted mount
+// specs ("too many colons", issue #43). The line is machine-built by
+// containerBuild, so argv parsing is exact.
 func shellExec(ctx context.Context, line string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
+		if IsContainerLine(line) {
+			if argv := parseSimpleArgs(line); len(argv) > 0 {
+				return exec.CommandContext(ctx, argv[0], argv[1:]...)
+			}
+		}
 		return exec.CommandContext(ctx, "cmd", "/C", line)
 	}
 	return exec.CommandContext(ctx, "sh", "-c", line)

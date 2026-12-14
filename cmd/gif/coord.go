@@ -240,6 +240,11 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		if resumed {
 			runBrief = "Continue this task; you were interrupted and are resuming from your earlier work in the history above. Do not redo finished steps: verify the workspace state first.\n\nOriginal brief:\n" + t.Brief
 		}
+		// Typed handoff (doc 34): propagate the contract to the worker node
+		// instead of relying on the brief's free text to carry done_when.
+		if checker := effectiveChecker(c.root, cfg.checker); checker != "" && !strings.Contains(strings.ToLower(runBrief), "done_when") {
+			runBrief += fmt.Sprintf("\n\nContract:\n- goal: %s\n- done_when: checker `%s` exits 0\n- your final report must include: checker evidence, files touched, anything unresolved", t.Title, checker)
+		}
 		res, err := runAgent(rctx, c, wk, runBrief)
 		_ = cfg.st.Event(runID, "finished", map[string]any{"status": string(res.Status), "turns": res.Turns, "note": res.Note})
 		out := res.Final

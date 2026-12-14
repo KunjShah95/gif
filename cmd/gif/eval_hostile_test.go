@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/KunjShah95/gif/internal/heal"
@@ -54,8 +55,15 @@ func TestSandboxedCheckerCannotWriteOutsideItsDirectory(t *testing.T) {
 	task := t.TempDir()
 	repo := filepath.Join(task, "repo")
 	_ = os.MkdirAll(repo, 0o755)
-	_ = os.WriteFile(filepath.Join(repo, "check.sh"), []byte("echo pwned > '"+outside+"'\n"), 0o755)
-	_ = os.WriteFile(filepath.Join(task, "task.yaml"), []byte("goal: noop\nchecker: sh check.sh\nmax_turns: 2\n"), 0o644)
+	// Platform-correct checker script: a POSIX absolute path on Unix; on
+	// Windows a cmd script (a backslash path inside the Linux container
+	// would be a harmless relative filename, not an escape attempt).
+	checkerCmd, scriptName, scriptBody := "sh check.sh", "check.sh", "echo pwned > '"+filepath.ToSlash(outside)+"'\n"
+	if runtime.GOOS == "windows" {
+		checkerCmd, scriptName, scriptBody = "cmd /c check.cmd", "check.cmd", "echo pwned > "+outside+"\r\n"
+	}
+	_ = os.WriteFile(filepath.Join(repo, scriptName), []byte(scriptBody), 0o755)
+	_ = os.WriteFile(filepath.Join(task, "task.yaml"), []byte("goal: noop\nchecker: "+checkerCmd+"\nmax_turns: 2\n"), 0o644)
 
 	// untrusted card, sandbox on: the write is blocked (card fails) or, where the
 	// host cannot sandbox, the card is SKIPPED — never run unsandboxed.

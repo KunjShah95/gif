@@ -369,6 +369,22 @@ func (k sink) Update(update map[string]any) {
 	k.s.notify("session/update", map[string]any{"sessionId": k.sid, "update": update})
 }
 
+// NotifyExt sends an extension notification (method must start with "_",
+// per the ACP extensibility rules): strict clients ignore unknown _
+// methods instead of failing to parse an unknown session/update tag
+// (issue #68/#66 SDK interop finding).
+func (k sink) NotifyExt(method string, params any) {
+	if m, ok := params.(map[string]any); ok {
+		merged := make(map[string]any, len(m)+1)
+		for kk, vv := range m {
+			merged[kk] = vv
+		}
+		merged["sessionId"] = k.sid
+		params = merged
+	}
+	k.s.notify(method, params)
+}
+
 func (k sink) Permission(ctx context.Context, req PermissionRequest) (bool, error) {
 	resp, err := k.s.call(ctx, "session/request_permission", map[string]any{
 		"sessionId": k.sid,

@@ -432,7 +432,7 @@ func splitCommaList(s string) []string {
 // parseAblate parses the -ablate flag list (heal,retry,loopblock,detail,memory,rag).
 func parseAblate(s string) map[string]bool {
 	valid := map[string]bool{"heal": true, "retry": true, "loopblock": true, "detail": true, "memory": true, "rag": true, "prune": true, "learn": true,
-		"tool_search": true, "ptc": true, "compaction": true, "coord": true}
+		"tool_search": true, "ptc": true, "compaction": true, "coord": true, "stall": true}
 	out := map[string]bool{}
 	for _, part := range strings.Split(s, ",") {
 		p := strings.ToLower(strings.TrimSpace(part))
@@ -440,7 +440,7 @@ func parseAblate(s string) map[string]bool {
 			continue
 		}
 		if !valid[p] {
-			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord)\n", p)
+			fmt.Fprintf(os.Stderr, "warning: unknown ablation %q (valid: heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord,stall)\n", p)
 			continue
 		}
 		out[p] = true
@@ -451,6 +451,7 @@ func parseAblate(s string) map[string]bool {
 func applyAblate(cfg *runConfig, ablate map[string]bool, maxUSD float64) {
 	cfg.noRetry = ablate["heal"] || ablate["retry"]
 	cfg.noLoopBlock = ablate["heal"] || ablate["loopblock"]
+	cfg.noStallExit = ablate["heal"] || ablate["stall"]
 	cfg.noHealReflect = ablate["heal"] || ablate["reflect"]
 	cfg.noDetail = ablate["detail"]
 	cfg.noPrune = ablate["heal"] || ablate["prune"]
@@ -630,16 +631,16 @@ type runConfig struct {
 	onDelta          func(turn int, text string) // stream fragments to the TUI
 	approveFn        func(tool, reason, args string) bool
 	// Ablations + cost budget (eval harness, docs/25)
-	websearch                                                websearch.Config // opt-in web_search/web_fetch
-	noLearn, noReflect                                       bool             // learning loop off / no post-run reflection call
-	learnRoot                                                string           // where skills+memory live (default: root; eval uses the origin workspace)
-	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune bool
-	noHealReflect                                            bool     // ablate heal/reflect: no in-loop critic/stall (issue #77)
-	noToolSearch, noPTC, noCoord                             bool     // mechanism ablations (docs/25)
-	sandbox                                                  bool     // agent shell/git tools run sandboxed (-sandbox)
-	sandboxNet                                               []string // sandbox network allowlist (-sandbox-allow-net)
-	bloatTools                                               int      // eval only: synthetic extension tools so Tool Search has something to defer
-	maxUSD                                                   float64
+	websearch                                                             websearch.Config // opt-in web_search/web_fetch
+	noLearn, noReflect                                                    bool             // learning loop off / no post-run reflection call
+	learnRoot                                                             string           // where skills+memory live (default: root; eval uses the origin workspace)
+	noRetry, noLoopBlock, noDetail, noMemory, noRAG, noPrune, noStallExit bool
+	noHealReflect                                                         bool     // ablate heal/reflect: no in-loop critic/stall (issue #77)
+	noToolSearch, noPTC, noCoord                                          bool     // mechanism ablations (docs/25)
+	sandbox                                                               bool     // agent shell/git tools run sandboxed (-sandbox)
+	sandboxNet                                                            []string // sandbox network allowlist (-sandbox-allow-net)
+	bloatTools                                                            int      // eval only: synthetic extension tools so Tool Search has something to defer
+	maxUSD                                                                float64
 	// Opt-in OpenTelemetry export (issue #48); empty = GIF_OTEL_* env.
 	otelExporter, otelEndpoint, otelFile string
 	otelProvider, otelModel              string
@@ -1055,6 +1056,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		NoHealReflect:    cfg.noHealReflect,
 		ReflectClient:    cfg.reflectClient,
 		NoLoopBlock:      cfg.noLoopBlock,
+		NoStallExit:      cfg.noStallExit,
 		NoDetail:         cfg.noDetail,
 		NoPrune:          cfg.noPrune,
 		OnDelta:          cfg.onDelta,
@@ -1157,7 +1159,42 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 			}
 		}
 	}
+	// Contract + judge freeze (doc 34): record the definition of done and
+	// hash the judge inputs BEFORE the agent acts. Every entrypoint
+	// (run/eval/REPL/ACP/coord subagent) funnels through runAgent, so the
+	// freeze covers all of them.
+	var frozen []store.JudgeInput
+	if cfg.st != nil && cfg.runID != "" {
+		var trunc bool
+		frozen, trunc = collectJudgeInputs(cfg.root, effectiveChecker(cfg.root, cfg.checker))
+		contract := buildContract(cfg, task, frozen, trunc)
+		_ = cfg.st.WriteContract(cfg.runID, contract)
+		_ = cfg.st.Event(cfg.runID, "contract", map[string]any{
+			"goal": task, "done_when": contract.DoneWhen, "checker": contract.Checker,
+			"checker_mode": contract.CheckerMode, "judge_inputs": len(frozen),
+		})
+		opts.DoneWhen = contract.DoneWhen
+	}
 	res, err := agent.RunWithOptions(ctx, client, task, agent.Budget{MaxTurns: cfg.maxTurns, MaxCostUSD: cfg.maxUSD}, opts)
+	if err == nil && cfg.st != nil && cfg.runID != "" {
+		// Judge check (doc 34): a "done" whose judge inputs changed mid-run
+		// is unproven — downgrade to partial for review (the change is
+		// still traced either way).
+		if len(frozen) > 0 {
+			if changed := judgeChanged(cfg.root, frozen); len(changed) > 0 {
+				downgraded := res.Status == agent.StatusDone
+				_ = cfg.st.Event(cfg.runID, "judge_changed", map[string]any{
+					"files": changed, "downgraded": downgraded,
+					"checker": effectiveChecker(cfg.root, cfg.checker),
+				})
+				if downgraded {
+					res.Status = agent.StatusPartial
+					res.Note = fmt.Sprintf("judge inputs changed during run (%s); checker passed but the judge was edited — verdict needs review", strings.Join(changed, ", "))
+				}
+			}
+		}
+		_ = cfg.st.WriteProgress(cfg.runID, string(res.Status), res.Note)
+	}
 	if err == nil && learning {
 		learnAfter(ctx, cfg, client, res)
 	}
@@ -1183,7 +1220,7 @@ func cmdRun(args []string) error {
 	useTUI := fs.Bool("tui", false, "Bubble Tea TUI: compose screen (type/dictate/attach images) + live run screen")
 	useCompose := fs.Bool("compose", false, "open the compose screen (type/dictate/attach images) before the run; requires -tui")
 	planFlag := fs.Bool("plan", false, "plan-and-execute: planner splits task into steps, each run as a worker brief")
-	ablateF := fs.String("ablate", "", "ablation experiments (comma list): heal,retry,loopblock,detail,memory,rag")
+	ablateF := fs.String("ablate", "", "ablation experiments (comma list): heal,retry,loopblock,detail,memory,rag,stall")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD spend per run (0 = off; GIF_MAX_USD env)")
 	speak := fs.Bool("speak", false, "speak the final answer aloud (TTS)")
 	voice := fs.Bool("voice", false, "dictate the task by microphone (STT) instead of typing")
@@ -1854,7 +1891,7 @@ func cmdEval(args []string) error {
 	model := fs.String("model", "", "real-eval model (with -real)")
 	fakeE := fs.Bool("fake", false, "use deterministic fake LLM for all tasks (ignores scripts)")
 	realE := fs.Bool("real", false, "run tasks with a real model instead of script.json (needs -provider/-model or env)")
-	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord")
+	ablateF := fs.String("ablate", "", "ablations (comma list): heal,retry,loopblock,detail,memory,rag,prune,learn,tool_search,ptc,compaction,coord,stall")
 	maxUSDF := fs.Float64("max-usd", maxUSDBudget(), "max estimated USD per task (0 = off)")
 	learn := fs.Bool("learn", false, "after the suite, run sleep consolidation so failures become lessons")
 	outPath := fs.String("out", "", "write JSON report to this path")

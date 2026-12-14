@@ -431,14 +431,21 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	var name string
-	var argv []string
-	if runtime.GOOS == "windows" {
-		name, argv = "cmd", []string{"/C", command}
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" && sandbox.IsContainerLine(command) {
+		// Direct argv exec (issue #43): cmd /C quoting mangles the
+		// quoted mount specs docker needs on Windows paths.
+		cmd = sandbox.ShellExec(ctx, command)
 	} else {
-		name, argv = "sh", []string{"-c", command}
+		var name string
+		var argv []string
+		if runtime.GOOS == "windows" {
+			name, argv = "cmd", []string{"/C", command}
+		} else {
+			name, argv = "sh", []string{"-c", command}
+		}
+		cmd = exec.CommandContext(ctx, name, argv...)
 	}
-	cmd := exec.CommandContext(ctx, name, argv...)
 	cmd.Dir = dir
 	var buf bytes.Buffer
 	cmd.Stdout = &buf

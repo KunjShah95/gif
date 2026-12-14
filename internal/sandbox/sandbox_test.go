@@ -80,6 +80,9 @@ func TestContainerBuildIsolatesAndQuotes(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, line)
 		}
 	}
+	if runtime.GOOS != "windows" && !strings.Contains(line, work+":"+work) {
+		t.Fatalf("work dir must also be mounted at its host path (argv wraps reference it): %s", line)
+	}
 	if out, err := shellExec(context.Background(), line).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
@@ -198,10 +201,42 @@ func TestWrapArgvQuotesAndWraps(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
+	if strings.Contains(line, "/sandbox/check.sh") {
+		// Container backend: the quoted argv lives in the mounted script
+		// file, not on the docker command line.
+		b, rerr := os.ReadFile(containerScriptPath(t, line))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if !strings.Contains(string(b), "echo") || !strings.Contains(string(b), "hello world") {
+			t.Fatalf("container script lost the quoted argv: %s", b)
+		}
+		return
+	}
 	if !strings.Contains(line, "'echo'") && !strings.Contains(line, "echo") {
 		t.Fatalf("wrapped argv line missing program: %s", line)
 	}
 	if !strings.Contains(line, "hello world") {
 		t.Fatalf("wrapped argv line lost the spaced arg: %s", line)
 	}
+}
+
+// containerScriptPath extracts the host path of the generated check script
+// from a container-backend wrapped line (-v '<path>':/sandbox/check.sh:ro).
+func containerScriptPath(t *testing.T, line string) string {
+	t.Helper()
+	idx := strings.Index(line, ":/sandbox/check.sh:ro")
+	if idx < 0 {
+		t.Fatalf("no container script mount in line: %s", line)
+	}
+	head := line[:idx]
+	for _, q := range []string{"'", "\""} {
+		if start := strings.LastIndex(head, "-v "+q); start >= 0 {
+			if p := strings.Trim(head[start+len("-v "+q):], q); p != "" {
+				return p
+			}
+		}
+	}
+	t.Fatalf("cannot parse container script path from line: %s", line)
+	return ""
 }

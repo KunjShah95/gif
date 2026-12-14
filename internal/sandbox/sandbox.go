@@ -258,12 +258,21 @@ func containerBuild(workDir, cmd string) (string, error) {
 		return "", err
 	}
 	mnt := filepath.ToSlash(workDir) + ":/work"
+	// Also bind the work dir at its host path: argv-based wraps (skill
+	// scripts, MCP servers) reference host-absolute paths under the
+	// workspace, which do not exist in the container under /work alone
+	// (and /tmp is masked by the tmpfs above). POSIX paths only -- a
+	// Windows drive path cannot be a container mount destination.
+	hostMnt := ""
+	if runtime.GOOS != "windows" && filepath.IsAbs(workDir) && !strings.Contains(workDir, ":") {
+		hostMnt = " -v " + shellQuote(filepath.ToSlash(workDir)+":"+filepath.ToSlash(workDir))
+	}
 	user := ""
 	if runtime.GOOS != "windows" {
 		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
 	}
 	return rt + " run --rm --network none --read-only --tmpfs /tmp " + user +
-		"-v " + shellQuote(mnt) +
+		"-v " + shellQuote(mnt) + hostMnt +
 		" -v " + shellQuote(filepath.ToSlash(f.Name())) + ":/sandbox/check.sh:ro" +
 		" -w /work -e HOME=/work/.sandbox/home -e TMPDIR=/tmp" +
 		" -e GOCACHE=/work/.sandbox/gocache -e GOPATH=/work/.sandbox/gopath" +

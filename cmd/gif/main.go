@@ -273,14 +273,22 @@ func hookedWith(cfg runConfig, hk project.Hooks, next agent.ToolFunc) agent.Tool
 		var args any
 		_ = json.Unmarshal(call.Args, &args)
 		pl := map[string]any{"tool": call.Name, "args": args, "workspace": cfg.root}
-		if blocked, msg := hk.Run(ctx, "PreToolUse", cfg.root, call.Name, pl); blocked {
+		// Hooks run inside the sandbox when -sandbox is on (issue #65);
+		// RunSandboxed fails closed instead of running a hook unwrapped.
+		runHook := func(event string) (bool, string) {
+			if cfg.sandbox {
+				return hk.RunSandboxed(ctx, event, cfg.root, call.Name, pl, cfg.sandboxNet)
+			}
+			return hk.Run(ctx, event, cfg.root, call.Name, pl)
+		}
+		if blocked, msg := runHook("PreToolUse"); blocked {
 			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", msg)
 			return msg + ". Choose a different approach.", nil
 		}
 		out, err := next(ctx, call)
 		pl["result"] = truncate(out, 4000)
 		pl["error"] = err != nil
-		if _, msg := hk.Run(ctx, "PostToolUse", cfg.root, call.Name, pl); msg != "" {
+		if _, msg := runHook("PostToolUse"); msg != "" {
 			out += "\n[hook] " + msg
 		}
 		return out, err
@@ -627,6 +635,8 @@ type runConfig struct {
 	maxUSD                                                   float64
 	// Opt-in OpenTelemetry export (issue #48); empty = GIF_OTEL_* env.
 	otelExporter, otelEndpoint, otelFile string
+	otelProvider, otelModel              string
+	telCollector                         *telemetry.Collector // shared with coord/subagent runs (issue #70)
 	otelContent                          bool
 	memScope                             string // forced learn memory scope (agent:<name>) for isolated subagents
 	// ACP editor hooks (issue #42): fs reads/writes + terminal via the editor.
@@ -636,20 +646,37 @@ type runConfig struct {
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
-	// Opt-in OpenTelemetry export (issue #48): off unless GIF_OTEL_* env or
-	// -otel flags say otherwise. Failures are logged, never fatal.
-	telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
-	collector, telErr := telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
-	if telErr != nil {
-		fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+	// Opt-in OpenTelemetry export (issues #48/#70): off unless GIF_OTEL_*
+	// env or -otel flags say otherwise. Failures are logged, never fatal.
+	// A coord/subagent run reuses its parent's collector (cfg.telCollector)
+	// so the whole tree is one trace; only the owning top-level run
+	// creates and closes it. Every entrypoint funneling through runAgent
+	// (run/eval/improve/acp/serve-*) therefore gets coverage from env.
+	collector := cfg.telCollector
+	if collector == nil {
+		telCfg := telemetry.Resolve(telemetry.FromEnv(), cfg.otelExporter, cfg.otelEndpoint, cfg.otelFile, cfg.otelContent)
+		if telCfg.Provider == "" {
+			telCfg.Provider = cfg.otelProvider
+		}
+		if telCfg.Model == "" {
+			telCfg.Model = cfg.otelModel
+		}
+		var telErr error
+		collector, telErr = telemetry.NewFromConfig(telCfg, filepath.Join(cfg.root, ".gif", "telemetry", "otlp.jsonl"))
+		if telErr != nil {
+			fmt.Fprintln(os.Stderr, "[telemetry]", telErr)
+		}
+		if collector != nil {
+			cfg.telCollector = collector // nested coord runs share this collector
+			defer func() {
+				if cerr := collector.Close(); cerr != nil {
+					fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
+				}
+			}()
+		}
 	}
 	var telRecord func(tool, decision string)
 	if collector != nil {
-		defer func() {
-			if cerr := collector.Close(); cerr != nil {
-				fmt.Fprintln(os.Stderr, "[telemetry]", cerr)
-			}
-		}()
 		telRecord = func(tool, decision string) { collector.RecordDecision(cfg.runID, tool, decision) }
 	}
 	if cfg.checker == "" {
@@ -1337,6 +1364,8 @@ func cmdRun(args []string) error {
 		history:          resumeHistory,
 		maxContextTokens: contextTokenBudget(prof.ContextTokens),
 		otelExporter:     *otelExpF,
+		otelProvider:     providerName(effProvider),
+		otelModel:        modelName(effModel),
 		otelEndpoint:     *otelEpF,
 		otelFile:         *otelFileF,
 		otelContent:      *otelContentF,

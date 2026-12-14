@@ -47,7 +47,7 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 	}, {
 		Name:        "fan_out",
 		Description: "Run the same brief over N inputs in parallel (bounded by the task queue: at most 3 run at once) and return the merged reports in INPUT order. Use brief_template with a {} placeholder per input, e.g. \"Compare {} against the current interface\". For mutating work pass isolate:true so the parallel sessions cannot clobber each other." + agentDesc,
-		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "inputs"),
+		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"},"wait_seconds":{"type":"integer","description":"optional overall wait budget for the whole fan-out; on timeout siblings are cancelled and finished reports are returned merged with failure notes"}`+agentProp+isoProp+budgetProp, "inputs"),
 	}}
 	if !async {
 		return s
@@ -128,6 +128,10 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		// Link the task to its transcript before the agent starts, so a
 		// process killed mid-task still leaves a resumable ledger entry.
 		mgr.LinkRun(t.ID, runID)
+		if cfg.telCollector != nil {
+			// One trace tree for coordinator + subagents (issue #70).
+			cfg.telCollector.LinkChildRun(runID, cfg.runID)
+		}
 		c.runID, c.depth, c.history, c.images = runID, cfg.depth+1, hist, nil
 		parentHook := cfg.eventHook
 		c.inbox = func() []string { return mgr.TakeMessages(t.ID) }
@@ -387,16 +391,50 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			// Wait in INPUT order: the merged report follows the caller's
 			// list, not completion order (parallelism is bounded by the
 			// queue's pump, at most DefaultParallel running).
-			done := make([]coord.Task, 0, len(ids))
-			for _, id := range ids {
-				t, err := mgr.Wait(c, id)
-				if err != nil {
-					_ = mgr.Cancel(id)
-					return "", fmt.Errorf("fan_out waiting on %s: %w", id, err)
-				}
-				done = append(done, t)
+			//
+			// Failure semantics (issue #69): on any wait failure (context
+			// cancelled, or the optional wait_seconds budget expiring)
+			// cancel EVERY fan_out task -- never just the one being waited
+			// on, which would orphan its siblings -- then return whatever
+			// finished, merged in input order with per-input failure
+			// notes, instead of discarding successful work.
+			wctx := c
+			if a.WaitSeconds > 0 {
+				var cancel context.CancelFunc
+				wctx, cancel = context.WithTimeout(c, secs(a.WaitSeconds))
+				defer cancel()
 			}
-			return coord.MergeReports(done), nil
+			results := make([]coord.Task, len(ids))
+			var waitErr error
+			for i, id := range ids {
+				task, err := mgr.Wait(wctx, id)
+				if err != nil {
+					waitErr = err
+					for _, oid := range ids {
+						_ = mgr.Cancel(oid)
+					}
+					for j, oid := range ids {
+						if j < i {
+							continue // already collected above
+						}
+						if gt, ok := mgr.Get(oid); ok {
+							results[j] = gt
+						} else {
+							results[j] = coord.Task{ID: oid, Title: baseTitle, Status: coord.Failed, Error: err.Error()}
+						}
+						if j == i && results[j].Error == "" {
+							results[j].Error = fmt.Sprintf("fan_out waiting on %s: %v", oid, err)
+						}
+					}
+					break
+				}
+				results[i] = task
+			}
+			merged := coord.MergeReports(results)
+			if waitErr != nil {
+				merged += fmt.Sprintf("\n<fan_out note> waiting failed (%v): all fan_out tasks were cancelled where still running; finished reports above are preserved in input order.</fan_out note>", waitErr)
+			}
+			return merged, nil
 		case "task_create":
 			if a.Agent != "" {
 				if _, ok := project.FindAgent(agents, a.Agent); !ok {

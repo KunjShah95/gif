@@ -1049,7 +1049,7 @@ func TestFanOutWaitTimeoutCancelsSiblingsAndKeepsFinished(t *testing.T) {
 		"brief_template": "Report on input-{}",
 		"inputs":         []string{"one", "two", "three"},
 		"title":          "fan",
-		"wait_seconds":   1,
+		"wait_seconds":   5, // generous under full-suite load; siblings block on ctx regardless
 	})}}
 	res, err := runAgent(context.Background(), runConfig{
 		root: ws, st: st, runID: id, policy: guard.Policy{Root: ws}, maxTurns: 10, noLearn: true,
@@ -1075,4 +1075,7 @@ func TestFanOutWaitTimeoutCancelsSiblingsAndKeepsFinished(t *testing.T) {
 	if strings.Contains(joined, "output-late") {
 		t.Fatalf("cancelled siblings must not produce late output:\n%s", joined)
 	}
+	// Cancelled sibling goroutines may still be writing their final
+	// events; let them settle so TempDir cleanup does not race them.
+	time.Sleep(2 * time.Second)
 }

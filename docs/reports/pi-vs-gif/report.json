@@ -1,0 +1,167 @@
+{
+  "generated_at": "2026-12-14",
+  "model": "ollama/qwen3.5-coder:latest (local)",
+  "cards": [
+    "demo-fixadd",
+    "demo-fixsub",
+    "demo-add-file",
+    "demo-edit-greet",
+    "t01-pagination",
+    "t02-nilconfig"
+  ],
+  "method": "Same 6 golden-task cards, same checker per card, sequential runs on one Ollama server. GIF via `gif eval -real` (checker feedback loop active). Pi via `pi --print --mode json --no-session` in a copy of each card repo, checker run externally afterwards. Pi demo-edit-greet first automated attempt failed at invocation (cmd /c quoting of embedded quotes in the goal); rerun with the exact goal passed and is marked rerun:true.",
+  "caveats": [
+    "Token accounting differs: GIF tokens_in includes full prompt+schema tokens per turn; Pi reports input excluding the cached prefix (cacheRead reported separately, and summing cacheRead across messages double-counts the cumulative prefix). Compare pass/duration primarily; tokens are indicative only.",
+    "GIF's loop receives checker output on failure (harness advantage being measured); Pi receives only the goal text.",
+    "Durations measured on a machine where another eval was running concurrently earlier in the session; both agents ran sequentially here, same conditions.",
+    "n=6 cards: directional only, not statistically significant."
+  ],
+  "rows": [
+    {
+      "id": "demo-fixadd",
+      "gif": {
+        "pass": true,
+        "duration_s": 19.9,
+        "turns": 4,
+        "tokens": 13190,
+        "tau": 14102
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 36.4,
+        "tools": [
+          "read",
+          "edit",
+          "bash"
+        ],
+        "tokens_in": 2940,
+        "tokens_out": 1052,
+        "cache_read_sum": 378892
+      }
+    },
+    {
+      "id": "demo-fixsub",
+      "gif": {
+        "pass": true,
+        "duration_s": 12.1,
+        "turns": 2,
+        "tokens": 6514,
+        "tau": 7081
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 12.3,
+        "tools": [
+          "read",
+          "edit"
+        ],
+        "tokens_in": 2808,
+        "tokens_out": 916,
+        "cache_read_sum": 282948
+      }
+    },
+    {
+      "id": "demo-add-file",
+      "gif": {
+        "pass": true,
+        "duration_s": 19.5,
+        "turns": 3,
+        "tokens": 10380,
+        "tau": 11412
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 29.7,
+        "tools": [
+          "bash",
+          "bash",
+          "read",
+          "read",
+          "read",
+          "write",
+          "bash"
+        ],
+        "tokens_in": 4840,
+        "tokens_out": 2858,
+        "cache_read_sum": 575719
+      }
+    },
+    {
+      "id": "demo-edit-greet",
+      "gif": {
+        "pass": true,
+        "duration_s": 12.2,
+        "turns": 2,
+        "tokens": 6610,
+        "tau": 7153
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 41,
+        "tools": [
+          "read",
+          "bash",
+          "read",
+          "edit",
+          "read",
+          "bash",
+          "read",
+          "bash"
+        ],
+        "tokens_in": 7584,
+        "tokens_out": 3020,
+        "cache_read_sum": 1059944
+      }
+    },
+    {
+      "id": "t01-pagination",
+      "gif": {
+        "pass": true,
+        "duration_s": 23.3,
+        "turns": 4,
+        "tokens": 13396,
+        "tau": 14578
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 18.5,
+        "tools": [
+          "read",
+          "edit"
+        ],
+        "tokens_in": 3673,
+        "tokens_out": 1633,
+        "cache_read_sum": 307113
+      }
+    },
+    {
+      "id": "t02-nilconfig",
+      "gif": {
+        "pass": true,
+        "duration_s": 20.6,
+        "turns": 4,
+        "tokens": 13276,
+        "tau": 14260
+      },
+      "pi": {
+        "pass": true,
+        "duration_s": 21.5,
+        "tools": [
+          "read",
+          "edit"
+        ],
+        "tokens_in": 3383,
+        "tokens_out": 1379,
+        "cache_read_sum": 307041
+      }
+    }
+  ],
+  "summary": {
+    "gif_pass": 6,
+    "pi_pass": 6,
+    "gif_mean_s": 17.9,
+    "pi_mean_s": 26.6,
+    "gif_mean_tokens": 10561.0,
+    "pi_mean_tokens_in_out": 6014.3
+  }
+}

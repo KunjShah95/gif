@@ -291,7 +291,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			// Record what the model said, then answer as the user: a "tool"
 			// message with no call to answer is invalid on strict providers.
 			if strings.TrimSpace(resp.Text) != "" {
-				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text})
+				msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, Reasoning: resp.Reasoning})
 			}
 			msgs = append(msgs, llm.Message{Role: "user", Content: content})
 			continue
@@ -384,7 +384,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		// The assistant's own turn (text + calls) must be in the history, or
 		// the model never sees what it did and strict APIs reject the tool
 		// results that follow.
-		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls})
+		msgs = append(msgs, llm.Message{Role: "assistant", Content: resp.Text, ToolCalls: resp.ToolCalls, Reasoning: resp.Reasoning})
 		turnUseful, turnFailed := false, false
 		for i, call := range resp.ToolCalls {
 			out := actions[i].out

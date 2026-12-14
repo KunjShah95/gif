@@ -463,7 +463,7 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 	out := capOut(rawOut)
 	if len(rawOut) > maxOut {
 		if spillPath, serr := spillOutput(rawOut); serr == nil {
-			out += fmt.Sprintf("\n...[full output (%d bytes) saved to %s]...\n", len(rawOut), spillPath)
+			out += fmt.Sprintf("\n...[full output (%d bytes) saved to %s ]...\n", len(rawOut), spillPath)
 		}
 	}
 	if ctx.Err() == context.DeadlineExceeded {

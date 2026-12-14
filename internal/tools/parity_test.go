@@ -120,7 +120,7 @@ func TestRunShellSpillsFullOutput(t *testing.T) {
 	dir := t.TempDir()
 	out, err := RunShell(context.Background(), dir, "i=0; while [ $i -lt 5000 ]; do printf '0123456789'; i=$((i+1)); done", 60*1000000000)
 	_ = err
-	m := regexp.MustCompile(`full output \((\d+) bytes\) saved to (\S+)`).FindStringSubmatch(out)
+	m := regexp.MustCompile(`full output \((\d+) bytes\) saved to ([^\s\]]+)`).FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("spill notice missing in output:\n%.300s", out)
 	}

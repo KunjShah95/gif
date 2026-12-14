@@ -269,13 +269,7 @@ func (e *Extension) Execute(ctx context.Context, name string, args json.RawMessa
 	}
 	done := make(chan struct{})
 	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			e.vm.Interrupt("extension tool timed out or cancelled")
-		case <-done:
-		}
-	}()
+	go interruptOnDone(ctx, done, e.vm, "extension tool timed out or cancelled")
 	e.curCtx = ctx
 	e.executing.Store(true)
 	defer func() { e.curCtx = nil; e.executing.Store(false) }()
@@ -305,6 +299,26 @@ func (e *Extension) Execute(ctx context.Context, name string, args json.RawMessa
 		return prefix, nil
 	}
 	return result, nil
+}
+
+// interruptOnDone interrupts vm when ctx is done, unless the guarded
+// execution already finished (done closed). Callers defer close(done)
+// before cancel(), so by the time ctx fires both may be ready and a bare
+// select could pick ctx.Done() at random: the stale interrupt would then
+// land in the NEXT call on this VM and fail it spuriously. Re-checking
+// done after ctx.Done() makes a finished call immune.
+func interruptOnDone(ctx context.Context, done <-chan struct{}, vm *goja.Runtime, msg string) {
+	select {
+	case <-done:
+		return
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+		return
+	default:
+	}
+	vm.Interrupt(msg)
 }
 
 func renderResult(val goja.Value) string {
@@ -417,13 +431,7 @@ func (e *Extension) callHook(ctx context.Context, fn goja.Callable, arg any) (go
 	}
 	done := make(chan struct{})
 	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			e.vm.Interrupt("extension hook timed out or cancelled")
-		case <-done:
-		}
-	}()
+	go interruptOnDone(ctx, done, e.vm, "extension hook timed out or cancelled")
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.curCtx = ctx

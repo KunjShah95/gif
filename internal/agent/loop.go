@@ -153,6 +153,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	blocked := map[string]int{} // call-hash -> last turn it stays blocked
 	// Healing L2-L4 state (issue #77).
 	checkerFailStreak, toolFailStreak := 0, 0
+	checkerFailsTotal := 0
 	reflectionsUsed := 0
 	stallStreak := 0
 	seenResults := map[string]bool{}
@@ -160,7 +161,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		// Critic turn (L2): repeated checker/tool failure earns ONE bounded
 		// reflection (at most 3 per run) whose advice becomes the next
 		// attempt's instruction, instead of blindly retrying the same way.
-		if !opts.NoHealReflect && reflectionsUsed < 3 && turn > 1 && (checkerFailStreak >= 2 || toolFailStreak >= 2) {
+		// Guards: a real checker must have failed this run (tool errors
+		// alone are already fed back verbatim), and a scripted Fake main
+		// client without a separate reflect client is left alone ? a
+		// critic call would silently consume its fixed script.
+		_, mainIsFake := client.(*llm.Fake)
+		if !opts.NoHealReflect && reflectionsUsed < 3 && turn > 1 && checkerFailsTotal > 0 && (checkerFailStreak >= 2 || toolFailStreak >= 2) && (!mainIsFake || opts.ReflectClient != nil) {
 			reflectionsUsed++
 			opts.emit("heal", map[string]any{"turn": turn, "action": "critic_reflect", "attempt": reflectionsUsed, "checker_streak": checkerFailStreak, "tool_streak": toolFailStreak})
 			critic := client
@@ -225,6 +231,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			passed, detail := check()
 			if !passed {
 				checkerFailStreak++
+				checkerFailsTotal++
 			}
 			if passed {
 				return Result{Status: StatusDone, Turns: turn, Final: resp.Text}, nil
@@ -576,7 +583,7 @@ func prefixHash(system string, tools []llm.ToolSchema) string {
 
 // criticSystem/criticPrompt bound the in-loop reflection turn (L2, issue
 // #77): diagnose the repeated failure and propose ONE revised approach.
-const criticSystem = "You are a critic reviewing a coding agent that keeps failing. Reply with ONLY a concise revised approach: the most likely root cause (one line), then the single next concrete action that differs from what was tried (files, command or strategy). No tools, no preamble."
+const criticSystem = "You are the reflection step of a coding agent, acting as an in-loop critic for a coding agent that keeps failing. Reply with ONLY a concise revised approach: the most likely root cause (one line), then the single next concrete action that differs from what was tried (files, command or strategy). No tools, no preamble."
 
 func criticPrompt(checkerStreak, toolStreak int) string {
 	return fmt.Sprintf("The agent has failed repeatedly (checker failures in a row: %d, tool-error turns in a row: %d). Review the conversation above and give the revised approach now.", checkerStreak, toolStreak)

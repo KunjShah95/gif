@@ -48,15 +48,14 @@ func TestCriticTurnRecoversCheckerFailure(t *testing.T) {
 		return checks >= 3 // fail, fail, then pass after the critic turn
 	}
 	client := &llm.Fake{Script: []llm.Response{
-		{Text: "first attempt"},                           // checker fail 1
-		{Text: "second attempt, same idea"},               // checker fail 2 -> critic
-		{Text: "revise the parser to handle empty input"}, // critic advice (same client)
-		{Text: "fixed with the revised approach"},         // checker passes
+		{Text: "first attempt"},                   // checker fail 1
+		{Text: "second attempt, same idea"},       // checker fail 2 -> critic
+		{Text: "fixed with the revised approach"}, // checker passes
 	}}
+	reflect := &llm.Fake{Script: []llm.Response{{Text: "revise the parser to handle empty input"}}}
 	onEvent, evs := collectHealEvents()
 	res, err := RunWithOptions(context.Background(), client, "fix it", Budget{MaxTurns: 6}, Options{
-		OnEvent: onEvent,
-		Verify:  verify,
+		OnEvent: onEvent, Verify: verify, ReflectClient: reflect,
 	})
 	if err != nil {
 		t.Fatal(err)

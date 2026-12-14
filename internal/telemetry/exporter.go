@@ -58,33 +58,64 @@ type HTTPExporter struct {
 	Client    *http.Client
 }
 
+// Bounded exporter retry (issue #70): a collector blip must not lose a
+// whole run. Vars so tests can shrink them.
+var (
+	httpRetryAttempts = 3
+	httpRetryBase     = 100 * time.Millisecond
+)
+
+func retryableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || code >= 500
+}
+
 func (h *HTTPExporter) post(ctx context.Context, path string, body []byte) error {
 	if len(body) == 0 {
 		return nil
 	}
 	url := strings.TrimRight(h.Endpoint, "/") + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if h.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+h.AuthToken)
-	}
 	client := h.Client
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
+	attempts := httpRetryAttempts
+	if attempts < 1 {
+		attempts = 1
 	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("OTLP endpoint %s returned %s", url, resp.Status)
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(httpRetryBase << (attempt - 1)):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if h.AuthToken != "" {
+			req.Header.Set("Authorization", "Bearer "+h.AuthToken)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue // transport failure: retry within the bound
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("OTLP endpoint %s returned %s", url, resp.Status)
+			if retryableStatus(resp.StatusCode) {
+				continue
+			}
+			return lastErr // other 4xx will not heal by retrying
+		}
+		return nil
 	}
-	return nil
+	return lastErr
 }
 
 // Export implements Exporter.

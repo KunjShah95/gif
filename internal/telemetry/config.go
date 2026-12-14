@@ -24,6 +24,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config selects the exporter. Resolution order handled by the caller:
@@ -36,6 +37,13 @@ type Config struct {
 	File           string // file exporter path (JSONL, one OTLP object per line)
 	IncludeContent bool   // explicit opt-in to prompt/tool content attributes (redacted)
 	AuthToken      string // bearer token for the HTTP exporter; env only
+	// Provider and Model label spans (gen_ai.provider.name /
+	// gen_ai.response.model, issue #70). Display/config data only.
+	Provider string
+	Model    string
+	// FlushInterval, when >0, periodically flushes spans of long runs
+	// instead of exporting only at Close (issue #70).
+	FlushInterval time.Duration
 }
 
 // FromEnv builds a Config from GIF_OTEL_* environment variables.
@@ -48,6 +56,17 @@ func FromEnv() Config {
 	}
 	if v := strings.TrimSpace(os.Getenv("GIF_OTEL_INCLUDE_CONTENT")); v == "1" || strings.EqualFold(v, "true") {
 		c.IncludeContent = true
+	}
+	if v := strings.TrimSpace(os.Getenv("GIF_OTEL_PROVIDER")); v != "" {
+		c.Provider = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GIF_OTEL_MODEL")); v != "" {
+		c.Model = v
+	}
+	if v := strings.TrimSpace(os.Getenv("GIF_OTEL_FLUSH_INTERVAL")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.FlushInterval = time.Duration(n) * time.Second
+		}
 	}
 	return c.withDefaults()
 }

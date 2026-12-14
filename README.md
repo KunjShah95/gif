@@ -493,6 +493,22 @@ evals/tasks/           golden coding tasks with verifiable checkers
 site/                  the project website (Next.js)
 ```
 
+## OpenCode-style architecture
+
+GIF follows the OpenCode shape — a client drives a server-side agent loop one
+transport at a time — with GIF's checker-verified stop on top:
+
+| OpenCode concept | GIF implementation |
+|---|---|
+| Agent loop + tool calling | `internal/agent` ReAct loop: budgets, parallel read-only calls, loop/stall detection, checker-driven stop, partial handoffs |
+| Codebase exploration + file ops | `internal/tools` registry (`list_dir`, `read_file`, `write_file`, `edit_file`, `search`, `find`, `code_context`, git) shared verbatim over MCP |
+| Command execution + streaming | `run_command`/`run_tests` via `tools.RunShellStream` (live line chunks, secret-redacted, stored as `shell_output` events); LLM tokens stream via SSE (`OnDelta`) |
+| Client–server | `gif serve-api` (token auth, OpenAPI, SSE event stream, `mode` per run) with the thin `gif attach` client (`-list` runs, `-run ID` follows a run, Ctrl+C cancels server-side), `gif rpc` / `gif run -mode rpc` (JSONL), `gif acp` (editor JSON-RPC), `serve-mcp`/`serve-a2a`; TUI/REPL are in-process clients of the same loop |
+| Agent modes + permissions | Modes `build|plan|readonly` (`internal/project/modes.go`): `-agent-mode`, `/mode`, API `"mode"`, ACP `session/set_mode`, and subagent definitions (`mode:` in `.gif/agents/*.md`) — plan denies edits, readonly admits read tools only. Every call still passes `internal/guard` policy + persisted allow/ask/deny rules (`/permissions`) |
+| File-change tracking + recovery | Checkpoint snapshot before every mutating tool, `gif restore`, `/undo` + `/redo`, worktree isolation (`-coord`, serve-api isolation) with patch artifacts |
+| Context + sessions | Append-only JSONL transcripts under `.gif/runs/<id>/` (`gif sessions`, `-resume`/`-continue`, fork/export), context compaction + pruning with `history_search` recovery |
+| LLM providers | `internal/llm`: 28 providers (OpenAI-compatible + Anthropic + Ollama), models.dev catalog, per-role model routing, `gif doctor`/`gif providers`/`gif models` |
+
 ## Development
 
 Requires Go 1.27+.

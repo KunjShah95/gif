@@ -1289,3 +1289,23 @@ func TestApprovalDialogAlwaysAllowPersistsARule(t *testing.T) {
 	default:
 	}
 }
+
+func TestLeaderCyclesAgentMode(t *testing.T) {
+	m := NewRunWithInfo(func() {}, "ollama", "qwen", "")
+	m.EnableSessionPrompt(&commands.State{Workspace: t.TempDir()}, nil, nil, func(string, []string, bool) {}, nil)
+	out, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = out.(Model)
+	cycle := func(want string) {
+		t.Helper()
+		out, _ = m.Update(key(tea.KeyCtrlX))
+		m = out.(Model)
+		out, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+		m = out.(Model)
+		if m.cmdState.Mode != want {
+			t.Fatalf("leader+i: mode=%q want %q", m.cmdState.Mode, want)
+		}
+	}
+	cycle("plan")
+	cycle("readonly")
+	cycle("build")
+}

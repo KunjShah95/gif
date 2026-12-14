@@ -626,6 +626,8 @@ func TestACPSetModePlanThenBuild(t *testing.T) {
 		{Text: "PLAN: 1) read code 2) edit 3) test"},
 		{ToolCalls: []llm.ToolCall{jc("write_file", map[string]any{"path": "made.txt", "content": "built"})}},
 		{Text: "built it"},
+		{ToolCalls: []llm.ToolCall{jc("write_file", map[string]any{"path": "evil.txt", "content": "no"})}},
+		{Text: "denied, as expected"},
 	}}
 	c := acpStart(t, &acpAgent{client: fake, maxTurns: 10, hist: map[string][]llm.Message{}})
 	c.send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
@@ -683,6 +685,22 @@ func TestACPSetModePlanThenBuild(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(ws, "made.txt")); err != nil || string(b) != "built" {
 		t.Fatalf("build mode after plan must edit: %q err=%v", b, err)
+	}
+	// Readonly: accepted as a mode, and its prompt runs the build path
+	// with edits denied at the policy gate.
+	c.send(map[string]any{"id": 8, "method": "session/set_mode", "params": map[string]any{"sessionId": sid, "modeId": "readonly"}})
+	if m := c.next(); m["result"].(map[string]any)["currentModeId"] != "readonly" {
+		t.Fatalf("set_mode readonly: %v", m)
+	}
+	c.send(map[string]any{"id": 9, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{map[string]any{"type": "text", "text": "try writing"}}}})
+	for {
+		m := c.next()
+		if m["id"] == float64(9) {
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ws, "evil.txt")); !os.IsNotExist(err) {
+		t.Fatal("readonly mode must not edit files")
 	}
 }
 
@@ -801,5 +819,61 @@ func TestACPTerminalStreamsOutputBeforeExit(t *testing.T) {
 	}
 	if streamed == 0 {
 		t.Fatalf("expected streamed terminal_output updates before exit, got %v updates", len(sink.updates))
+	}
+}
+
+// streamingPlanModel streams its reply in fragments when the client
+// supports it; planPrompt must forward the fragments, not one blob.
+type streamingPlanModel struct{ text string }
+
+func (m streamingPlanModel) Complete(_ context.Context, _ llm.Request) (llm.Response, error) {
+	return llm.Response{Text: m.text}, nil
+}
+
+func (m streamingPlanModel) CompleteStream(_ context.Context, _ llm.Request, onDelta func(string)) (llm.Response, error) {
+	words := strings.Fields(m.text)
+	for i, w := range words {
+		frag := w
+		if i < len(words)-1 {
+			frag += " "
+		}
+		onDelta(frag)
+	}
+	return llm.Response{Text: m.text}, nil
+}
+
+func TestACPPlanPromptStreamsFragments(t *testing.T) {
+	ws := t.TempDir()
+	t.Setenv("GIF_HOME", t.TempDir())
+	ag := &acpAgent{client: streamingPlanModel{text: "PLAN alpha beta gamma"}, maxTurns: 10, hist: map[string][]llm.Message{}}
+	c := acpStart(t, ag)
+	c.send(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 1}})
+	_ = c.next()
+	c.send(map[string]any{"id": 2, "method": "session/new", "params": map[string]any{"cwd": ws}})
+	sid := c.next()["result"].(map[string]any)["sessionId"].(string)
+	c.send(map[string]any{"id": 3, "method": "session/set_mode", "params": map[string]any{"sessionId": sid, "modeId": "plan"}})
+	_ = c.next()
+	c.send(map[string]any{"id": 4, "method": "session/prompt", "params": map[string]any{"sessionId": sid, "prompt": []any{map[string]any{"type": "text", "text": "plan it"}}}})
+	var frags []string
+	for {
+		m := c.next()
+		if m["method"] == "session/update" {
+			u := m["params"].(map[string]any)["update"].(map[string]any)
+			if cm, ok := u["content"].(map[string]any); ok {
+				if txt, _ := cm["text"].(string); txt != "" {
+					frags = append(frags, txt)
+				}
+			}
+			continue
+		}
+		if m["id"] == float64(4) {
+			break
+		}
+	}
+	if len(frags) < 2 {
+		t.Fatalf("plan reply should stream in fragments, got %q", frags)
+	}
+	if joined := strings.Join(frags, ""); joined != "PLAN alpha beta gamma" {
+		t.Fatalf("fragments joined = %q", joined)
 	}
 }

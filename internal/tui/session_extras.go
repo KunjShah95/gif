@@ -41,6 +41,7 @@ func (m *Model) openStatusDialog() {
 		kv("model", orDash(st.Model))
 		kv("workspace", orDash(st.Workspace))
 		kv("plan mode", fmt.Sprint(st.Plan))
+		kv("agent mode", orDash(st.Mode))
 		kv("mcp", fmt.Sprint(st.MCP))
 		kv("lessons", fmt.Sprint(st.Lessons))
 		kv("staged", fmt.Sprintf("%d file(s), %d image(s)", len(m.stagedFiles), len(m.attachments)))

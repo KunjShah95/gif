@@ -59,6 +59,7 @@ type EventMsg struct {
 	TokensIn   int
 	TokensOut  int
 	Delta      bool           // a streamed fragment: update the previous entry, don't append
+	ShellDelta bool           // a live shell-output chunk: accumulate in the shell entry
 	LLM        map[string]any // raw payload of a finished llm turn (usage accounting)
 	// Foldable blocks (run_code traces, task progress): Summary is the
 	// collapsed one-liner, Detail the expanded body. Text stays the summary
@@ -192,6 +193,8 @@ type Model struct {
 	mentionIdx        int
 	foldSeq           int    // ids for foldable transcript blocks
 	stream            string // accumulated text of the in-flight streamed reply
+	shellStream       string // accumulated live shell output (display tail only)
+	shellOpen         bool   // shellStream currently owns the last transcript entry
 	approval          *approvalState
 	approvalQ         []*approvalState // further approvals waiting behind the visible one
 	live              []*liveSess      // concurrent live sessions (live_sessions.go)
@@ -582,6 +585,25 @@ func (m *Model) onEvent(ev EventMsg) {
 		m.transcript.UpdateLast(fg(theme.Text).Render(m.stream))
 		return
 	}
+	// Live shell output: extend one faint entry in place (tail-capped;
+	// the full output is in the tool result and the transcript store).
+	if ev.ShellDelta {
+		m.shellStream += ev.Text
+		if lines := strings.Split(m.shellStream, "\n"); len(lines) > 40 {
+			m.shellStream = strings.Join(lines[len(lines)-40:], "\n")
+		}
+		rendered := fg(theme.Faint).Render("$ " + m.shellStream)
+		if m.shellOpen {
+			m.transcript.UpdateLast(rendered)
+		} else {
+			m.shellOpen = true
+			m.transcript.Append(rendered)
+		}
+		return
+	}
+	// Any other event closes the shell entry: the next chunk starts fresh.
+	m.shellOpen = false
+	m.shellStream = ""
 	if ev.Kind == "llm" && ev.LLM != nil {
 		m.usage.AddLLM(ev.LLM)
 	}

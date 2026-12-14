@@ -138,6 +138,16 @@ func FormatEvent(kind string, p map[string]any) EventMsg {
 			ev.Summary, ev.Detail = summary, detail
 			ev.Text = summary
 		}
+	case "shell_output":
+		// Live shell line: ShellDelta accumulates into one transcript
+		// entry (run.go onEvent), separate from the llm reply stream.
+		ev.ShellDelta = true
+		chunk := fmt.Sprint(p["chunk"])
+		if chunk != "<nil>" {
+			ev.Text = chunk
+		}
+	case "mode":
+		ev.Text = fg(theme.Accent).Render("agent mode: ") + fg(theme.Text).Render(fmt.Sprint(p["mode"]))
 	case "steer":
 		ev.Text = fg(theme.Info).Render("↳ coordinator: " + truncate(fmt.Sprint(p["message"]), 200))
 	case "plan":

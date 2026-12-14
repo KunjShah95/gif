@@ -44,6 +44,7 @@ type rpcOptions struct {
 	sandboxNet []string
 	trust      bool
 	thinking   string
+	agentMode  string // build|plan|readonly ("" = build)
 	maxContext int
 	perms      *project.PermSet
 	extensions []*extensions.Extension
@@ -73,6 +74,7 @@ func cmdRPC(args []string) error {
 	thinkingF := fs.String("thinking", "", "reasoning effort: off|minimal|low|medium|high|xhigh|max")
 	var extensionPaths listFlag
 	fs.Var(&extensionPaths, "extension", "load a JS extension file or dir (repeatable; workspace extensions need -trust-config)")
+	agentModeF := fs.String("agent-mode", "", "agent mode: build|plan|readonly (or GIF_AGENT_MODE)")
 	_ = fs.Parse(args)
 	root, err := absRoot(*ws)
 	if err != nil {
@@ -100,6 +102,13 @@ func cmdRPC(args []string) error {
 	if *checker == "" {
 		*checker = prof.Checker
 	}
+	agentMode := project.NormalizeModeName(*agentModeF)
+	if agentMode == project.ModeBuild && os.Getenv("GIF_AGENT_MODE") != "" {
+		agentMode = project.NormalizeModeName(os.Getenv("GIF_AGENT_MODE"))
+	}
+	if _, ok := project.LookupMode(agentMode); !ok {
+		return fmt.Errorf("-agent-mode: invalid mode %q (want %s)", agentMode, project.ModeNames())
+	}
 	thinking := *thinkingF
 	if thinking == "" {
 		thinking = os.Getenv("GIF_THINKING")
@@ -121,7 +130,7 @@ func cmdRPC(args []string) error {
 	opts := rpcOptions{
 		root: root, st: st, client: client, checker: *checker, maxTurns: *maxTurns,
 		sandbox: *sbx, sandboxNet: splitCommaList(*sbxNet), trust: trusted,
-		thinking: thinking, maxContext: contextTokenBudget(prof.ContextTokens),
+		thinking: thinking, agentMode: agentMode, maxContext: contextTokenBudget(prof.ContextTokens),
 		perms: project.LoadPermissions(root, homeDir(), trusted),
 	}
 	loadedExts, lerr := loadExtensionsFor([]string(extensionPaths), root, trusted)
@@ -218,6 +227,7 @@ func runRPCLoop(ctx context.Context, in io.Reader, out io.Writer, opts rpcOption
 				sandboxNet:       opts.sandboxNet,
 				reasoningEffort:  opts.thinking,
 				extensions:       opts.extensions,
+				agentMode:        opts.agentMode,
 				maxContextTokens: opts.maxContext,
 				systemAppend:     heal.ContextText(opts.root, req.Message),
 				eventHook: func(kind string, p map[string]any) {
@@ -299,7 +309,8 @@ func runRPCLoop(ctx context.Context, in io.Reader, out io.Writer, opts rpcOption
 				sessionID = fmt.Sprintf("rpc-%d", sessionSeq)
 				respond(req.ID, "new_session", true, map[string]any{"session_id": sessionID}, "")
 			case "get_state":
-				respond(req.ID, "get_state", true, map[string]any{"running": running, "session_id": sessionID, "messages": len(hist)}, "")
+				modeName := project.NormalizeModeName(opts.agentMode)
+				respond(req.ID, "get_state", true, map[string]any{"running": running, "session_id": sessionID, "messages": len(hist), "mode": modeName}, "")
 			case "shutdown":
 				if promptCancel != nil {
 					promptCancel()

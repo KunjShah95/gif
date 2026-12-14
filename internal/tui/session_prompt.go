@@ -17,6 +17,7 @@ import (
 	"github.com/KunjShah95/gif/internal/config"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
+	"github.com/KunjShah95/gif/internal/project"
 	"github.com/KunjShah95/gif/internal/store"
 	"github.com/KunjShah95/gif/internal/tools"
 )
@@ -233,7 +234,7 @@ func (m *Model) overlayHelp(view string, w, h int) string {
 		row("ctrl+p / ctrl+k", "command palette: commands/files/models/sessions"),
 		row("ctrl+r / ctrl+t", "dictate / speak"),
 		row("ctrl+v", "paste clipboard image or text"),
-		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
+		row("ctrl+x …", "leader: n new · v worktree · o workspaces · e editor · s status · p mcp · g timeline · f find · c compact · x export · d diff · t theme · w close · b sidebar · a plan · i mode · u undo · r redo · y fork · , rename · z stash · k clear queue · q quit"),
 		row("ctrl+o", "open menu: recent sessions"),
 		row("alt+↑/↓", "switch session tab"),
 		row("↑↓", "scroll · history in prompt"),
@@ -278,6 +279,9 @@ func (m *Model) sessionRailView(w int) string {
 		right = orDash(m.cmdState.Provider)
 		if m.cmdState.Model != "" {
 			right += " · " + m.cmdState.Model
+		}
+		if m.cmdState.Mode != "" && m.cmdState.Mode != "build" {
+			right += " · mode:" + m.cmdState.Mode
 		}
 	}
 	if c := ctxChip(m.lastCtxIn, contextLimit()); c != "" {
@@ -887,6 +891,23 @@ func (m Model) leaderChord(k string) (tea.Model, tea.Cmd) {
 				state = "on"
 			}
 			return m, m.showToast("plan mode "+state, false)
+		}
+	case "i":
+		// Cycle the agent mode (build -> plan -> readonly), OpenCode
+		// primary-agent parity. Applies to the next submit; /mode sets
+		// an exact mode.
+		if m.cmdState != nil {
+			modes := project.AllModes()
+			cur := project.NormalizeModeName(m.cmdState.Mode)
+			next := modes[0].Name
+			for i, md := range modes {
+				if md.Name == cur {
+					next = modes[(i+1)%len(modes)].Name
+					break
+				}
+			}
+			m.cmdState.Mode = next
+			return m, m.showToast("agent mode: "+next, false)
 		}
 	case "h":
 		m.showHelp = true

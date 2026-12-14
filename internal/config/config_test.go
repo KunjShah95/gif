@@ -132,3 +132,29 @@ func TestParseWebsearch(t *testing.T) {
 		t.Fatalf("websearch = %q", cfg.Websearch)
 	}
 }
+
+func TestRoleModelKeysParseAndFallback(t *testing.T) {
+	cfg, err := Parse("model: main-coder\nplanner_model: strong-planner\nsummarise_model: cheap\nworker_model: qwen3:0.5b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RoleModel("planner") != "strong-planner" {
+		t.Fatalf("planner = %q", cfg.RoleModel("planner"))
+	}
+	if cfg.RoleModel("summarise") != "cheap" || cfg.RoleModel("reflect") != "cheap" {
+		t.Fatalf("summarise/reflect must share the summarise override: %q %q", cfg.RoleModel("summarise"), cfg.RoleModel("reflect"))
+	}
+	if cfg.RoleModel("worker") != "qwen3:0.5b" {
+		t.Fatalf("worker (colon tag) = %q", cfg.RoleModel("worker"))
+	}
+	cfg2, err := Parse("reflect_model: refl-only\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.RoleModel("reflect") != "refl-only" || cfg2.RoleModel("summarise") != "refl-only" {
+		t.Fatalf("reflect override must cover summarise when unset: %q %q", cfg2.RoleModel("reflect"), cfg2.RoleModel("summarise"))
+	}
+	if cfg2.RoleModel("planner") != "" || cfg2.RoleModel("bogus") != "" {
+		t.Fatal("unset/unknown roles must be empty (caller falls back to main model)")
+	}
+}

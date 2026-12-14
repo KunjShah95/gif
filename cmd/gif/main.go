@@ -620,6 +620,8 @@ type runConfig struct {
 	perms            *project.PermSet                       // persisted allow/ask/deny rules
 	clientFor        func(model string) (llm.Client, error) // client for a named subagent model
 	workerClient     llm.Client                             // two-model routing: cheaper model for task sessions
+	plannerClient    llm.Client                             // per-role routing (issue #82): planner calls; nil = main client
+	reflectClient    llm.Client                             // per-role routing (issue #82): post-run reflection; nil = main client
 	depth            int                                    // >0 = inside a task session (cannot delegate)
 	coordAsync       bool                                   // expose task_create/list/report/cancel/retry/review
 	history          []llm.Message
@@ -646,6 +648,16 @@ type runConfig struct {
 	fsReadHook  tools.FSReader
 	fsWriteHook tools.FSWriter
 	termHook    tools.TerminalRunner
+}
+
+// plannerClientFor picks the planner-role client for RunPlan (issue #82):
+// the configured planner model when set, otherwise the main client, so
+// unset roles behave identically to a single-model run.
+func plannerClientFor(cfg runConfig, client llm.Client) llm.Client {
+	if cfg.plannerClient != nil {
+		return cfg.plannerClient
+	}
+	return client
 }
 
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
@@ -1173,6 +1185,10 @@ func cmdRun(args []string) error {
 	otelFileF := fs.String("otel-file", "", "OTLP/JSON file exporter path (default <ws>/.gif/telemetry/otlp.jsonl)")
 	otelContentF := fs.Bool("otel-content", false, "include prompt/tool content in telemetry spans (redacted + truncated); off by default")
 	workerModel := fs.String("worker-model", "", "model for delegated task sessions (two-model routing: strong coordinator, cheaper workers)")
+	plannerModelF := fs.String("planner-model", "", "model for planner calls in -plan mode (per-role routing, issue #82; default: -model)")
+	var summariseModelF string
+	fs.StringVar(&summariseModelF, "summarise-model", "", "model for reflection/summarisation calls (per-role routing, issue #82; default: -model)")
+	fs.StringVar(&summariseModelF, "reflect-model", "", "alias of -summarise-model")
 	denyTools := fs.String("deny-tools", "", "comma list of tools the agent may not use, e.g. run_command,write_file or run_command(rm *)")
 	allowOnly := fs.String("allow-tools", "", "comma list: ONLY these tools may run (read-only review: read_file,list_dir,grep)")
 	_ = fs.Parse(args)
@@ -1376,6 +1392,14 @@ func cmdRun(args []string) error {
 	applyAblate(&cfg, parseAblate(*ablateF), *maxUSDF)
 	cfg.clientFor = func(m string) (llm.Client, error) { return buildClient(effProvider, m, *fake, *script, effBase) }
 	cfg.coordAsync = *coordF || os.Getenv("GIF_COORD") == "on"
+	if *workerModel == "" {
+		// Profile/env worker routing (issue #82): flag wins, then env, then gif.yaml.
+		if os.Getenv("GIF_WORKER_MODEL") != "" {
+			*workerModel = os.Getenv("GIF_WORKER_MODEL")
+		} else {
+			*workerModel = prof.WorkerModel
+		}
+	}
 	if *workerModel != "" {
 		if wc, werr := buildClient(effProvider, *workerModel, *fake, *script, effBase); werr == nil {
 			cfg.workerClient = wc
@@ -1383,6 +1407,39 @@ func cmdRun(args []string) error {
 			fmt.Fprintln(os.Stderr, "worker-model:", werr)
 		}
 	}
+	// Per-role models (issue #82): flag > env > gif.yaml > main model.
+	// Fake/scripted runs keep the single scripted client so recordings stay
+	// deterministic; role clients are only built for real providers.
+	buildRoleClient := func(roleModel string) llm.Client {
+		if roleModel == "" || roleModel == effModel || *fake || *script != "" {
+			return nil
+		}
+		c, cerr := buildClient(effProvider, roleModel, false, "", effBase)
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "role model:", cerr)
+			return nil
+		}
+		return c
+	}
+	effPlannerModel := *plannerModelF
+	if effPlannerModel == "" {
+		effPlannerModel = os.Getenv("GIF_PLANNER_MODEL")
+	}
+	if effPlannerModel == "" {
+		effPlannerModel = prof.RoleModel("planner")
+	}
+	cfg.plannerClient = buildRoleClient(effPlannerModel)
+	effSummariseModel := summariseModelF
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_SUMMARISE_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = os.Getenv("GIF_REFLECT_MODEL")
+	}
+	if effSummariseModel == "" {
+		effSummariseModel = prof.RoleModel("reflect")
+	}
+	cfg.reflectClient = buildRoleClient(effSummariseModel)
 	cfg.perms = project.LoadPermissions(root, homeDir(), trusted)
 	tui.PermissionsHandler = permissionsHandler(cfg.perms, root)
 	tui.PermissionsSnapshot = func() (allow, ask, deny, sess []string) {
@@ -1487,7 +1544,7 @@ func cmdRun(args []string) error {
 			var e error
 			if plan {
 				var planOut agent.PlanResult
-				planOut, e = agent.RunPlan(rctx, client, task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+				planOut, e = agent.RunPlan(rctx, plannerClientFor(cfg, client), task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 					subID, serr := st.NewRun(brief)
 					if serr != nil {
 						return agent.Result{}, serr
@@ -1605,7 +1662,7 @@ func cmdRun(args []string) error {
 		mu.Unlock()
 	} else if *planFlag {
 		var planOut agent.PlanResult
-		planOut, err = agent.RunPlan(ctx, client, *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
+		planOut, err = agent.RunPlan(ctx, plannerClientFor(cfg, client), *task, func(ctx2 context.Context, brief string, idx int) (agent.Result, error) {
 			subID, serr := st.NewRun(brief)
 			if serr != nil {
 				return agent.Result{}, serr

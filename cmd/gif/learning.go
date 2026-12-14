@@ -74,7 +74,13 @@ func learnAfter(ctx context.Context, cfg runConfig, client llm.Client, res agent
 	}
 	rctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	applied, refused, err := learn.ReflectScoped(rctx, client, ws, cfg.runID, status, cfg.memScope)
+	// Per-role routing (issue #82): reflection/summarisation runs on the
+	// configured cheap model when set; coding used the main client above.
+	reflectClient := client
+	if cfg.reflectClient != nil {
+		reflectClient = cfg.reflectClient
+	}
+	applied, refused, err := learn.ReflectScoped(rctx, reflectClient, ws, cfg.runID, status, cfg.memScope)
 	report := func(kind string, p map[string]any) {
 		if cfg.st != nil {
 			_ = cfg.st.Event(cfg.runID, kind, p)

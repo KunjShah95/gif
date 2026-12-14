@@ -23,14 +23,23 @@ const FileName = "gif.yaml"
 
 // Config is the subset of run settings a repository profile can set.
 type Config struct {
-	Provider      string
-	Model         string
-	BaseURL       string
-	Checker       string
-	MaxTurns      int
-	ContextTokens int
-	Approve       bool
-	SystemAppend  string
+	Provider string
+	Model    string
+	// Per-role model overrides (issue #82, FR-17): model NAMES only, so
+	// they are safe keys (non-secret, non-executable) and apply without
+	// workspace trust like Provider/Model. Empty = fall back to Model.
+	// Precedence per role: named-subagent model: > -worker-model (worker
+	// role only) > flag > env > this profile > Model.
+	PlannerModel   string
+	SummariseModel string // summarise + reflection extraction
+	ReflectModel   string // reflection only; falls back to SummariseModel
+	WorkerModel    string // coord task sessions
+	BaseURL        string
+	Checker        string
+	MaxTurns       int
+	ContextTokens  int
+	Approve        bool
+	SystemAppend   string
 	// Websearch selects the opt-in web_search/web_fetch backend
 	// (duckduckgo|searxng|brave|tavily|exa); empty/off = local-only.
 	Websearch string
@@ -154,6 +163,14 @@ func Parse(text string) (Config, error) {
 			cfg.Provider = val
 		case "model":
 			cfg.Model = val
+		case "planner_model", "plannermodel":
+			cfg.PlannerModel = val
+		case "summarise_model", "summarise", "summarize_model", "summarize":
+			cfg.SummariseModel = val
+		case "reflect_model", "reflectmodel":
+			cfg.ReflectModel = val
+		case "worker_model", "workermodel":
+			cfg.WorkerModel = val
 		case "base_url", "baseurl":
 			cfg.BaseURL = val
 		case "checker":
@@ -316,4 +333,28 @@ func splitCommand(s string) []string {
 	}
 	flush()
 	return out
+}
+
+// RoleModel returns the configured model override for a role ("planner",
+// "summarise", "reflect", "worker"), or "" when unset (caller falls back
+// to the main model). Summarise and reflect share one override unless
+// ReflectModel is set specifically for reflection.
+func (c Config) RoleModel(role string) string {
+	switch role {
+	case "planner":
+		return c.PlannerModel
+	case "summarise", "summarize":
+		if c.SummariseModel != "" {
+			return c.SummariseModel
+		}
+		return c.ReflectModel
+	case "reflect":
+		if c.ReflectModel != "" {
+			return c.ReflectModel
+		}
+		return c.SummariseModel
+	case "worker":
+		return c.WorkerModel
+	}
+	return ""
 }

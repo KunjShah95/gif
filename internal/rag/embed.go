@@ -40,6 +40,14 @@ type OllamaEmbedder struct {
 
 func (e *OllamaEmbedder) Model() string { return e.ModelID }
 
+// Endpoint() is the normalized embedder base URL (issue #71): the same model
+// name served from a different endpoint must not share cache entries.
+func (e *OllamaEmbedder) Endpoint() string {
+	base := strings.TrimRight(e.BaseURL, "/")
+	base = strings.TrimSuffix(base, "/v1")
+	return strings.TrimRight(base, "/")
+}
+
 func (e *OllamaEmbedder) client() *http.Client {
 	if e.Client != nil {
 		return e.Client

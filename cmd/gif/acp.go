@@ -91,7 +91,25 @@ func acpPersistPath(cwd, id string) string {
 	return filepath.Join(cwd, ".gif", "acp", id+".json")
 }
 
+// validACPSessionID reports whether id has the generated sess_<n> shape
+// (issue #67). Anything else (including ../ traversal) is refused before it
+// can reach a filesystem path.
+func validACPSessionID(id string) bool {
+	if len(id) <= len("sess_") || !strings.HasPrefix(id, "sess_") {
+		return false
+	}
+	for _, r := range id[len("sess_"):] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *acpAgent) persistSession(s *acp.Session) {
+	if !validACPSessionID(s.ID) {
+		return
+	}
 	a.mu.Lock()
 	hist := append([]llm.Message{}, a.hist[s.ID]...)
 	mcp := append([]config.MCPServer{}, a.mcp[s.ID]...)
@@ -102,7 +120,11 @@ func (a *acpAgent) persistSession(s *acp.Session) {
 	}
 	path := acpPersistPath(s.Cwd, s.ID)
 	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	_ = os.WriteFile(path, data, 0o644)
+	// Session files hold full conversation/tool history: 0600 (issue #67).
+	// WriteFile ignores the perm bits when the file already exists, so chmod
+	// explicitly to tighten pre-existing 0644 files too.
+	_ = os.WriteFile(path, data, 0o600)
+	_ = os.Chmod(path, 0o600)
 }
 
 func (a *acpAgent) NewSession(_ context.Context, cwd string, mcp []config.MCPServer) (*acp.Session, error) {
@@ -130,6 +152,9 @@ func (a *acpAgent) NewSession(_ context.Context, cwd string, mcp []config.MCPSer
 func (a *acpAgent) LoadSession(_ context.Context, id, cwd string, mcp []config.MCPServer) (*acp.Session, []acp.HistMsg, error) {
 	if id == "" {
 		return nil, nil, fmt.Errorf("session/load: missing sessionId")
+	}
+	if !validACPSessionID(id) {
+		return nil, nil, fmt.Errorf("session/load: invalid sessionId %q", id)
 	}
 	if cwd == "" {
 		return nil, nil, fmt.Errorf("session/load: missing cwd (cannot locate the persisted session)")
@@ -159,7 +184,10 @@ func (a *acpAgent) LoadSession(_ context.Context, id, cwd string, mcp []config.M
 	a.setMCP(id, chosen)
 	var replay []acp.HistMsg
 	for _, m := range rec.Hist {
-		if m.Role == "user" || m.Role == "assistant" {
+		// Tool turns are replayed too (issue #67): the persisted tool
+		// messages carry their name/args/result text, so the editor sees
+		// the exchange that produced the final answer.
+		if m.Role == "user" || m.Role == "assistant" || m.Role == "tool" {
 			replay = append(replay, acp.HistMsg{Role: m.Role, Text: m.Content})
 		}
 	}
@@ -191,18 +219,44 @@ type acpTerminal struct {
 	ctx  context.Context
 }
 
-func (a acpTerminal) RunTerminal(_ context.Context, command, cwd string) (string, int, error) {
-	id, err := a.sink.TerminalCreate(a.ctx, command, cwd)
+// acpTerminalTimeout bounds one editor-terminal command (issue #66). A hung
+// editor terminal must not hang the run forever.
+const acpTerminalTimeout = 10 * time.Minute
+
+func (a acpTerminal) RunTerminal(ctx context.Context, command, cwd string) (string, int, error) {
+	// Honour the caller's context (issue #66): the tools layer passes the
+	// run context, so session/cancel actually reaches the wait below. The
+	// sink's call() already unblocks on ctx.Done; on cancellation we kill
+	// with a fresh, short-lived context because the cancelled one can no
+	// longer deliver the kill.
+	if ctx == nil {
+		ctx = a.ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, acpTerminalTimeout)
+		defer cancel()
+	}
+	id, err := a.sink.TerminalCreate(ctx, command, cwd)
 	if err != nil {
 		return "", -1, err
 	}
-	defer func() { _ = a.sink.TerminalRelease(a.ctx, id) }()
-	code, err := a.sink.TerminalWaitForExit(a.ctx, id)
+	defer func() {
+		relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer relCancel()
+		_ = a.sink.TerminalRelease(relCtx, id)
+	}()
+	code, err := a.sink.TerminalWaitForExit(ctx, id)
 	if err != nil {
-		_ = a.sink.TerminalKill(a.ctx, id)
+		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = a.sink.TerminalKill(killCtx, id)
+		killCancel()
 		return "", -1, err
 	}
-	out, err := a.sink.TerminalOutput(a.ctx, id)
+	out, err := a.sink.TerminalOutput(ctx, id)
 	return out, code, err
 }
 
@@ -233,6 +287,19 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 
 	var seq int
 	streamed := map[int]bool{}
+	// turnHist rebuilds this prompt's exchange (user + assistant + tool
+	// turns) so the persisted session is faithful on session/load replay
+	// (issue #67). Image data itself is not persisted: an explicit
+	// placeholder records that an image was attached.
+	promptContent := text
+	for _, im := range images {
+		mt := im.MediaType
+		if mt == "" {
+			mt = "image/png"
+		}
+		promptContent += fmt.Sprintf("\n[image attached: %s (image data not persisted)]", mt)
+	}
+	turnHist := []llm.Message{{Role: "user", Content: promptContent}}
 	cfg := runConfig{
 		root: s.Cwd, st: st, runID: runID,
 		policy:           guard.Policy{Root: s.Cwd},
@@ -278,6 +345,9 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 		switch kind {
 		case "llm":
 			turn, _ := p["turn"].(int)
+			if t, _ := p["text"].(string); strings.TrimSpace(t) != "" {
+				turnHist = append(turnHist, llm.Message{Role: "assistant", Content: t})
+			}
 			if t, _ := p["text"].(string); strings.TrimSpace(t) != "" && !streamed[turn] {
 				sink.Update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": t}})
 			}
@@ -291,6 +361,13 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 			if strings.HasPrefix(low, "tool error") || strings.Contains(low, "policy denied") || strings.HasPrefix(low, "policy:") {
 				status = "failed"
 			}
+			// Persist the tool exchange for faithful replay (issue #67):
+			// same textual shape loadResume rebuilds for `gif run -resume`.
+			toolMsg := fmt.Sprintf("%s result:\n%s", tool, truncate(result, 4000))
+			if strings.TrimSpace(args) != "" {
+				toolMsg = fmt.Sprintf("%s(%s) result:\n%s", tool, truncate(args, 1000), truncate(result, 4000))
+			}
+			turnHist = append(turnHist, llm.Message{Role: "tool", Content: toolMsg})
 			var raw map[string]any
 			_ = json.Unmarshal([]byte(args), &raw)
 			path, _ := raw["path"].(string)
@@ -351,7 +428,17 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 	if a.hist == nil {
 		a.hist = map[string][]llm.Message{}
 	}
-	h := append(a.hist[s.ID], llm.Message{Role: "user", Content: text}, llm.Message{Role: "assistant", Content: fin})
+	h := append([]llm.Message{}, a.hist[s.ID]...)
+	h = append(h, turnHist...)
+	if fin != "" {
+		last := ""
+		if n := len(turnHist); n > 0 {
+			last = turnHist[n-1].Content
+		}
+		if last != fin {
+			h = append(h, llm.Message{Role: "assistant", Content: fin})
+		}
+	}
 	if len(h) > 40 {
 		h = h[len(h)-40:]
 	}

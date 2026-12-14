@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -515,5 +516,105 @@ func TestACPEditFileStructuredDiff(t *testing.T) {
 	}
 	if diffOld != "hello world" || diffNew != "hello gif" {
 		t.Fatalf("structured edit diff old=%q new=%q", diffOld, diffNew)
+	}
+}
+
+func TestACPLoadSessionRejectsTraversalID(t *testing.T) {
+	ag := &acpAgent{hist: map[string][]llm.Message{}}
+	for _, bad := range []string{"../evil", "sess_../evil", "sess_1/../../x", "nope", "sess_", "sess_1.json"} {
+		if _, _, err := ag.LoadSession(context.Background(), bad, t.TempDir(), nil); err == nil {
+			t.Fatalf("LoadSession(%q) must be rejected", bad)
+		}
+	}
+}
+
+func TestACPSessionPersistRoundTripToolAndImagePlaceholder(t *testing.T) {
+	ws := t.TempDir()
+	ag := &acpAgent{hist: map[string][]llm.Message{}}
+	ag.hist["sess_7"] = []llm.Message{
+		{Role: "user", Content: "look\n[image attached: image/png (image data not persisted)]"},
+		{Role: "tool", Content: "read_file({\"path\":\"a.txt\"}) result:\nhello"},
+		{Role: "assistant", Content: "done"},
+	}
+	ag.persistSession(&acp.Session{ID: "sess_7", Cwd: ws})
+	path := acpPersistPath(ws, "sess_7")
+
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("session file mode = %v, want 0600", fi.Mode().Perm())
+		}
+	}
+
+	fresh := &acpAgent{hist: map[string][]llm.Message{}}
+	_, replay, err := fresh.LoadSession(context.Background(), "sess_7", ws, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roles []string
+	var texts string
+	for _, m := range replay {
+		roles = append(roles, m.Role)
+		texts += m.Text + "\n"
+	}
+	if len(replay) != 3 || roles[1] != "tool" {
+		t.Fatalf("replay = %+v, want user/tool/assistant preserved", replay)
+	}
+	if !strings.Contains(texts, "[image attached: image/png") || !strings.Contains(texts, "read_file") {
+		t.Fatalf("replay lost tool exchange or image placeholder:\n%s", texts)
+	}
+	loaded := fresh.hist["sess_7"]
+	if len(loaded) != 3 || loaded[1].Role != "tool" {
+		t.Fatalf("loaded hist = %+v", loaded)
+	}
+}
+
+// hungSink blocks in TerminalWaitForExit until its context is done.
+type hungSink struct{ killed bool }
+
+func (s *hungSink) Update(map[string]any) {}
+func (s *hungSink) Permission(context.Context, acp.PermissionRequest) (bool, error) {
+	return true, nil
+}
+func (s *hungSink) Caps() acp.ClientCaps                                 { return acp.ClientCaps{Terminal: true} }
+func (s *hungSink) ReadTextFile(context.Context, string) (string, error) { return "", nil }
+func (s *hungSink) WriteTextFile(context.Context, string, string) error  { return nil }
+func (s *hungSink) TerminalCreate(context.Context, string, string) (string, error) {
+	return "term_1", nil
+}
+func (s *hungSink) TerminalWaitForExit(ctx context.Context, _ string) (int, error) {
+	<-ctx.Done()
+	return -1, ctx.Err()
+}
+func (s *hungSink) TerminalOutput(context.Context, string) (string, error) { return "", nil }
+func (s *hungSink) TerminalKill(context.Context, string) error {
+	s.killed = true
+	return nil
+}
+func (s *hungSink) TerminalRelease(context.Context, string) error { return nil }
+
+func TestACPTerminalHonoursContextCancelAndKills(t *testing.T) {
+	sink := &hungSink{}
+	term := acpTerminal{sink: sink, ctx: context.Background()}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := term.RunTerminal(ctx, "sleep forever", ".")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("cancelled terminal run must return an error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("RunTerminal ignored context cancellation (hung terminal)")
+	}
+	if !sink.killed {
+		t.Fatalf("cancelled terminal must be killed")
 	}
 }

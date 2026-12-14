@@ -483,6 +483,9 @@ func (m *Model) startSubmit(v string) tea.Cmd {
 		m.stagedFiles = nil
 	}
 	fn := m.submitter()
+	if m.cmdState != nil {
+		commands.PublishSelection(m.cmdState.Provider, m.cmdState.Model)
+	}
 	imgs := append([]string{}, m.attachments...)
 	plan := m.cmdState != nil && m.cmdState.Plan
 	m.layout()

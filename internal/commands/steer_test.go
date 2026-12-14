@@ -40,3 +40,10 @@ func TestThinkingCommand(t *testing.T) {
 		t.Fatal("default must clear")
 	}
 }
+
+func TestPublishSelection(t *testing.T) {
+	PublishSelection("anthropic", "claude-opus-5-5")
+	if s := Selected(); s.Provider != "anthropic" || s.Model != "claude-opus-5-5" {
+		t.Fatalf("%+v", s)
+	}
+}

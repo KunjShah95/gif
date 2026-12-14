@@ -290,6 +290,9 @@ func (m Model) Init() tea.Cmd {
 	}
 	if m.autoTask != "" && m.submitFn != nil {
 		task, fn := m.autoTask, m.submitter()
+		if m.cmdState != nil {
+			commands.PublishSelection(m.cmdState.Provider, m.cmdState.Model)
+		}
 		imgs := append([]string{}, m.attachments...)
 		plan := m.cmdState != nil && m.cmdState.Plan
 		cmds = append(cmds, func() tea.Msg {

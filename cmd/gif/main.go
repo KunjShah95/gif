@@ -1619,6 +1619,43 @@ func cmdRun(args []string) error {
 		}
 		var prog *tea.Program
 		var mu sync.Mutex
+		// Each submitted task resolves its client from the provider/model
+		// the TUI published at submit time (/model, the model picker, saved
+		// prefs), so a switch takes effect on the next task instead of only
+		// relabelling the sidebar.
+		sessClients := map[string]llm.Client{}
+		sessionClient := func() (llm.Client, error) {
+			if *fake || *script != "" {
+				return client, nil
+			}
+			sel := commands.Selected()
+			p, mdl := sel.Provider, sel.Model
+			if p == "" {
+				p = effProvider
+			}
+			if mdl == "" || mdl == "-" {
+				mdl = effModel
+			}
+			if providerName(p) == providerName(effProvider) && modelName(mdl) == modelName(effModel) {
+				return client, nil
+			}
+			key := providerName(p) + "|" + modelName(mdl)
+			mu.Lock()
+			defer mu.Unlock()
+			if c, ok := sessClients[key]; ok {
+				return c, nil
+			}
+			base := ""
+			if providerName(p) == providerName(effProvider) {
+				base = effBase
+			}
+			c, err := buildClient(p, mdl, false, "", base)
+			if err != nil {
+				return nil, fmt.Errorf("switch to %s/%s: %w", providerName(p), modelName(mdl), err)
+			}
+			sessClients[key] = c
+			return c, nil
+		}
 		var lastRes agent.Result
 		ranAny := false
 		// Per-session conversation history (concurrent live sessions each
@@ -1636,6 +1673,11 @@ func cmdRun(args []string) error {
 			}
 			runSess.Store(runID2, sess)
 			defer runSess.Delete(runID2)
+			client, cerr := sessionClient()
+			if cerr != nil {
+				go send(sess, tui.DoneMsg{Status: "error", Note: cerr.Error()})
+				return
+			}
 			imgs, lerr := loadImages(imgPaths)
 			if lerr != nil {
 				go send(sess, tui.DoneMsg{Status: "error", Note: lerr.Error()})

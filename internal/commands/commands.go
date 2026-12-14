@@ -122,6 +122,22 @@ func RequestCompact() { compactRequested.Store(true) }
 // TakeCompact reports and clears a pending compaction request.
 func TakeCompact() bool { return compactRequested.Swap(false) }
 
+// Selection is the provider/model the interactive session has chosen.
+type Selection struct{ Provider, Model string }
+
+var selected atomic.Value // Selection
+
+// PublishSelection records the session's provider/model as a task is
+// submitted (called on the UI goroutine, so the run goroutine reads a
+// consistent snapshot instead of racing the UI's state).
+func PublishSelection(provider, model string) { selected.Store(Selection{provider, model}) }
+
+// Selected returns the last published selection.
+func Selected() Selection {
+	v, _ := selected.Load().(Selection)
+	return v
+}
+
 var thinkingLevel atomic.Value // string: /thinking override for interactive runs
 
 // SetThinking sets the session's thinking level for the next runs.

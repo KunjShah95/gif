@@ -426,6 +426,7 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 		cmd = exec.CommandContext(ctx, name, argv...)
 	}
 	cmd.Dir = dir
+	killTreeOnCancel(cmd)
 	// A timed-out command whose grandchild still holds stdout would otherwise
 	// block Wait forever; give the pipes a short grace period instead.
 	cmd.WaitDelay = 3 * time.Second

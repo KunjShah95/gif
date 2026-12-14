@@ -2748,7 +2748,7 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 // ptcReadOnly lists the tools a run_code dry run may really execute.
 func ptcReadOnly(name string) bool {
 	switch name {
-	case "read_file", "list_dir", "search", "code_context", "git_diff", "git_status":
+	case "read_file", "list_dir", "search", "find", "code_context", "git_diff", "git_status":
 		return true
 	}
 	return false

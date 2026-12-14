@@ -13,7 +13,9 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -47,7 +49,8 @@ func Schemas() []llm.ToolSchema {
 		schema("read_file", "Read a text file inside the workspace (output capped).", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"}}}`),
 		schema("write_file", "Write a text file inside the workspace (creates parent dirs). Mutating: checkpointed first.", `{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}`),
 		schema("edit_file", "Replace an exact string in a file with new content (surgical edit; prefer for small fixes). Errors if old is missing or ambiguous. Mutating: checkpointed first.", `{"type":"object","required":["path","old","new"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}}}`),
-		schema("search", "Search workspace text files for a literal string; returns path:line matches.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string"}}}`),
+		schema("search", "Search workspace text files for a literal string or regular expression; returns path:line matches.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string"}}}`),
+		schema("find", "Find files by glob pattern (e.g. **/*.go or *test*.py) under a directory; returns matching paths.", `{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"optional subdir, default ."}}}`),
 		schema("code_context", "Get a ranked, cited context pack from the codebase index (symbols, imports, matching snippets) for a query. Use before editing unfamiliar code.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir to index"}}}`),
 		schema("run_tests", "Run the project's tests (go test ./... for Go modules).", `{"type":"object","properties":{"command":{"type":"string","description":"override test command"}}}`),
 		schema("run_command", "Run a shell command in the workspace (policy-gated, timed out).", `{"type":"object","required":["command"],"properties":{"command":{"type":"string"}}}`),
@@ -306,24 +309,19 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if oldStr == "" {
 			return "", fmt.Errorf("edit_file: empty old string")
 		}
-		count := strings.Count(string(data), oldStr)
 		replaceAll, _ := m["replace_all"].(bool)
-		if count == 0 {
-			return "", fmt.Errorf("edit_file: old string not found in %s (file unchanged) — read the file first and copy the exact text", strArg(m, "path", "file"))
-		}
-		if count > 1 && !replaceAll {
-			return "", fmt.Errorf("edit_file: old string occurs %d times in %s — make it unique (include surrounding context) or set replace_all=true", count, strArg(m, "path", "file"))
-		}
-		out := strings.ReplaceAll(string(data), oldStr, newStr)
-		if count == 1 {
-			out = strings.Replace(data, oldStr, newStr, 1)
+		out, count, err := applyEdit(string(data), oldStr, newStr, replaceAll)
+		if err != nil {
+			return "", fmt.Errorf("%s in %s (file unchanged) — read the file first and copy the exact text", err, strArg(m, "path", "file"))
 		}
 		if err := r.writeText(ctx, abs, out); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("edited %s (%d replacement(s))", strArg(m, "path", "file"), count), nil
-	case "search":
+	case "search", "grep":
 		return r.search(ctx, strArg(m, "query"), strArg(m, "path", "dir"))
+	case "find":
+		return r.find(strArg(m, "pattern", "glob"), strArg(m, "path", "dir"))
 	case "code_context":
 		q := strArg(m, "query", "task")
 		if q == "" {
@@ -380,6 +378,7 @@ func (r Registry) search(ctx context.Context, query, sub string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	re, rerr := regexp.Compile(query) // pi-style grep: pattern is a regex, literal fallback when invalid
 	var hits []string
 	err = filepath.Walk(root, func(path string, info fs.FileInfo, err error) error {
 		if err != nil {
@@ -407,7 +406,11 @@ func (r Registry) search(ctx context.Context, query, sub string) (string, error)
 		}
 		rel, _ := filepath.Rel(r.Root, path)
 		for i, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(line, query) {
+			matched := strings.Contains(line, query)
+			if rerr == nil {
+				matched = re.MatchString(line)
+			}
+			if matched {
 				hits = append(hits, fmt.Sprintf("%s:%d:%s", rel, i+1, strings.TrimSpace(line)))
 				if len(hits) >= 100 {
 					return fs.SkipAll
@@ -451,7 +454,13 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
 	err := cmd.Run()
-	out := capOut(buf.String())
+	rawOut := buf.String()
+	out := capOut(rawOut)
+	if len(rawOut) > maxOut {
+		if spillPath, serr := spillOutput(rawOut); serr == nil {
+			out += fmt.Sprintf("\n...[full output (%d bytes) saved to %s]...\n", len(rawOut), spillPath)
+		}
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return out, fmt.Errorf("command timed out after %s: %s\n%s", timeout, command, out)
 	}
@@ -459,4 +468,174 @@ func RunShell(ctx context.Context, dir, command string, timeout time.Duration) (
 		return out, fmt.Errorf("command failed (%s): %s\n%s", command, err, out)
 	}
 	return out, nil
+}
+
+// applyEdit applies an edit_file replacement with pi-style fallbacks
+// (issue: pi parity): exact match first, then a CRLF-normalized variant,
+// then indent-insensitive per-line matching. It returns the new content
+// and the replacement count; ambiguous or missing matches are errors and
+// leave the file unchanged (the caller wraps the reason with the path).
+func applyEdit(data, oldS, newS string, replaceAll bool) (string, int, error) {
+	if c := strings.Count(data, oldS); c > 0 {
+		if c > 1 && !replaceAll {
+			return "", 0, fmt.Errorf("old string occurs %d times — make it unique (include surrounding context) or set replace_all=true", c)
+		}
+		if replaceAll {
+			return strings.ReplaceAll(data, oldS, newS), c, nil
+		}
+		return strings.Replace(data, oldS, newS, 1), 1, nil
+	}
+	// CRLF variant: file uses CRLF but old/new were supplied with LF.
+	if strings.Contains(data, "\r\n") {
+		oldC := strings.ReplaceAll(strings.ReplaceAll(oldS, "\r\n", "\n"), "\n", "\r\n")
+		newC := strings.ReplaceAll(strings.ReplaceAll(newS, "\r\n", "\n"), "\n", "\r\n")
+		if c := strings.Count(data, oldC); c > 0 {
+			if c > 1 && !replaceAll {
+				return "", 0, fmt.Errorf("old string occurs %d times — make it unique (include surrounding context) or set replace_all=true", c)
+			}
+			if replaceAll {
+				return strings.ReplaceAll(data, oldC, newC), c, nil
+			}
+			return strings.Replace(data, oldC, newC, 1), 1, nil
+		}
+	}
+	// Indent-insensitive: per-line trimmed comparison.
+	eol := "\n"
+	if strings.Contains(data, "\r\n") {
+		eol = "\r\n"
+	}
+	dataLines := strings.Split(strings.ReplaceAll(data, "\r\n", "\n"), "\n")
+	oldLines := strings.Split(strings.ReplaceAll(oldS, "\r\n", "\n"), "\n")
+	if len(oldLines) == 0 {
+		return "", 0, fmt.Errorf("old string not found")
+	}
+	var windows []int
+	for i := 0; i+len(oldLines) <= len(dataLines); i++ {
+		ok := true
+		for j := range oldLines {
+			if strings.TrimSpace(dataLines[i+j]) != strings.TrimSpace(oldLines[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			windows = append(windows, i)
+		}
+	}
+	if len(windows) == 0 {
+		return "", 0, fmt.Errorf("old string not found")
+	}
+	if len(windows) > 1 && !replaceAll {
+		return "", 0, fmt.Errorf("old string occurs %d times — make it unique (include surrounding context) or set replace_all=true", len(windows))
+	}
+	newLines := strings.Split(strings.ReplaceAll(newS, "\r\n", "\n"), "\n")
+	splice := func(linesIn []string, w int) []string {
+		out := append(append([]string{}, linesIn[:w]...), newLines...)
+		return append(out, linesIn[w+len(oldLines):]...)
+	}
+	if !replaceAll {
+		return strings.Join(splice(dataLines, windows[0]), eol), 1, nil
+	}
+	for wi := len(windows) - 1; wi >= 0; wi-- {
+		dataLines = splice(dataLines, windows[wi])
+	}
+	return strings.Join(dataLines, eol), len(windows), nil
+}
+
+// find implements the `find` tool (pi parity): glob filename search under
+// a workspace subdir, skipping vendored/tool dirs and secret-looking files
+// like search does.
+func (r Registry) find(pattern, sub string) (string, error) {
+	if pattern == "" {
+		return "", fmt.Errorf("find: empty pattern")
+	}
+	root, err := r.resolve(sub)
+	if err != nil {
+		return "", err
+	}
+	pat := strings.TrimPrefix(strings.ReplaceAll(pattern, "\\", "/"), "./")
+	var hits []string
+	err = filepath.Walk(root, func(path string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info.IsDir() {
+			if skipDirs[info.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() || guard.IsSecret(info.Name()) {
+			return nil
+		}
+		rel, rerr := filepath.Rel(r.Root, path)
+		if rerr != nil {
+			return nil
+		}
+		if matchGlob(pat, filepath.ToSlash(rel)) {
+			hits = append(hits, filepath.ToSlash(rel))
+			if len(hits) >= 200 {
+				return fs.SkipAll
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if len(hits) == 0 {
+		return "no files match " + pattern, nil
+	}
+	return capOut(strings.Join(hits, "\n")), nil
+}
+
+func matchGlob(pattern, rel string) bool {
+	if matched, _ := path.Match(pattern, rel); matched {
+		return true
+	}
+	if !strings.Contains(pattern, "/") {
+		if matched, _ := path.Match(pattern, path.Base(rel)); matched {
+			return true
+		}
+	}
+	if !strings.Contains(pattern, "**") {
+		return false
+	}
+	return matchSegments(strings.Split(pattern, "/"), strings.Split(rel, "/"))
+}
+
+func matchSegments(pat, name []string) bool {
+	if len(pat) == 0 {
+		return len(name) == 0
+	}
+	if pat[0] == "**" {
+		for i := 0; i <= len(name); i++ {
+			if matchSegments(pat[1:], name[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(name) == 0 {
+		return false
+	}
+	ok, _ := path.Match(pat[0], name[0])
+	if !ok {
+		return false
+	}
+	return matchSegments(pat[1:], name[1:])
+}
+
+// spillOutput saves full shell output past the cap to a temp file (pi
+// parity): the truncated result carries the path so nothing is lost.
+func spillOutput(content string) (string, error) {
+	f, err := os.CreateTemp("", "gif-bash-output-*.txt")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		return "", err
+	}
+	return f.Name(), nil
 }

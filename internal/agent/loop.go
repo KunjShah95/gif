@@ -80,6 +80,15 @@ type Options struct {
 	NoRetry     bool // no transient-error retries in completeWithRetry
 	NoLoopBlock bool // repeated identical calls warn+execute instead of blocking
 	NoDetail    bool // checker pass/fail only; output not fed back to the model
+	// DoneWhen is the contract's definition of done (harness-owned, doc 34):
+	// surfaced in the system prompt, the system event, structured checker
+	// feedback (EXPECTED) and the stall-escalation note. Empty = generic.
+	DoneWhen []string
+	// NoStallExit disables the same-SAW-twice stall exit (doc 34): when the
+	// checker's normalised output repeats a failure already fed back, the
+	// loop stops PARTIAL instead of burning the turn budget on a result it
+	// has already seen. Ablation: -ablate stall (or heal).
+	NoStallExit bool
 	// Healing L2-L4 (issue #77): bounded critic/reflection turn on repeated
 	// checker/tool failure, and a stall detector (no new tool-result
 	// information for 4 turns -> intervention). Distinct from the post-run
@@ -126,6 +135,12 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	if opts.SystemAppend != "" {
 		system += "\n\n" + opts.SystemAppend
 	}
+	if len(opts.DoneWhen) > 0 {
+		system += "\n\nDefinition of done (contract — the checker, not your claim, decides):"
+		for _, dw := range opts.DoneWhen {
+			system += "\n- " + dw
+		}
+	}
 	msgs := append([]llm.Message{}, opts.History...)
 	msgs = append(msgs, llm.Message{Role: "user", Content: task, Images: opts.Images})
 	check := func() (bool, string) {
@@ -141,7 +156,11 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		}
 		return false, ""
 	}
-	opts.emit("system", map[string]any{"task": task, "max_turns": budget.MaxTurns, "system_append": opts.SystemAppend})
+	sysEv := map[string]any{"task": task, "max_turns": budget.MaxTurns, "system_append": opts.SystemAppend}
+	if len(opts.DoneWhen) > 0 {
+		sysEv["done_when"] = opts.DoneWhen
+	}
+	opts.emit("system", sysEv)
 	// The system prompt and tool declarations are fixed for the whole run, so
 	// the cache-relevant prefix fingerprint is hashed once, not every turn.
 	prefix := prefixHash(system, opts.Tools)
@@ -157,6 +176,11 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 	reflectionsUsed := 0
 	stallStreak := 0
 	seenResults := map[string]bool{}
+	// Checker dead ends (doc 34): normalised checker outputs already fed
+	// back this run, keyed by resultHash. A repeat means the loop stopped
+	// learning from the checker — the stall exit fires instead of retries.
+	sawSeen := map[string]bool{}
+	var sawOrder []string // distinct normalised SAWs, first-seen order
 	for turn := 1; turn <= budget.MaxTurns; turn++ {
 		// Critic turn (L2): repeated checker/tool failure earns ONE bounded
 		// reflection (at most 3 per run) whose advice becomes the next
@@ -229,18 +253,27 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 		}
 		if len(resp.ToolCalls) == 0 {
 			passed, detail := check()
-			if !passed {
-				checkerFailStreak++
-				checkerFailsTotal++
-			}
 			if passed {
 				return Result{Status: StatusDone, Turns: turn, Final: resp.Text}, nil
 			}
-			content := "not verified: the external checker has not passed yet. Keep working, or state precisely what blocks you."
-			if detail != "" {
-				content += "\nchecker output:\n" + truncateStr(detail, 3000) + "\nFix the errors above using tools, then finish."
-			}
+			checkerFailStreak++
+			checkerFailsTotal++
 			opts.emit("checker_fail", map[string]any{"turn": turn, "detail": detail})
+			// Stall exit (doc 34): the same normalised checker output twice
+			// means more rounds stopped helping — escalate with the contract
+			// instead of burning the turn budget. Only with real detail: a
+			// bool-only or NoDetail checker has no SAW to compare.
+			saw := normalizeSaw(detail)
+			if saw != "" && !opts.NoStallExit && sawSeen[resultHash(saw)] {
+				opts.emit("heal", map[string]any{"turn": turn, "action": "stall_exit", "saw": truncateStr(saw, 300), "expected": expectedLine(opts)})
+				return Result{Status: StatusPartial, Turns: turn, Final: resp.Text, Note: stallNote(opts, saw, sawOrder)}, nil
+			}
+			deadEnds := append([]string{}, sawOrder...)
+			if saw != "" && !sawSeen[resultHash(saw)] {
+				sawSeen[resultHash(saw)] = true
+				sawOrder = append(sawOrder, saw)
+			}
+			content := checkerFeedback(opts, detail, deadEnds)
 			// Record what the model said, then answer as the user: a "tool"
 			// message with no call to answer is invalid on strict providers.
 			if strings.TrimSpace(resp.Text) != "" {
@@ -592,4 +625,72 @@ func criticPrompt(checkerStreak, toolStreak int) string {
 func resultHash(s string) string {
 	h := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(h[:8])
+}
+
+// normalizeSaw collapses checker output to the comparable failure signal
+// for stall detection (doc 34): whitespace differences between runs of the
+// same failing checker must not disguise an identical result. Empty detail
+// (bool-only verifier, NoDetail ablation) yields "" — no SAW, no stall exit.
+func normalizeSaw(detail string) string {
+	return truncateStr(strings.Join(strings.Fields(detail), " "), 2000)
+}
+
+// expectedLine is the contract's first done_when line, or the generic
+// checker-exits-0 expectation when no contract was supplied.
+func expectedLine(opts Options) string {
+	if len(opts.DoneWhen) > 0 {
+		return truncateStr(opts.DoneWhen[0], 300)
+	}
+	return "external checker exits 0"
+}
+
+// sawFirstLine is the one-line SAW summary fed back to the model.
+func sawFirstLine(detail string) string {
+	line := detail
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	return truncateStr(strings.TrimSpace(line), 200)
+}
+
+// checkerFeedback renders a failed check as EXPECTED vs SAW (doc 34), with
+// the dead ends already tried named so the next attempt differs. Raw
+// checker output follows for diagnosis.
+func checkerFeedback(opts Options, detail string, deadEnds []string) string {
+	var b strings.Builder
+	b.WriteString("not verified: the external checker has not passed yet. Keep working, or state precisely what blocks you.")
+	b.WriteString("\nEXPECTED: " + expectedLine(opts))
+	if detail != "" {
+		b.WriteString("\nSAW: " + sawFirstLine(detail))
+	}
+	if len(deadEnds) > 0 {
+		lines := make([]string, len(deadEnds))
+		for i, d := range deadEnds {
+			lines[i] = sawFirstLine(d)
+		}
+		b.WriteString("\nDEAD ENDS (already tried, do not repeat): " + strings.Join(lines, "; "))
+	}
+	if detail != "" {
+		b.WriteString("\nchecker output:\n" + truncateStr(detail, 3000) + "\nFix the errors above using tools, then finish.")
+	}
+	return b.String()
+}
+
+// stallNote is the partial-handoff note for a same-SAW-twice exit: the
+// contract, what was expected, what was seen (twice), and the dead ends.
+func stallNote(opts Options, saw string, deadEnds []string) string {
+	note := "stalled: checker failed identically twice (same SAW) — escalating instead of burning the turn budget. " +
+		"EXPECTED: " + expectedLine(opts) + " SAW: " + sawFirstLine(saw)
+	if len(opts.DoneWhen) > 1 {
+		note += " DONE_WHEN: " + truncateStr(strings.Join(opts.DoneWhen, "; "), 400)
+	}
+	if len(deadEnds) > 0 {
+		lines := make([]string, len(deadEnds))
+		for i, d := range deadEnds {
+			lines[i] = sawFirstLine(d)
+		}
+		note += " DEAD ENDS: " + truncateStr(strings.Join(lines, "; "), 400)
+	}
+	note += " Next: change the approach — a loop can fix the work, it cannot fix the question."
+	return note
 }

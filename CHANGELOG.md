@@ -14,6 +14,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 - **Real-model eval matrix (#28):** `gif eval -real -matrix -models provider:model;…` runs the ablation grid per model under one shared `-budget-usd`, and the non-inferiority gate is now per-model. First real rows (local Ollama, 8-card subset) in docs/25 / `docs/reports/real-matrix/`.
 - **Tool Search real-embedder eval + tuning (#44):** measured bge-m3 (Ollama) synonym recall@5 0.490 (lexical) → 0.938 held-out (tuned RRF 2/1/4, k=30, adopted as defaults); schema vectors cached on disk keyed by model+schema hash; hosted OpenAI-compatible embeddings authenticated via `GIF_EMBED_API_KEY` (docs/32).
 
+- **Contract, stall exit, judge freeze (doc 34):** every run writes a `contract.json` (goal, done_when, checker mode, constraints, budgets, hashed judge inputs) plus a `contract` event before acting, and a harness-derived `PROGRESS.md` at finish. Checker feedback is structured EXPECTED/SAW/DEAD-ENDS, and the same checker SAW twice now exits PARTIAL with an escalation note instead of burning the turn budget (`-ablate stall` disables). Judge inputs (checker-referenced files/dirs + pre-existing test files) are hashed at run start; editing them mid-run downgrades a checker-green done to partial. Coord task briefs gain a contract header. Parallel plan steps deferred — `fan_out` + worktrees already cover independence, and no trace yet demands it.
+
 ### Fixed
 - **TUI folds (#41):** `task_progress` coalesces to one live row per task (stable fold ids, in-place updates) instead of a line per turn; `enter`/`space` toggle the selected fold (declining cleanly when none is selected).
 

@@ -72,6 +72,10 @@ type Options struct {
 	// (0 or ≥1 = at the limit). The MiniMax Code report compacts at 0.6 of the
 	// window with retrieval and cuts cost 26% at unchanged quality.
 	CompactSoftRatio float64
+	// Summarize, when set, writes the compaction summary (structured LLM
+	// checkpoint, see LLMSummarizer); errors fall back to the deterministic
+	// digest. nil keeps compaction fully deterministic (evals, fake clients).
+	Summarize func(ctx context.Context, transcript string) (string, error)
 	// Archive, when set, receives every message compaction removes so the
 	// model can recover details with history_search.
 	Archive *Archive
@@ -418,7 +422,7 @@ func RunWithOptions(ctx context.Context, client llm.Client, task string, budget 
 			}
 		}
 		msgs = pruneOldToolOutputs(msgs, opts, turn)
-		msgs = maybeCompact(msgs, opts, turn)
+		msgs = maybeCompact(ctx, msgs, opts, turn)
 		if opts.CheckAfterTurns {
 			if passed, _ := check(); passed {
 				opts.emit("checker_pass", map[string]any{"turn": turn, "after": "tool_turn"})
@@ -493,9 +497,13 @@ func estimateTokens(msgs []llm.Message) int {
 }
 
 // maybeCompact trims middle history when the estimate exceeds the budget:
-// keeps the first messages + a deterministic summary of omitted tool
-// results + the last 4 messages. Raw turns remain in the transcript store.
-func maybeCompact(msgs []llm.Message, opts Options, turn int) []llm.Message {
+// keeps the first two messages, a summary of the removed middle, and a
+// recent tail that starts at a turn boundary (never an orphaned tool
+// result) and holds at least 4 messages or a quarter of the budget. With
+// opts.Summarize set, the summary is a structured LLM summary (pi-style);
+// on error, or without a summarizer, it is the deterministic one-line-per-
+// tool-result digest. Raw turns remain in the transcript store.
+func maybeCompact(ctx context.Context, msgs []llm.Message, opts Options, turn int) []llm.Message {
 	if opts.MaxContextTokens <= 0 || len(msgs) <= 8 {
 		return msgs
 	}
@@ -507,20 +515,46 @@ func maybeCompact(msgs []llm.Message, opts Options, turn int) []llm.Message {
 	if before <= limit {
 		return msgs
 	}
-	head := append([]llm.Message{}, msgs[:2]...)
-	tail := append([]llm.Message{}, msgs[len(msgs)-4:]...)
-	removed := msgs[2 : len(msgs)-4]
-	var notes []string
-	for _, m := range removed {
-		if m.Role == "tool" {
-			notes = append(notes, firstLineOf(m.Content))
+	cut := len(msgs) - 4
+	for keep := estimateTokens(msgs[cut:]); cut > 3; cut-- {
+		next := estimateTokens(msgs[cut-1 : cut])
+		if keep+next > limit/4 {
+			break
 		}
+		keep += next
 	}
+	for cut > 3 && msgs[cut].Role == "tool" { // keep results with their call
+		cut--
+	}
+	if cut <= 2 {
+		return msgs
+	}
+	head := append([]llm.Message{}, msgs[:2]...)
+	tail := append([]llm.Message{}, msgs[cut:]...)
+	removed := msgs[2:cut]
 	// The summary header is bounded (≤ min(0.2·limit, 25k) tokens in the
 	// report); detail beyond it is retrievable via history_search.
 	headerTokens := min(limit/5, 25000)
-	summary := fmt.Sprintf("[context compacted: %d earlier messages summarized. Tool results so far: %s]",
-		len(msgs)-6, truncateStr(strings.Join(notes, "; "), max(400, min(1200, headerTokens*4))))
+	summary := ""
+	mode := "digest"
+	if opts.Summarize != nil {
+		if s, err := opts.Summarize(ctx, transcriptText(removed, 60000)); err == nil && strings.TrimSpace(s) != "" {
+			summary = fmt.Sprintf("[context compacted: %d earlier messages summarized]\n%s", len(removed), truncateStr(strings.TrimSpace(s), max(1600, headerTokens*4)))
+			mode = "llm"
+		} else if err != nil {
+			opts.emit("heal", map[string]any{"turn": turn, "action": "compaction_summary_failed", "error": err.Error()})
+		}
+	}
+	if summary == "" {
+		var notes []string
+		for _, m := range removed {
+			if m.Role == "tool" {
+				notes = append(notes, firstLineOf(m.Content))
+			}
+		}
+		summary = fmt.Sprintf("[context compacted: %d earlier messages summarized. Tool results so far: %s]",
+			len(removed), truncateStr(strings.Join(notes, "; "), max(400, min(1200, headerTokens*4))))
+	}
 	if l := ledger(removed); l != "" {
 		summary += "\n[constraints you were given earlier — still binding: " + l + "]"
 	}
@@ -528,9 +562,63 @@ func maybeCompact(msgs []llm.Message, opts Options, turn int) []llm.Message {
 		opts.Archive.Add(removed)
 		summary += "\n[older detail is searchable: call history_search(query)]"
 	}
-	opts.emit("heal", map[string]any{"turn": turn, "action": "compaction", "before_est": before, "omitted": len(msgs) - 6})
+	opts.emit("heal", map[string]any{"turn": turn, "action": "compaction", "mode": mode, "before_est": before, "omitted": len(removed)})
 	out := append(head, llm.Message{Role: "user", Content: summary})
 	return append(out, tail...)
+}
+
+// transcriptText flattens messages for the summarizer, newest content
+// preferred when over budget (each message clipped, oldest dropped first).
+func transcriptText(msgs []llm.Message, budget int) string {
+	parts := make([]string, 0, len(msgs))
+	used := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		body := truncateStr(m.Content, 2000)
+		for _, c := range m.ToolCalls {
+			body += fmt.Sprintf("\n-> %s(%s)", c.Name, truncateStr(string(c.Args), 300))
+		}
+		line := m.Role + ": " + body
+		if used+len(line) > budget {
+			parts = append(parts, fmt.Sprintf("[%d older messages omitted]", i+1))
+			break
+		}
+		used += len(line)
+		parts = append(parts, line)
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+const summarizerSystem = `You compress a coding agent's working history so it can continue after older messages are dropped. Write a concise checkpoint in exactly these markdown sections:
+## Goal
+## Constraints & preferences
+## Progress (done)
+## Key decisions & findings
+## Files read / modified
+## Next steps
+## Open issues / errors
+Be specific: keep file paths, function names, exact error messages and commands. Omit pleasantries. Do not invent facts. Under 400 words.`
+
+// LLMSummarizer returns a Summarize func backed by client: one tool-less
+// completion over the removed transcript. Empty output is an error so the
+// caller falls back to the deterministic digest.
+func LLMSummarizer(client llm.Client) func(ctx context.Context, transcript string) (string, error) {
+	return func(ctx context.Context, transcript string) (string, error) {
+		resp, err := client.Complete(ctx, llm.Request{
+			System:   summarizerSystem,
+			Messages: []llm.Message{{Role: "user", Content: "History to summarize:\n\n" + transcript}},
+		})
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(resp.Text) == "" {
+			return "", fmt.Errorf("empty summary")
+		}
+		return resp.Text, nil
+	}
 }
 
 // DefaultPruneProtect is how many tokens of recent tool output stay verbatim.

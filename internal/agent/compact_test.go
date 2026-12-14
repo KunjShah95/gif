@@ -1,0 +1,83 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/KunjShah95/gif/internal/llm"
+)
+
+func TestCompactionUsesSummarizer(t *testing.T) {
+	var gotTranscript string
+	opts := Options{MaxContextTokens: 3000, Summarize: func(_ context.Context, transcript string) (string, error) {
+		gotTranscript = transcript
+		return "## Goal\nfix the parser\n## Next steps\nedit parse.go", nil
+	}}
+	out := maybeCompact(context.Background(), convo(12), opts, 1)
+	summary := out[2].Content
+	if !strings.HasPrefix(summary, "[context compacted") || !strings.Contains(summary, "edit parse.go") {
+		t.Fatalf("LLM summary not used:\n%s", summary)
+	}
+	if !strings.Contains(summary, "never touch vendor/") {
+		t.Fatalf("ledger must still be appended:\n%s", summary)
+	}
+	if !strings.Contains(gotTranscript, "reading file 0") {
+		t.Fatalf("summarizer must see the removed messages: %.200s", gotTranscript)
+	}
+}
+
+func TestCompactionSummarizerFailureFallsBack(t *testing.T) {
+	opts := Options{MaxContextTokens: 3000, Summarize: func(context.Context, string) (string, error) {
+		return "", errors.New("boom")
+	}}
+	out := maybeCompact(context.Background(), convo(12), opts, 1)
+	if !strings.Contains(out[2].Content, "Tool results so far") {
+		t.Fatalf("deterministic fallback expected:\n%s", out[2].Content)
+	}
+}
+
+func TestCompactionTailStartsAtTurnBoundary(t *testing.T) {
+	msgs := []llm.Message{{Role: "user", Content: "task"}, {Role: "assistant", Content: "ok"}}
+	for i := 0; i < 20; i++ {
+		msgs = append(msgs,
+			llm.Message{Role: "assistant", Content: "calling", ToolCalls: []llm.ToolCall{{ID: "a", Name: "read_file"}, {ID: "b", Name: "read_file"}, {ID: "c", Name: "read_file"}}},
+			llm.Message{Role: "tool", ToolCallID: "a", Content: strings.Repeat("x ", 400)},
+			llm.Message{Role: "tool", ToolCallID: "b", Content: strings.Repeat("y ", 400)},
+			llm.Message{Role: "tool", ToolCallID: "c", Content: strings.Repeat("z ", 400)},
+		)
+	}
+	out := maybeCompact(context.Background(), msgs, Options{MaxContextTokens: 3000}, 1)
+	if len(out) >= len(msgs) {
+		t.Fatal("expected compaction")
+	}
+	if out[3].Role == "tool" {
+		t.Fatalf("kept tail must not start with an orphaned tool result: %+v", out[3])
+	}
+}
+
+func TestLLMSummarizerPrompt(t *testing.T) {
+	f := &recordClient{text: "## Goal\nx"}
+	s := LLMSummarizer(f)
+	got, err := s(context.Background(), "user: do x")
+	if err != nil || got != "## Goal\nx" {
+		t.Fatalf("got %q %v", got, err)
+	}
+	if !strings.Contains(f.req.System, "Next steps") || len(f.req.Tools) != 0 {
+		t.Fatalf("summary request malformed: %+v", f.req)
+	}
+	if _, err := LLMSummarizer(&recordClient{text: "  "})(context.Background(), "x"); err == nil {
+		t.Fatal("empty summary must be an error (fallback)")
+	}
+}
+
+type recordClient struct {
+	text string
+	req  llm.Request
+}
+
+func (c *recordClient) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
+	c.req = req
+	return llm.Response{Text: c.text}, nil
+}

@@ -673,6 +673,25 @@ func plannerClientFor(cfg runConfig, client llm.Client) llm.Client {
 	return client
 }
 
+// compactSummarizer picks the model that writes compaction checkpoints
+// (pi-style structured summary): the summarise/reflect role model when set,
+// else the main model. A scripted fake main client gets none (a summary call
+// would consume its fixed script); GIF_COMPACT_SUMMARY=off keeps compaction
+// deterministic.
+func compactSummarizer(cfg runConfig, client llm.Client) func(context.Context, string) (string, error) {
+	if strings.EqualFold(os.Getenv("GIF_COMPACT_SUMMARY"), "off") {
+		return nil
+	}
+	c := cfg.reflectClient
+	if c == nil {
+		if _, fake := client.(*llm.Fake); fake {
+			return nil
+		}
+		c = client
+	}
+	return agent.LLMSummarizer(c)
+}
+
 func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string) (agent.Result, error) {
 	// Opt-in OpenTelemetry export (issues #48/#70): off unless GIF_OTEL_*
 	// env or -otel flags say otherwise. Failures are logged, never fatal.
@@ -1052,6 +1071,7 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		History:          cfg.history,
 		MaxContextTokens: cfg.maxContextTokens,
 		CompactSoftRatio: compactSoftRatio(),
+		Summarize:        compactSummarizer(cfg, client),
 		Archive:          arch,
 		NoRetry:          cfg.noRetry,
 		NoHealReflect:    cfg.noHealReflect,

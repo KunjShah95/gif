@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestCompactionArchivesLedgersAndSearches(t *testing.T) {
 	msgs := convo(12)
 	// keep the marker in the removable middle
 	msgs = append(msgs, convo(6)[3:]...)
-	out := maybeCompact(msgs, opts, 1)
+	out := maybeCompact(context.Background(), msgs, opts, 1)
 	if len(out) >= len(msgs) {
 		t.Fatal("expected compaction")
 	}
@@ -50,11 +51,11 @@ func TestCompactionArchivesLedgersAndSearches(t *testing.T) {
 func TestLedgerSurvivesSecondCompaction(t *testing.T) {
 	arch := &Archive{}
 	opts := Options{MaxContextTokens: 3000, Archive: arch}
-	out := maybeCompact(convo(14), opts, 1)
+	out := maybeCompact(context.Background(), convo(14), opts, 1)
 	for i := 0; i < 14; i++ {
 		out = append(out, llm.Message{Role: "assistant", Content: "more"}, llm.Message{Role: "tool", Content: strings.Repeat("later output ", 300)})
 	}
-	out2 := maybeCompact(out, opts, 2)
+	out2 := maybeCompact(context.Background(), out, opts, 2)
 	if !strings.Contains(out2[2].Content, "never touch vendor/") {
 		t.Fatalf("constraints must persist across repeated compaction:\n%s", out2[2].Content)
 	}
@@ -64,11 +65,11 @@ func TestSoftRatioCompactsEarlier(t *testing.T) {
 	msgs := convo(8)
 	est := estimateTokens(msgs)
 	opts := Options{MaxContextTokens: est + 100}
-	if len(maybeCompact(msgs, opts, 1)) != len(msgs) {
+	if len(maybeCompact(context.Background(), msgs, opts, 1)) != len(msgs) {
 		t.Fatal("under the hard limit: no compaction")
 	}
 	opts.CompactSoftRatio = 0.6
-	if len(maybeCompact(msgs, opts, 1)) >= len(msgs) {
+	if len(maybeCompact(context.Background(), msgs, opts, 1)) >= len(msgs) {
 		t.Fatal("soft ratio 0.6 must compact at 60% of the budget")
 	}
 }

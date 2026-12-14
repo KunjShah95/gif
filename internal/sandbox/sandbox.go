@@ -220,8 +220,8 @@ func containerImage() string {
 
 // containerRuntime returns a running docker/podman, or ErrUnavailable.
 // The bool reports a Windows-container daemon (docker info OSType=windows,
-// e.g. windows-latest CI runners): those reject some Linux-container flags
-// (notably --read-only), which containerBuild must then omit.
+// e.g. windows-latest CI runners): those cannot run Linux images at all, so
+// containerBuild reports the backend unavailable instead of launching.
 func containerRuntime() (string, bool, error) {
 	for _, rt := range []string{"docker", "podman"} {
 		if _, err := exec.LookPath(rt); err != nil {
@@ -250,6 +250,14 @@ func containerBuild(workDir, cmd string) (string, error) {
 	rt, winDaemon, err := containerRuntime()
 	if err != nil {
 		return "", err
+	}
+	if winDaemon {
+		// Windows-container daemons (e.g. windows-latest CI) cannot run the
+		// Linux images + sh this backend is built on ("unable to find image
+		// golang:1.27 locally" as a Windows container). Fail closed as
+		// unavailable rather than launching a doomed container; callers
+		// refuse to run unsandboxed (see Wrap).
+		return "", fmt.Errorf("%w: container daemon is in Windows-container mode (backend needs Linux containers)", ErrUnavailable)
 	}
 	f, err := os.CreateTemp("", "gif-sandbox-*.sh")
 	if err != nil {
@@ -280,14 +288,7 @@ func containerBuild(workDir, cmd string) (string, error) {
 	if runtime.GOOS != "windows" {
 		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
 	}
-	readOnly := "--read-only "
-	if winDaemon {
-		// Windows containers reject --read-only ("invalid option: read-only
-		// mode is not supported for Windows containers"). Host isolation
-		// still comes from the mount scoping above plus --network none.
-		readOnly = ""
-	}
-	return rt + " run --rm -i --network none " + readOnly + "--tmpfs /tmp " + user +
+	return rt + " run --rm -i --network none --read-only --tmpfs /tmp " + user +
 		// -i keeps stdin flowing (hook JSON payloads, issue #65); the
 		// GIF_* hook env vars are passed through when set on the host.
 		"--env GIF_HOOK_EVENT --env GIF_TOOL --env GIF_WORKSPACE " +

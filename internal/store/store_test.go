@@ -1,6 +1,10 @@
 package store
 
-import "testing"
+import (
+	"os"
+	"testing"
+	"time"
+)
 
 func TestValidRunID(t *testing.T) {
 	ok := []string{"20261206-193000-abcd1234", "run_1", "a.b"}
@@ -82,5 +86,121 @@ func TestReadEventsMissingRun(t *testing.T) {
 	evs, err := st.ReadEvents("nope")
 	if err != nil || evs != nil {
 		t.Fatalf("events=%v err=%v", evs, err)
+	}
+}
+
+func TestPruneRunsDryRunKeepAndActive(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		id, err := st.NewRun("task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	// Newest runs first from ListRuns; keep 2, protect the oldest as active.
+	active := map[string]bool{ids[0]: true}
+	cands, err := st.PruneRuns(PruneOptions{Keep: 2, Active: active})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("dry-run candidates = %v, want exactly the 4th-newest active-excluded run", cands)
+	}
+	if _, err := os.Stat(st.RunDir(cands[0])); err != nil {
+		t.Fatalf("dry-run must not delete: %v", err)
+	}
+	applied, err := st.PruneRuns(PruneOptions{Keep: 2, Active: active, Apply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 1 {
+		t.Fatalf("applied = %v", applied)
+	}
+	if _, err := os.Stat(st.RunDir(applied[0])); !os.IsNotExist(err) {
+		t.Fatalf("pruned run still exists: %v", err)
+	}
+	if _, err := os.Stat(st.RunDir(ids[0])); err != nil {
+		t.Fatalf("active run must survive pruning: %v", err)
+	}
+}
+
+func TestPruneRunsOlderThan(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := st.NewRun("old task")
+	now := time.Now()
+	cands, err := st.PruneRuns(PruneOptions{Keep: -1, OlderThan: time.Hour, Now: now.Add(2 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 1 || cands[0] != id {
+		t.Fatalf("older-than candidates = %v, want [%s]", cands, id)
+	}
+	cands, err = st.PruneRuns(PruneOptions{Keep: -1, OlderThan: time.Hour, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cands) != 0 {
+		t.Fatalf("fresh run must not be an older-than candidate: %v", cands)
+	}
+}
+
+func TestStatusCacheAvoidsTranscriptScan(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := st.NewRun("cached task")
+	if err := st.Event(id, "finished", map[string]any{"status": "partial", "turns": 7}); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the transcript after finishing: ListRuns must still report the
+	// cached status without needing the events file.
+	if err := os.WriteFile(st.RunDir(id)+"/events.jsonl", []byte("not json\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.ListRuns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].Status != "partial" || runs[0].Turns != 7 {
+		t.Fatalf("cached ListRuns = %+v", runs)
+	}
+}
+
+func TestRetentionKeepOnNewRun(t *testing.T) {
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.RetentionKeep = 2
+	ids := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		id, err := st.NewRun("task")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	remaining := 0
+	for _, id := range ids {
+		if _, err := os.Stat(st.RunDir(id)); err == nil {
+			remaining++
+		} else if !os.IsNotExist(err) {
+			t.Fatalf("stat %s: %v", id, err)
+		}
+	}
+	// Runs created within the same second share a StartedAt, so retention
+	// cannot tell their creation order apart beyond ListRuns ordering; the
+	// contract is that exactly Keep runs remain.
+	if remaining != 2 {
+		t.Fatalf("retention kept %d runs, want exactly 2", remaining)
 	}
 }

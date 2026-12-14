@@ -136,6 +136,30 @@ func matches(entry, tool string, args json.RawMessage) bool {
 	glob = strings.TrimSuffix(glob, ")")
 	arg := argText(args)
 	if tool == "run_command" {
+		// Segment rules (issue #72): a glob starting "&& " matches when
+		// ANY &&/;-separated segment of the command prefix-matches it
+		// (`cd x && make test` vs `run_command(&& make test*)`). Pipes
+		// are never segment boundaries, so a pipe tail cannot sneak in.
+		if strings.HasPrefix(glob, "&& ") {
+			want := strings.TrimSpace(strings.TrimPrefix(glob, "&& "))
+			for _, seg := range splitShellSegments(arg) {
+				segWords, segUnsafe := shellWords(seg)
+				if segUnsafe {
+					continue
+				}
+				segJoined := strings.Join(segWords, " ")
+				if strings.HasSuffix(want, "*") {
+					pw, _ := shellWords(strings.TrimSuffix(want, "*"))
+					prefix := strings.Join(pw, " ")
+					if prefix == "" || segJoined == prefix || strings.HasPrefix(segJoined, prefix) {
+						return true
+					}
+				} else if gw, _ := shellWords(want); strings.Join(gw, " ") == segJoined {
+					return true
+				}
+			}
+			return false
+		}
 		// Token-wise prefix matching: `go  test` (extra whitespace) and
 		// quoted arguments match `run_command(go test*)`.
 		argWords, _ := shellWords(arg)
@@ -176,4 +200,43 @@ func (r Rules) Check(tool string, args json.RawMessage) string {
 		return fmt.Sprintf("tool %s is not in --allow-tools", tool)
 	}
 	return ""
+}
+
+// splitShellSegments splits a command on UNQUOTED && and ; only (issue
+// #72). Pipes, redirection, substitution and single & are NOT boundaries:
+// they stay inside the segment text where shellWords flags them unsafe.
+func splitShellSegments(s string) []string {
+	var out []string
+	var cur strings.Builder
+	runes := []rune(s)
+	quote := rune(0)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		switch {
+		case quote == '\'':
+			cur.WriteRune(c)
+			if c == '\'' {
+				quote = 0
+			}
+		case quote == '"':
+			cur.WriteRune(c)
+			if c == '"' {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+			cur.WriteRune(c)
+		case c == '&' && i+1 < len(runes) && runes[i+1] == '&':
+			out = append(out, strings.TrimSpace(cur.String()))
+			cur.Reset()
+			i++
+		case c == ';':
+			out = append(out, strings.TrimSpace(cur.String()))
+			cur.Reset()
+		default:
+			cur.WriteRune(c)
+		}
+	}
+	out = append(out, strings.TrimSpace(cur.String()))
+	return out
 }

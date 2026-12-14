@@ -172,36 +172,38 @@ type Model struct {
 	diffAdd      int
 	diffDel      int
 	// Session-screen picker dialog + help overlay + prompt mentions
-	pickMode       bool
-	pickKind       string // "model" | "provider"
-	pickLbl        string
-	picker         Select
-	showHelp       bool
-	conn           *connectState // /connect masked API-key dialog
-	dlg            *textDialog   // status / MCP dialog
-	diffV          *diffViewer   // full-screen diff viewer
-	sessTabs       []sessTab     // reopened past sessions (GIF session tabs)
-	sessTab        int           // 0 = live session, i>0 = sessTabs[i-1]
-	placeholderIdx int
-	leader         bool // ctrl+x pressed: the next key is a chord (GIF leader)
-	sideHidden     bool // ctrl+x b toggles the sidebar
-	sessionNo      int
-	mentionUses    map[string]int
-	mentionIdx     int
-	foldSeq        int    // ids for foldable transcript blocks
-	stream         string // accumulated text of the in-flight streamed reply
-	approval       *approvalState
-	approvalQ      []*approvalState // further approvals waiting behind the visible one
-	live           []*liveSess      // concurrent live sessions (live_sessions.go)
-	cur            int              // index into live of the foreground session
-	submitSess     func(sess, task string, images []string, plan bool)
-	resumeSess     func(sess, id string) error
-	wtCreate       func(sess string) (string, error)
-	wtClose        func(sess string) (string, error)
-	forkFn         func(from, to string) error
-	undoFn, redoFn func(sess string) (string, error)
-	interruptFn    func(sess string) bool
-	escAt          time.Time
+	pickMode          bool
+	pickKind          string // "model" | "provider"
+	permsAddKind      string // pending rule kind while composing a new rule in the prompt (issue #72)
+	lastSuggestedRule string // last approval-suggested rule, prefilled by the panel add flow
+	pickLbl           string
+	picker            Select
+	showHelp          bool
+	conn              *connectState // /connect masked API-key dialog
+	dlg               *textDialog   // status / MCP dialog
+	diffV             *diffViewer   // full-screen diff viewer
+	sessTabs          []sessTab     // reopened past sessions (GIF session tabs)
+	sessTab           int           // 0 = live session, i>0 = sessTabs[i-1]
+	placeholderIdx    int
+	leader            bool // ctrl+x pressed: the next key is a chord (GIF leader)
+	sideHidden        bool // ctrl+x b toggles the sidebar
+	sessionNo         int
+	mentionUses       map[string]int
+	mentionIdx        int
+	foldSeq           int    // ids for foldable transcript blocks
+	stream            string // accumulated text of the in-flight streamed reply
+	approval          *approvalState
+	approvalQ         []*approvalState // further approvals waiting behind the visible one
+	live              []*liveSess      // concurrent live sessions (live_sessions.go)
+	cur               int              // index into live of the foreground session
+	submitSess        func(sess, task string, images []string, plan bool)
+	resumeSess        func(sess, id string) error
+	wtCreate          func(sess string) (string, error)
+	wtClose           func(sess string) (string, error)
+	forkFn            func(from, to string) error
+	undoFn, redoFn    func(sess string) (string, error)
+	interruptFn       func(sess string) bool
+	escAt             time.Time
 	// Persistent session prompt (session_prompt.go)
 	prompt      textarea.Model
 	submitFn    func(task string, images []string, plan bool)
@@ -444,6 +446,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.prompt.Focus()
 	case ApprovalMsg:
 		a := &approvalState{tool: msg.Tool, reason: msg.Reason, args: msg.Args, reply: msg.Reply, rule: msg.Rule, always: msg.Always, remember: msg.Remember}
+		if msg.Rule != "" {
+			m.lastSuggestedRule = msg.Rule
+		}
 		if m.approval == nil {
 			m.approval = a
 		} else {

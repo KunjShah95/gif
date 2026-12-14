@@ -2668,6 +2668,32 @@ func permissionsHandler(ps *project.PermSet, root string) func(string) (string, 
 				return "", err
 			}
 			return fmt.Sprintf("%s rule saved (%s): %s", f[0], scope, rule), nil
+		case "remove-from":
+			// remove-from <session|persisted> <kind> <rule...> (issue #72):
+			// scoped removal so a session copy shadowing a persisted rule
+			// can be dropped without touching the persisted one.
+			if len(f) < 4 {
+				return "", fmt.Errorf("usage: remove-from <session|persisted> <kind> <rule>")
+			}
+			scopedRule := strings.Join(f[3:], " ")
+			ok, err := ps.RemoveScoped(f[1], f[2], scopedRule, root, homeDir())
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "", fmt.Errorf("no such %s %s rule %q", f[1], f[2], scopedRule)
+			}
+			return "removed " + scopedRule, nil
+		case "setkind":
+			// setkind <session|persisted> <from> <to> <rule...> (issue #72).
+			if len(f) < 5 {
+				return "", fmt.Errorf("usage: setkind <session|persisted> <from> <to> <rule>")
+			}
+			setRule := strings.Join(f[4:], " ")
+			if err := ps.SetKindScoped(f[1], f[2], f[3], setRule, root, homeDir()); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("moved %s rule to %s: %s", f[2], f[3], setRule), nil
 		case "remove", "rm":
 			ok, err := ps.Remove(rule, root, homeDir())
 			if err != nil {

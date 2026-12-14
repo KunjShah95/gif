@@ -5,6 +5,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-14
+
 ### Added
 - **OpenTelemetry export (#48):** opt-in (`GIF_OTEL_EXPORTER=file|http`, `-otel*` flags) OTLP/JSON spans (run → turn → tool) + metrics (τ, cache hits, cost, approvals). Off by default; span attributes are names/counts/durations/hashes only unless `GIF_OTEL_INCLUDE_CONTENT=1` (redacted + truncated), and endpoint/token can never come from `gif.yaml`. File exporter needs no collector (docs/23).
 - **Sandbox coverage (#43):** `-sandbox` now wraps `git_status`/`git_diff`, the checker, skill scripts (argv form) and stdio MCP servers (plugin servers per-process; `gif serve-mcp -sandbox` for self-MCP); HTTP MCP and web tools are refused under `-sandbox` instead of silently bypassing it. `-sandbox-allow-net` adds a per-host network allowlist on macOS (refused on Linux/container backends). Windows backend investigation recorded: container fallback only (docs/25).

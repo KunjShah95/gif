@@ -219,26 +219,35 @@ func containerImage() string {
 }
 
 // containerRuntime returns a running docker/podman, or ErrUnavailable.
-func containerRuntime() (string, error) {
+// The bool reports a Windows-container daemon (docker info OSType=windows,
+// e.g. windows-latest CI runners): those reject some Linux-container flags
+// (notably --read-only), which containerBuild must then omit.
+func containerRuntime() (string, bool, error) {
 	for _, rt := range []string{"docker", "podman"} {
 		if _, err := exec.LookPath(rt); err != nil {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err := exec.CommandContext(ctx, rt, "info").Run()
+		out, err := exec.CommandContext(ctx, rt, "info", "--format", "{{.OSType}}").Output()
 		cancel()
 		if err == nil {
-			return rt, nil
+			return rt, strings.EqualFold(strings.TrimSpace(string(out)), "windows"), nil
+		}
+		ctx, cancel = context.WithTimeout(context.Background(), 20*time.Second)
+		err = exec.CommandContext(ctx, rt, "info").Run()
+		cancel()
+		if err == nil {
+			return rt, false, nil
 		}
 	}
-	return "", fmt.Errorf("%w: no running container runtime (docker/podman)", ErrUnavailable)
+	return "", false, fmt.Errorf("%w: no running container runtime (docker/podman)", ErrUnavailable)
 }
 
 // containerBuild runs cmd from a script mounted read-only into the container.
 // The script lives outside the work dir on purpose: the work dir is writable
 // by the agent under test, and a tampered script would defeat the sandbox.
 func containerBuild(workDir, cmd string) (string, error) {
-	rt, err := containerRuntime()
+	rt, winDaemon, err := containerRuntime()
 	if err != nil {
 		return "", err
 	}
@@ -271,7 +280,14 @@ func containerBuild(workDir, cmd string) (string, error) {
 	if runtime.GOOS != "windows" {
 		user = fmt.Sprintf("--user %d:%d ", os.Getuid(), os.Getgid())
 	}
-	return rt + " run --rm -i --network none --read-only --tmpfs /tmp " + user +
+	readOnly := "--read-only "
+	if winDaemon {
+		// Windows containers reject --read-only ("invalid option: read-only
+		// mode is not supported for Windows containers"). Host isolation
+		// still comes from the mount scoping above plus --network none.
+		readOnly = ""
+	}
+	return rt + " run --rm -i --network none " + readOnly + "--tmpfs /tmp " + user +
 		// -i keeps stdin flowing (hook JSON payloads, issue #65); the
 		// GIF_* hook env vars are passed through when set on the host.
 		"--env GIF_HOOK_EVENT --env GIF_TOOL --env GIF_WORKSPACE " +

@@ -102,6 +102,11 @@ type Registry struct {
 	// Terminal, when set (and sandbox is off), runs shell commands in the
 	// editor's terminal (ACP terminal/*) instead of a local subprocess.
 	Terminal TerminalRunner
+	// Formatter, when set, is a shell command template run after
+	// write_file/edit_file (OpenCode-style format-on-save; issue #87
+	// follow-up). "{file}" is replaced with the absolute path; without a
+	// placeholder the path is appended. Failures are notes, never errors.
+	Formatter string
 }
 
 // FSReader reads a file's text (editor-backed in ACP mode).
@@ -295,7 +300,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err := r.writeText(ctx, abs, strArg(m, "content")); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("wrote %s (%d bytes)%s", strArg(m, "path", "file"), len(strArg(m, "content")), r.goplsDiagnostics(ctx, abs)), nil
+		return fmt.Sprintf("wrote %s (%d bytes)%s%s", strArg(m, "path", "file"), len(strArg(m, "content")), r.goplsDiagnostics(ctx, abs), r.runFormatter(ctx, abs)), nil
 	case "edit_file":
 		abs, err := r.resolve(strArg(m, "path", "file"))
 		if err != nil {
@@ -317,7 +322,7 @@ func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
 		if err := r.writeText(ctx, abs, out); err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("edited %s (%d replacement(s))%s", strArg(m, "path", "file"), count, r.goplsDiagnostics(ctx, abs)), nil
+		return fmt.Sprintf("edited %s (%d replacement(s))%s%s", strArg(m, "path", "file"), count, r.goplsDiagnostics(ctx, abs), r.runFormatter(ctx, abs)), nil
 	case "search", "grep":
 		return r.search(ctx, strArg(m, "query"), strArg(m, "path", "dir"))
 	case "find":
@@ -660,4 +665,24 @@ func (r Registry) goplsDiagnostics(ctx context.Context, abs string) string {
 		return ""
 	}
 	return "\n[gopls diagnostics]\n" + capOut(s)
+}
+
+// runFormatter executes the configured format-on-save command for one
+// written file. Best-effort: failures return an advisory note, never an
+// error (the edit itself already succeeded).
+func (r Registry) runFormatter(ctx context.Context, abs string) string {
+	if r.Formatter == "" {
+		return ""
+	}
+	cmdline := r.Formatter
+	if strings.Contains(cmdline, "{file}") {
+		cmdline = strings.ReplaceAll(cmdline, "{file}", abs)
+	} else {
+		cmdline += " " + abs
+	}
+	out, err := r.shell(ctx, cmdline, 30*time.Second)
+	if err != nil {
+		return fmt.Sprintf("\n[formatter failed: %s]", capOut(strings.TrimSpace(out+" "+err.Error())))
+	}
+	return ""
 }

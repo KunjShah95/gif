@@ -36,7 +36,10 @@ type Config struct {
 	WorkerModel    string // coord task sessions
 	// Thinking is the reasoning-effort level (off|minimal|low|medium|
 	// high|xhigh|max); empty = provider default.
-	Thinking      string
+	Thinking string
+	// Formatter is a format-on-save shell command template run after
+	// write/edit ("{file}" placeholder; empty = off).
+	Formatter     string
 	BaseURL       string
 	Checker       string
 	MaxTurns      int
@@ -176,6 +179,8 @@ func Parse(text string) (Config, error) {
 			cfg.WorkerModel = val
 		case "thinking":
 			cfg.Thinking = val
+		case "formatter":
+			cfg.Formatter = val
 		case "base_url", "baseurl":
 			cfg.BaseURL = val
 		case "checker":

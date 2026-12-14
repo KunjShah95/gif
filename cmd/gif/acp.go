@@ -13,6 +13,7 @@ import (
 
 	"github.com/KunjShah95/gif/internal/acp"
 	"github.com/KunjShah95/gif/internal/config"
+	"github.com/KunjShah95/gif/internal/extensions"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
 	"github.com/KunjShah95/gif/internal/llm"
@@ -35,12 +36,19 @@ func cmdACP(args []string) error {
 	sbx := fs.Bool("sandbox", false, "run shell tools sandboxed (network off, fs read-only outside the workspace)")
 	sbxNet := fs.String("sandbox-allow-net", "", "comma list of hosts the sandboxed commands may reach (macOS backend only)")
 	trust := fs.Bool("trust-config", false, "trust workspace-controlled executable config (hooks, allow rules)")
+	var extensionPaths listFlag
+	fs.Var(&extensionPaths, "extension", "load a JS extension file or dir (repeatable; workspace extensions need -trust-config)")
 	_ = fs.Parse(args)
 	client, err := buildClient(*provider, *model, *fake, *script, *base)
 	if err != nil {
 		return err
 	}
-	ag := &acpAgent{client: client, checker: *checker, maxTurns: *maxTurns, trust: *trust, sandbox: *sbx, sandboxNet: splitCommaList(*sbxNet), hist: map[string][]llm.Message{}}
+	agRoot, _ := absRoot(".")
+	loadedExts, lerr := loadExtensionsFor([]string(extensionPaths), agRoot, *trust)
+	if lerr != nil {
+		return lerr
+	}
+	ag := &acpAgent{client: client, checker: *checker, maxTurns: *maxTurns, trust: *trust, sandbox: *sbx, sandboxNet: splitCommaList(*sbxNet), hist: map[string][]llm.Message{}, extensions: loadedExts}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	return acp.New(ag, version).Serve(ctx, os.Stdin, os.Stdout)
@@ -54,6 +62,8 @@ type acpAgent struct {
 	sandbox  bool
 
 	sandboxNet []string
+
+	extensions []*extensions.Extension
 
 	mu   sync.Mutex
 	seq  int
@@ -380,6 +390,7 @@ func (a *acpAgent) Prompt(ctx context.Context, s *acp.Session, text string, imag
 		history:          hist,
 		systemAppend:     heal.ContextText(s.Cwd, text),
 		trustHooks:       a.trust,
+		extensions:       a.extensions,
 		sandbox:          a.sandbox,
 		sandboxNet:       a.sandboxNet,
 		maxContextTokens: contextTokenBudget(0),

@@ -5,6 +5,14 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+### Added
+- **Local-model benchmark report:** reproducible GIF vs OpenCode head-to-head on 6 golden cards (`ollama/ornith-1.5:9b`) plus a 12-card GIF run (`qwen3.5-coder:latest`), with JSON artifacts and a consolidated report under `docs/reports/opencode-vs-claudecode-local/`.
+- **Benchmarks section on the site:** real pass-rate/time numbers, a benchmark FAQ entry, and full-width section layout across the landing page.
+- **Cross-agent benchmark runner:** `scripts/bench-local-agents.ps1` for running the same golden cards through external agents with checker-after-exit scoring.
+
+### Fixed
+- **Eval race-toolchain skip:** `gif eval` now skips `-race` cards when CGO is unavailable (`go env CGO_ENABLED != 1`) instead of misreporting them as model failures.
+
 ## 0.15.0 - 2026-12-14
 
 ### Added

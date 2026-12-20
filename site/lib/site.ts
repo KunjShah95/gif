@@ -7,8 +7,8 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL ?? "https://gif.kunjsh
 );
 
 export const REPO_URL = "https://github.com/KunjShah95/gif";
-export const VERSION = "0.13";
-export const UPDATED = "2026-12-12";
+export const VERSION = "0.16.0";
+export const UPDATED = "2026-12-20";
 
 export const SITE_TITLE = "GIF: the open-source, self-healing AI coding agent for your terminal";
 

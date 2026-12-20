@@ -1,0 +1,55 @@
+﻿{
+    "agent":  "opencode",
+    "model":  "ornith-1.5:9b",
+    "generated_at":  "2026-12-20T08:14:35",
+    "results":  [
+                    {
+                        "id":  "demo-fixadd",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  54.6,
+                        "checker_exit":  0
+                    },
+                    {
+                        "id":  "demo-fixsub",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  38.7,
+                        "checker_exit":  0
+                    },
+                    {
+                        "id":  "demo-add-file",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  52.4,
+                        "checker_exit":  0
+                    },
+                    {
+                        "id":  "demo-edit-greet",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  40.7,
+                        "checker_exit":  0
+                    },
+                    {
+                        "id":  "t01-pagination",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  71.8,
+                        "checker_exit":  0
+                    },
+                    {
+                        "id":  "t02-nilconfig",
+                        "agent":  "opencode",
+                        "model":  "ornith-1.5:9b",
+                        "pass":  true,
+                        "duration_s":  90.5,
+                        "checker_exit":  0
+                    }
+                ]
+}

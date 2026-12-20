@@ -1,3 +1,4 @@
+import { Benchmarks } from "@/components/Benchmarks";
 import { Demo } from "@/components/Demo";
 import { Faq } from "@/components/Faq";
 import { Fit } from "@/components/Fit";
@@ -132,6 +133,7 @@ export default function Page() {
         <Demo />
         <Providers />
         <Fit />
+        <Benchmarks />
         <Install />
         <Faq />
       </main>

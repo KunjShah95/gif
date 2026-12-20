@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -134,6 +135,13 @@ func evalOneFull(id, taskDir string, opts evalOptions) (out evalResult) {
 			return out
 		}
 		origin = root
+	}
+
+	// -race requires CGO; on machines without a working race toolchain the
+	// card is not runnable (env-invalid), not a model failure.
+	if reason := raceCheckerSkipReason(checkerCmd); reason != "" {
+		res.Skip = reason
+		return out
 	}
 
 	// Untrusted cards (task.yaml `sandbox: true`, or `gif eval -sandbox`) get
@@ -332,6 +340,22 @@ func numVal(v any) int {
 		return int(n)
 	}
 	return 0
+}
+
+// raceCheckerSkipReason reports why a checker that uses Go's race detector
+// cannot run on this host. An empty string means no reason to skip.
+func raceCheckerSkipReason(checkerCmd string) string {
+	if !strings.Contains(checkerCmd, "-race") {
+		return ""
+	}
+	out, err := exec.Command("go", "env", "CGO_ENABLED").Output()
+	if err != nil {
+		return "checker uses -race but could not determine CGO availability: " + err.Error()
+	}
+	if strings.TrimSpace(string(out)) != "1" {
+		return "checker uses -race but CGO is disabled (go env CGO_ENABLED=" + strings.TrimSpace(string(out)) + "); race toolchain unavailable"
+	}
+	return ""
 }
 
 // auditViolation scans the run's policy audit for any tool call whose

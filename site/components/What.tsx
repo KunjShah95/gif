@@ -48,7 +48,7 @@ export function What() {
               The harness <em>is</em> the product.
             </>
           }
-          lede="GIF is the loop, the tools, the recovery and the evaluation harness, written in Go and measured against each other."
+          lede="GIF is the loop, the tools, the recovery, and the evaluation harness, written in Go. Every mechanism is measured against the same golden tasks, so a new feature has to earn its place by making runs pass more often, faster, or for fewer tokens."
         />
 
         <div className="tiles">

@@ -10,11 +10,12 @@ const links = [
   { href: "/#heal", label: "Self-healing" },
   { href: "/#sleep", label: "Sleep cycle" },
   { href: "/#providers", label: "Providers" },
+  { href: "/#benchmarks", label: "Benchmarks" },
   { href: "/#install", label: "Install" },
   { href: "/docs", label: "Docs" },
 ];
 
-const sectionIds = ["what", "heal", "sleep", "providers", "install"];
+const sectionIds = ["what", "heal", "sleep", "providers", "benchmarks", "install"];
 
 export function Nav() {
   const { scrollY } = useScroll();

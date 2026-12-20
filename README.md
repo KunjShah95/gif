@@ -1,4 +1,4 @@
-# GIF — Go Intelligent Fixer
+﻿# GIF â€” Go Intelligent Fixer
 
 **A self-healing, MCP-native coding agent for your terminal, written in Go.**
 
@@ -133,6 +133,31 @@ constraints, budgets, hashed judge inputs) and a `PROGRESS.md` summary at
 finish. Editing judge inputs mid-run downgrades a checker-green "done" to
 partial - the goalposts cannot move silently.
 
+## Benchmarks
+
+GIF is measured against golden coding tasks with a real checker. A task passes only when its checker exits 0. Full reports live in docs/reports/.
+
+### Local-model head-to-head (6 golden cards, ollama/ornith-1.5:9b, 2026-12-20)
+
+Same card set as the pi-vs-gif report (demo-fixadd, demo-fixsub, demo-add-file, demo-edit-greet, 	01-pagination, 	02-nilconfig). GIF ran with in-loop checker feedback (gif eval -real); OpenCode ran as an external agent with the checker executed after exit.
+
+| Agent | Pass | Avg time / card | Notes |
+|---|---:|---:|---|
+| GIF | 6/6 | 25.0s | checker feedback in-loop; 6/6 recovered; tau 99554 |
+| OpenCode (v2.6.4) | 6/6 | 58.1s | opencode run --model ollama/ornith-1.5:9b --auto; external checker |
+
+### GIF expanded local run (12 cards, ollama/qwen3.5-coder:latest)
+
+| Metric | Value |
+|---|---:|
+| Pass rate | 10/12 (83.3%) |
+| Wall time | 858.4s (avg 71.5s/card) |
+| Tokens / tau | 316714 / 348607 |
+| Recovered passes | 10 |
+
+Failures: 	07-lru (partial, budget/timeout ceiling, 600s) and 	05-race (environment-invalid on this machine: go test -race requires CGO; CGO_ENABLED=0). Directional only (n=1 per card); use -repeat for stability.
+
+See the consolidated report: docs/reports/opencode-vs-claudecode-local/REPORT.md.
 ## Install
 
 **End users (no Go needed):** download the archive for your OS from
@@ -285,7 +310,7 @@ default.
   filesystem read-only outside the workspace. Backends: Linux namespaces
   (`unshare`), macOS `sandbox-exec` (the only one that can honour
   `-sandbox-allow-net` host lists), and Docker/Podman containers everywhere
-  else — including Windows, where there is no native backend (documented in
+  else â€” including Windows, where there is no native backend (documented in
   the sandbox package). HTTP MCP and web tools are refused under `-sandbox`
   rather than silently bypassing it. A self-test proves isolation before
   anything runs; unavailable means refused, never silently unsandboxed.
@@ -378,7 +403,7 @@ Environment highlights: `GIF_PROVIDER`, `GIF_LLM_MODEL`, `GIF_LLM_BASE_URL`,
 `GIF_LLM_API_KEY`, `GIF_THINKING`, `GIF_FORMATTER`, `GIF_EMBED_MODEL`
 (RAG/embeddings), `GIF_RUN_RETENTION_KEEP`, `GIF_TRUST_WORKSPACE_CONFIG`,
 `GIF_OTEL_*` (telemetry), `GIF_API_TOKEN` (serve-api), provider key vars
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ... — `gif providers` lists them).
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ... â€” `gif providers` lists them).
 Run `gif privacy` for the complete local-data picture.
 
 ## TUI highlights
@@ -414,7 +439,7 @@ real runs live under `docs/reports/`.
 
 Recent real-model findings (local Ollama, docs/25): qwen3.5-coder passes
 4/4 on the ablation subset in every configuration (tool_search off costs
-~155k vs ~43k tokens), while qwen2.5:0.5b floors at 0/4 — pick coder-class
+~155k vs ~43k tokens), while qwen2.5:0.5b floors at 0/4 â€” pick coder-class
 9B models for agent work, not sub-1B chat models.
 
 **Pi vs GIF head-to-head** (same model, same 6 cards, same checkers,
@@ -495,16 +520,16 @@ site/                  the project website (Next.js)
 
 ## OpenCode-style architecture
 
-GIF follows the OpenCode shape — a client drives a server-side agent loop one
-transport at a time — with GIF's checker-verified stop on top:
+GIF follows the OpenCode shape â€” a client drives a server-side agent loop one
+transport at a time â€” with GIF's checker-verified stop on top:
 
 | OpenCode concept | GIF implementation |
 |---|---|
 | Agent loop + tool calling | `internal/agent` ReAct loop: budgets, parallel read-only calls, loop/stall detection, checker-driven stop, partial handoffs |
 | Codebase exploration + file ops | `internal/tools` registry (`list_dir`, `read_file`, `write_file`, `edit_file`, `search`, `find`, `code_context`, git) shared verbatim over MCP |
 | Command execution + streaming | `run_command`/`run_tests` via `tools.RunShellStream` (live line chunks, secret-redacted, stored as `shell_output` events); LLM tokens stream via SSE (`OnDelta`) |
-| Client–server | `gif serve-api` (token auth, OpenAPI, SSE event stream, `mode` per run) with the thin `gif attach` client (`-list` runs, `-run ID` follows a run, Ctrl+C cancels server-side), `gif rpc` / `gif run -mode rpc` (JSONL), `gif acp` (editor JSON-RPC), `serve-mcp`/`serve-a2a`; TUI/REPL are in-process clients of the same loop |
-| Agent modes + permissions | Modes `build|plan|readonly` (`internal/project/modes.go`): `-agent-mode`, `/mode`, API `"mode"`, ACP `session/set_mode`, and subagent definitions (`mode:` in `.gif/agents/*.md`) — plan denies edits, readonly admits read tools only. Every call still passes `internal/guard` policy + persisted allow/ask/deny rules (`/permissions`) |
+| Clientâ€“server | `gif serve-api` (token auth, OpenAPI, SSE event stream, `mode` per run) with the thin `gif attach` client (`-list` runs, `-run ID` follows a run, Ctrl+C cancels server-side), `gif rpc` / `gif run -mode rpc` (JSONL), `gif acp` (editor JSON-RPC), `serve-mcp`/`serve-a2a`; TUI/REPL are in-process clients of the same loop |
+| Agent modes + permissions | Modes `build|plan|readonly` (`internal/project/modes.go`): `-agent-mode`, `/mode`, API `"mode"`, ACP `session/set_mode`, and subagent definitions (`mode:` in `.gif/agents/*.md`) â€” plan denies edits, readonly admits read tools only. Every call still passes `internal/guard` policy + persisted allow/ask/deny rules (`/permissions`) |
 | File-change tracking + recovery | Checkpoint snapshot before every mutating tool, `gif restore`, `/undo` + `/redo`, worktree isolation (`-coord`, serve-api isolation) with patch artifacts |
 | Context + sessions | Append-only JSONL transcripts under `.gif/runs/<id>/` (`gif sessions`, `-resume`/`-continue`, fork/export), context compaction + pruning with `history_search` recovery |
 | LLM providers | `internal/llm`: 28 providers (OpenAI-compatible + Anthropic + Ollama), models.dev catalog, per-role model routing, `gif doctor`/`gif providers`/`gif models` |
@@ -535,9 +560,10 @@ the provider you choose receives your prompts. `gif privacy` prints the details.
 
 ## License
 
-[MIT](LICENSE) © 2026 Kunj Shah
+[MIT](LICENSE) Â© 2026 Kunj Shah
 
 ---
 Built by [Kunj Shah](https://kunjshah.in), AI engineer in Ahmedabad.
 [See the shipped-project portfolio and 164+ merged PRs (74 public)](https://kunjshah.in/proof-of-work).
 Available for [fixed-scope AI agent projects](https://kunjshah.in/hire-ai-agent-developer).
+

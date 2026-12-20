@@ -1,0 +1,41 @@
+{
+  "ablate": "",
+  "config_hash": "a2add88415043b0410c846bdc645afd1d4c20d6d10b82e58a1a6ea8b861c86bd",
+  "cost_per_success_usd": 0,
+  "cost_usd_est": 0,
+  "eligible": 0,
+  "failed": 0,
+  "generated_at": "2026-12-20T02:49:07Z",
+  "model": "qwen3.5-coder:latest",
+  "pass_rate": 0,
+  "passed": 0,
+  "provider": "ollama",
+  "recovered": 0,
+  "results": [
+    {
+      "id": "t05-race",
+      "pass": false,
+      "status": "",
+      "turns": 0,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "cost_usd_est": 0,
+      "tau_weighted_tokens": 0,
+      "cached_in_tokens": 0,
+      "prefix_changes": 0,
+      "duration_s": 0,
+      "run_id": "",
+      "skipped": "checker uses -race but CGO is disabled (go env CGO_ENABLED=0); race toolchain unavailable",
+      "loop_incidents": 0,
+      "policy_blocks": 0,
+      "wrong_file_edits": 0
+    }
+  ],
+  "scripted": false,
+  "skipped": 1,
+  "tau_total": 0,
+  "tokens_in": 0,
+  "tokens_out": 0,
+  "total": 1,
+  "wall_seconds": 0
+}

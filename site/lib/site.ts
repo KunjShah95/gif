@@ -100,6 +100,10 @@ export const FAQS: Faq[] = [
     a: "Yes. The task tool delegates to an isolated sub-agent with a fresh context and a bounded report. With -coord, background tasks get a FIFO queue, per-task budgets, retry and resume, isolated git worktrees whose patches merge back with conflicts reported, and task_message steering for a task already running.",
   },
   {
+    q: "How does GIF perform on local-model benchmarks?",
+    a: "On a 6-card local golden-task set (ollama/ornith-1.5:9b, same cards as the pi-vs-gif report), GIF passed 6/6 with a 25.0s average per card. OpenCode v2.6.4 passed 6/6 at 58.1s average on the same cards and model. On a harder 12-card GIF run (qwen3.5-coder:latest), GIF passed 10/12; one miss was environment-invalid on this machine because go test -race requires CGO. Reports are in docs/reports/.",
+  },
+  {
     q: "How do I install GIF?",
     a: "With Go 1.27 or newer, run go install github.com/KunjShah95/gif/cmd/gif@latest, then gif doctor to check your provider, model and test command. Or download a release binary for Windows, macOS or Linux and put it on your PATH. Already installed? gif update downloads the latest release, verifies its checksum, and replaces the binary. No Node, Python or virtualenv is needed.",
   },

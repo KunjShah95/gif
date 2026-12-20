@@ -5,6 +5,7 @@ import { PointerGlow } from "@/components/PointerGlow";
 import { KEYWORDS, SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "@/lib/site";
 import "./globals.css";
 import "./polish.css";
+import "./nav.css";
 
 const geist = Geist({
   subsets: ["latin"],
@@ -59,8 +60,8 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#050506",
-  colorScheme: "dark",
+  themeColor: "#fbfaf7",
+  colorScheme: "light",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

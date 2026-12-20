@@ -1,43 +1,121 @@
 "use client";
 
-import { motion } from "framer-motion";
-import type { ReactNode } from "react";
+import { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { EASE, REVEAL_S, REVEAL_Y } from "@/lib/motion";
 import { SectionHead } from "./SectionHead";
 
-function Tile({
-  className,
-  title,
-  delay = 0,
-  children,
-  visual,
-}: {
-  className?: string;
+type Item = {
+  id: string;
   title: string;
-  delay?: number;
-  children: ReactNode;
-  visual: ReactNode;
-}) {
-  return (
-    <motion.article
-      className={`tile ${className ?? ""}`}
-      initial={{ opacity: 0, y: REVEAL_Y }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "0px 0px -8% 0px" }}
-      transition={{ duration: REVEAL_S, delay, ease: EASE }}
-    >
-      <div className="tile-media" aria-hidden="true">
-        {visual}
+  short: string;
+  detail: string;
+  skill: string;
+  tone: "mint" | "amber" | "sky" | "rose" | "ink";
+  visual: React.ReactNode;
+  className?: string;
+};
+
+const ITEMS: Item[] = [
+  {
+    id: "loop",
+    title: "Loop until it works",
+    short: "Plan. Edit. Test. Repeat.",
+    detail: "GIF keeps going until the real checker passes ? not just when the model sounds confident.",
+    skill: "Verifier loop",
+    tone: "mint",
+    className: "t-7",
+    visual: (
+      <div className="v-flow">
+        <span className="chip on">plan</span>
+        <span className="arrow" />
+        <span className="chip">edit</span>
+        <span className="arrow" />
+        <span className="chip">test</span>
+        <span className="arrow" />
+        <span className="chip on">pass</span>
       </div>
-      <div className="tile-cap">
-        <h3>{title}</h3>
-        <p>{children}</p>
+    ),
+  },
+  {
+    id: "heal",
+    title: "Heals when it breaks",
+    short: "Bad step? Roll back fast.",
+    detail: "Every risky move gets a checkpoint. If something breaks, GIF restores and tries a smarter path.",
+    skill: "Self-heal",
+    tone: "amber",
+    className: "t-5",
+    visual: (
+      <ol className="v-stack">
+        <li>checkpoint saved</li>
+        <li className="restore">bad edit ? restore</li>
+        <li>retry with lesson</li>
+      </ol>
+    ),
+  },
+  {
+    id: "local",
+    title: "Runs in your terminal",
+    short: "Local-first. One binary.",
+    detail: "Runs where you work: your repo, your terminal, your tools. No heavy setup.",
+    skill: "Local runtime",
+    tone: "ink",
+    className: "t-4",
+    visual: (
+      <div className="v-local">
+        <code>$ gif run -tui</code>
+        <span>local files</span>
+        <span>your tools</span>
+        <span className="v-local-ok">one Go binary</span>
       </div>
-    </motion.article>
-  );
+    ),
+  },
+  {
+    id: "models",
+    title: "Uses any model",
+    short: "Cloud or local.",
+    detail: "Pick the model that fits the job ? from local Ollama to frontier providers.",
+    skill: "Model freedom",
+    tone: "sky",
+    className: "t-4",
+    visual: (
+      <div className="v-stat">
+        <strong>28</strong>
+        <span>model providers</span>
+      </div>
+    ),
+  },
+  {
+    id: "learn",
+    title: "Learns from runs",
+    short: "Mistakes become memory.",
+    detail: "Failed runs leave behind lessons, so the next run starts smarter.",
+    skill: "Sleep & learn",
+    tone: "rose",
+    className: "t-4",
+    visual: (
+      <div className="v-lesson">
+        <div className="v-lesson-top">
+          <span>lesson saved</span>
+          <span>used next time</span>
+        </div>
+        <p>?Run the narrow test first.?</p>
+        <div className="v-meter">
+          <i style={{ width: "78%" }} />
+        </div>
+      </div>
+    ),
+  },
+];
+
+function toneLabel(tone: Item["tone"]) {
+  return { mint: "Verify", amber: "Recover", ink: "Run", sky: "Choose", rose: "Learn" }[tone];
 }
 
 export function What() {
+  const [active, setActive] = useState(0);
+  const current = ITEMS[active];
+
   return (
     <section className="section" id="what">
       <div className="wrap">
@@ -45,211 +123,88 @@ export function What() {
           label="What it does"
           title={
             <>
-              The harness <em>is</em> the product.
+              Give it a task.
+              <br />
+              <em>It finishes the proof.</em>
             </>
           }
-          lede="GIF is the loop, the tools, the recovery, and the evaluation harness, written in Go. Every mechanism is measured against the same golden tasks, so a new feature has to earn its place by making runs pass more often, faster, or for fewer tokens."
+          lede="Click a skill to see how GIF actually works."
         />
 
-        <div className="tiles">
-          <Tile
-            className="t-7"
-            title="The loop, with receipts"
-            visual={
-              <div className="v-flow">
-                <span className="chip on">plan</span>
-                <span className="arrow" />
-                <span className="chip">act</span>
-                <span className="arrow" />
-                <span className="chip">verify</span>
-                <span className="arrow" />
-                <span className="chip">reflect</span>
-              </div>
-            }
-          >
-            ReAct by default, plan-and-execute with <code>-plan</code>, and a reflection pass when a
-            step fails. Every turn lands in a replayable transcript.
-          </Tile>
+        <div className="what-stage">
+          <div className="what-stage-left">
+            <p className="what-stage-kicker">
+              <span className={`what-dot tone-${current.tone}`} />
+              {toneLabel(current.tone)} / {current.skill}
+            </p>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={current.id}
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={{ duration: 0.35, ease: EASE }}
+              >
+                <h3 className="what-stage-title">{current.title}</h3>
+                <p className="what-stage-detail">{current.detail}</p>
+              </motion.div>
+            </AnimatePresence>
+            <div className="what-stage-pills">
+              {ITEMS.map((item, i) => (
+                <button
+                  key={item.id}
+                  className={`what-pill ${i === active ? "active" : ""} tone-${item.tone}`}
+                  onClick={() => setActive(i)}
+                  aria-pressed={i === active}
+                >
+                  <span className="what-pill-dot" />
+                  {item.skill}
+                </button>
+              ))}
+            </div>
+          </div>
 
-          <Tile
-            className="t-5"
-            title="MCP in both directions"
-            delay={0.06}
-            visual={
-              <div className="v-mcp">
-                <span className="node">external servers</span>
-                <span className="link" />
-                <span className="node core">gif</span>
-                <span className="link" />
-                <span className="node">your editor</span>
-              </div>
-            }
-          >
-            It consumes MCP tool servers and ships its own. Plugins from <code>gif.yaml</code> join
-            the same tool interface.
-          </Tile>
+          <div className={`what-stage-right tone-${current.tone}`}>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={current.id}
+                className="what-stage-visual"
+                initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.98, y: -8 }}
+                transition={{ duration: 0.35, ease: EASE }}
+              >
+                <div className="what-stage-visual-inner">{current.visual}</div>
+                <p className="what-stage-caption">{current.short}</p>
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </div>
 
-          <Tile
-            className="t-4"
-            title="Checkpoint before every write"
-            visual={
-              <ol className="v-stack">
-                <li>checkpoint 03</li>
-                <li>checkpoint 04</li>
-                <li className="restore">restore 04 · re-plan</li>
-                <li className="dim">checkpoint 05</li>
-              </ol>
-            }
-          >
-            Each mutating tool call snapshots the workspace first, so a bad edit costs one call to
-            undo.
-          </Tile>
-
-          <Tile
-            className="t-8"
-            title="It sleeps on its failures"
-            delay={0.06}
-            visual={
-              <div className="v-lesson">
-                <div className="v-lesson-top">
-                  <span>lesson · loop-guard</span>
-                  <span>reinforced · kept</span>
-                </div>
-                <p>
-                  “<code>go test</code> times out in this repo. Target the package and pass{" "}
-                  <code>-short</code>.”
-                </p>
-                <div className="v-meter">
-                  <i style={{ width: "78%" }} />
-                </div>
+        <div className="tiles what-tiles">
+          {ITEMS.map((item, i) => (
+            <motion.button
+              key={item.id}
+              type="button"
+              className={`tile tile-btn ${item.className ?? ""} tone-${item.tone} ${i === active ? "is-active" : ""}`}
+              onClick={() => setActive(i)}
+              initial={{ opacity: 0, y: REVEAL_Y }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, margin: "0px 0px -8% 0px" }}
+              transition={{ duration: REVEAL_S, delay: i * 0.04, ease: EASE }}
+              aria-pressed={i === active}
+            >
+              <div className="tile-media" aria-hidden="true">
+                <div className="tile-glow" />
+                {item.visual}
               </div>
-            }
-          >
-            Between tasks it replays old traces into lessons, decays the ones that stopped working,
-            and feeds the good ones into your next run.
-          </Tile>
-
-          <Tile
-            className="t-4"
-            title="Any model you like"
-            visual={
-              <div className="v-stat">
-                <strong>28</strong>
-                <span>providers behind one client</span>
+              <div className="tile-cap">
+                <span className="tile-skill">{item.skill}</span>
+                <h3>{item.title}</h3>
+                <p>{item.short}</p>
               </div>
-            }
-          >
-            Frontier, open-weight or local, chosen per role without touching the harness.
-          </Tile>
-
-          <Tile
-            className="t-4"
-            title="Stays on your machine"
-            delay={0.06}
-            visual={
-              <div className="v-local">
-                <code>$ gif privacy</code>
-                <span>sessions · .gif/ plain jsonl</span>
-                <span>traces · .gif/ plain jsonl</span>
-                <span>lessons · .gif/ plain files</span>
-                <span className="v-local-ok">nothing leaves except model calls</span>
-              </div>
-            }
-          >
-            Runs, traces, checkpoints and lessons are plain files under <code>.gif/</code> in your
-            workspace, and one command shows exactly what can leave.
-          </Tile>
-
-          <Tile
-            className="t-4"
-            title="Measured, not assumed"
-            delay={0.12}
-            visual={
-              <div className="v-bars">
-                <span style={{ height: "34%" }} />
-                <span style={{ height: "52%" }} />
-                <span className="on" style={{ height: "86%" }} />
-                <span style={{ height: "61%" }} />
-                <span style={{ height: "43%" }} />
-              </div>
-            }
-          >
-            Sixty golden tasks with portable checkers on Windows, macOS and Linux, ablations, a
-            held-out split that never feeds learning, and flaky cards quarantined instead of hidden.
-          </Tile>
-
-          <Tile
-            className="t-7"
-            title="It improves itself, with a gate"
-            delay={0.06}
-            visual={
-              <div className="v-flow">
-                <span className="chip">propose</span>
-                <span className="arrow" />
-                <span className="chip">eval</span>
-                <span className="arrow" />
-                <span className="chip on">keep</span>
-              </div>
-            }
-          >
-            <code>gif improve</code> mines its own usage for a needs brief, proposes edits to its
-            skills and playbook, re-runs the golden tasks, and keeps a change only when the score
-            goes up — marginal gains get re-confirmed first.
-          </Tile>
-
-          <Tile
-            className="t-5"
-            title="Your editor can drive it"
-            visual={
-              <div className="v-mcp">
-                <span className="node">editor</span>
-                <span className="link" />
-                <span className="node core">gif acp</span>
-                <span className="link" />
-                <span className="node">workspace</span>
-              </div>
-            }
-          >
-            <code>gif acp</code> speaks Agent Client Protocol over stdio, streaming messages, diffs
-            and permission prompts into the editor.
-          </Tile>
-
-          <Tile
-            className="t-7"
-            title="Token-efficient by design"
-            visual={
-              <div className="v-flow">
-                <span className="chip on">tool_search</span>
-                <span className="arrow" />
-                <span className="chip">run_code</span>
-                <span className="arrow" />
-                <span className="chip">τ weighted</span>
-              </div>
-            }
-          >
-            Tool Search keeps extension schemas out of every prompt until the model asks for them,
-            and <code>run_code</code> batches several tool calls into one sandboxed program. Usage
-            is reported in cache-aware weighted tokens, so cost is measured, not guessed.
-          </Tile>
-
-          <Tile
-            className="t-5"
-            title="Parallel work, isolated"
-            delay={0.06}
-            visual={
-              <div className="v-mcp">
-                <span className="node">task</span>
-                <span className="link" />
-                <span className="node core">worktree</span>
-                <span className="link" />
-                <span className="node">patch apply</span>
-              </div>
-            }
-          >
-            Sub-agents run with fresh contexts. With <code>-coord</code>, background tasks get a
-            queue, per-task budgets and their own git worktrees — steerable mid-run, merged back as
-            patches with conflicts reported.
-          </Tile>
+            </motion.button>
+          ))}
         </div>
       </div>
     </section>

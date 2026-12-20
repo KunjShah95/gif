@@ -60,7 +60,7 @@ export function Install() {
               One binary, <em>no runtime.</em>
             </>
           }
-          lede="No Node, no Python, no virtualenv. Grab a release for Windows, macOS or Linux, or build it with Go 1.27+. Already installed? gif update installs the latest release in place after verifying its checksum."
+          lede="One binary. No Node, no Python. Download a release (or build with Go), then `gif update` keeps it current."
         />
 
         <Reveal delay={0.08} className="shell install-shell">

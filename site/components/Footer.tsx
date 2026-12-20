@@ -1,4 +1,5 @@
 import { BrandMark } from "./BrandMark";
+import { FooterMark } from "./FooterMark";
 
 const repo = "https://github.com/KunjShah95/gif";
 
@@ -61,9 +62,7 @@ export function Footer() {
           <span>No telemetry. Local by default.</span>
         </div>
 
-        <div className="footer-mark" aria-hidden="true">
-          gif
-        </div>
+        <FooterMark />
       </div>
     </footer>
   );

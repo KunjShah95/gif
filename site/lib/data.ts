@@ -27,6 +27,9 @@ export type HealingLevel = {
   title: string;
   body: string;
   tag: string;
+  trigger: string;
+  next: string;
+  log: string;
 };
 
 export const healingLevels: HealingLevel[] = [
@@ -35,48 +38,102 @@ export const healingLevels: HealingLevel[] = [
     title: "Harness retry",
     body: "Transient 429s, timeouts and flakes get backoff with jitter. No model turn is spent on a network hiccup.",
     tag: "0 tokens",
+    trigger: "a 429, timeout or flake",
+    next: "escalates to L1 if it is still failing after 3 tries",
+    log: "heal · llm_retry · attempt 2 · 429",
   },
   {
     level: "L1",
     title: "In-loop recovery",
     body: "A structured tool error comes back with a hint, so the next turn can correct itself instead of repeating the mistake.",
     tag: "1 turn",
+    trigger: "a tool returns a structured error",
+    next: "escalates to L2 if the checker still fails",
+    log: "heal · loop_blocked · read_file · hint sent",
   },
   {
     level: "L2",
     title: "Reflection + retry",
     body: "A critic pass diagnoses why the step failed and revises the plan. Capped at three reflections per step.",
-    tag: "capped",
+    tag: "max 3",
+    trigger: "the checker keeps failing",
+    next: "escalates to L3 if a loop or stall is detected",
+    log: "heal · critic_reflect · attempt 1 of 3",
   },
   {
     level: "L3",
     title: "Checkpoint restore",
     body: "Roll the workspace back to the last good git snapshot and re-plan from evidence, not from a polluted context.",
     tag: "milliseconds",
+    trigger: "a bad edit pollutes the workspace",
+    next: "escalates to L4 if the strategy itself is wrong",
+    log: "heal · checkpoint restored · seq 04",
   },
   {
     level: "L4",
     title: "Strategy switch",
     body: "The supervisor changes files, changes approach, or routes the work to another worker when the plan itself is wrong.",
     tag: "re-plan",
+    trigger: "the plan itself is wrong",
+    next: "escalates to L5 on a fatal error, budget or policy limit",
+    log: "plan_replan · attempt 1 · new approach",
   },
   {
     level: "L5",
     title: "Graceful escalation",
     body: "A partial handoff: what is done, what remains, what is blocking. The run never dies silently with your work inside it.",
     tag: "human",
+    trigger: "a fatal error, budget or policy limit",
+    next: "ends the run with a handoff: done · remaining · blocker",
+    log: "handoff · partial note kept · run stopped",
   },
 ];
 
-export type SleepStep = { num: string; title: string; body: string };
+export type SleepStep = { num: string; title: string; body: string; tag: string; log: string };
 
 export const sleepSteps: SleepStep[] = [
-  { num: "01", title: "Replay", body: "Read recent traces. No LLM calls yet." },
-  { num: "02", title: "Extract", body: "Each failed step becomes a lesson: pattern, context, fix, evidence." },
-  { num: "03", title: "Consolidate", body: "Merge duplicates. Score by outcome. Prune what stopped working." },
-  { num: "04", title: "Re-index", body: "Refresh the code graph for files that changed." },
-  { num: "05", title: "Probe", body: "Run cheap self-tests and log the deltas." },
-  { num: "06", title: "Report", body: "Lessons added or pruned, index stats, probe results." },
+  {
+    num: "01",
+    title: "Replay",
+    body: "Read recent traces from .gif/runs. No LLM calls yet.",
+    tag: "12 runs",
+    log: "sleep · scanned 12 runs / 431 events",
+  },
+  {
+    num: "02",
+    title: "Extract",
+    body: "Each failed step becomes a lesson: pattern, context, fix, evidence.",
+    tag: "to lesson",
+    log: "lesson · test-failure → use go test -short",
+  },
+  {
+    num: "03",
+    title: "Consolidate",
+    body: "Merge duplicates, count evidence once per run, prune what stopped working. Capped at 100.",
+    tag: "≤ 100",
+    log: "lessons · +2 new · 1 reinforced · 1 pruned",
+  },
+  {
+    num: "04",
+    title: "Re-index",
+    body: "Refresh the code graph for files that changed.",
+    tag: "changed files",
+    log: "index · 14 files refreshed · graph rebuilt",
+  },
+  {
+    num: "05",
+    title: "Probe",
+    body: "Run cheap self-tests and log the deltas.",
+    tag: "self-test",
+    log: "probe · 3 of 3 passed · delta +2",
+  },
+  {
+    num: "06",
+    title: "Report",
+    body: "Lessons added or pruned, index stats, probe results. The next run starts ahead.",
+    tag: "next run",
+    log: "report · top 5 lessons queued for the next run",
+  },
 ];
 
 export const providers = [

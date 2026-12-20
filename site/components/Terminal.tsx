@@ -346,7 +346,8 @@ export function Terminal() {
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       takeOver();
-      if (!busy) run(input);
+      // run even if we were mid-autoplay (state update is async)
+      run(input);
       return;
     }
 
@@ -435,13 +436,14 @@ export function Terminal() {
               takeOver();
               setInput(event.target.value);
             }}
+            onFocus={takeOver}
             onKeyDown={onKeyDown}
             aria-label="Terminal command"
             autoComplete="off"
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            placeholder={busy ? "running · ctrl+c to cancel" : "type a command · tab completes"}
+            placeholder={busy ? "running ? ctrl+c to cancel" : "type a command ? tab completes"}
           />
         </div>
       </div>

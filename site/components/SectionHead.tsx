@@ -8,7 +8,7 @@ export function SectionHead({
   className,
   children,
 }: {
-  label: string;
+  label?: string;
   title: ReactNode;
   lede?: ReactNode;
   className?: string;
@@ -16,7 +16,7 @@ export function SectionHead({
 }) {
   return (
     <Reveal className={`section-head${className ? ` ${className}` : ""}`}>
-      <p className="label">{label}</p>
+      {label ? <p className="section-kicker">{label}</p> : null}
       <h2>{title}</h2>
       {lede ? <p className="section-lede">{lede}</p> : null}
       {children}

@@ -19,7 +19,11 @@ export function Fit() {
         <Reveal>
           <ul className="fit">
             {FITS.map((fit) => (
-              <li key={fit.name} className={fit.name === "GIF" ? "is-gif" : undefined}>
+              <li
+                key={fit.name}
+                className={fit.name === "GIF" ? "is-gif" : undefined}
+                data-glow
+              >
                 <span className="fit-name">{fit.name}</span>
                 <p>
                   Choose it when {fit.pick}

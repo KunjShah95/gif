@@ -79,24 +79,6 @@ export default function OpengraphImage() {
           <div style={{ display: "flex", marginTop: 24, fontSize: 25, lineHeight: 1.4, color: "#a1a1aa", width: 560 }}>
             Open-source terminal coding agent in Go. Checkpoints every edit, heals failed runs.
           </div>
-
-          <div style={{ display: "flex", gap: 12, marginTop: 28 }}>
-            {["MIT · Open source", "Written in Go", "No telemetry"].map((chip) => (
-              <div
-                key={chip}
-                style={{
-                  display: "flex",
-                  padding: "8px 16px",
-                  borderRadius: 999,
-                  border: "2px solid #3f3f46",
-                  fontSize: 19,
-                  color: "#52525b",
-                }}
-              >
-                {chip}
-              </div>
-            ))}
-          </div>
         </div>
 
         {/* right: terminal card */}

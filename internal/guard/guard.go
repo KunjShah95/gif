@@ -306,6 +306,18 @@ func (p Policy) check(tool string, args json.RawMessage) (Decision, string) {
 			return Deny, "secret-looking file is off limits: " + filepath.Base(abs)
 		}
 		return Allow, "inside workspace"
+	case "apply_patch":
+		// Patch text embeds paths; the tool resolves each path inside the
+		// workspace. Reject obvious secret targets early.
+		patch := argString(args, "patch", "input", "diff")
+		if strings.TrimSpace(patch) == "" {
+			return Deny, "missing patch argument"
+		}
+		lower := strings.ToLower(patch)
+		if tok, found := secretToken(lower); found {
+			return Deny, "patch references secret-looking file " + tok + " - secret files are off limits"
+		}
+		return Allow, "workspace-scoped patch (paths validated by tool)"
 	case "run_command":
 		cmd := strings.ToLower(argString(args, "command", "cmd"))
 		if tok, found := secretToken(cmd); found {

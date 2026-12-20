@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -126,6 +127,7 @@ var All = []Command{
 	{"steer", "send a message to the running task; delivered before the model's next turn", "/steer <message>"},
 	{"init", "have the agent write an AGENTS.md for this project", "/init"},
 	{"review", "review the uncommitted changes for bugs", "/review [focus]"},
+	{"diff", "show current git diff (or pass args like --staged)", "/diff [git-diff-args]"},
 	{"permissions", "show or edit persisted allow/ask/deny tool rules", "/permissions [allow|ask|deny|remove RULE]"},
 	{"cost", "explain where to see token/cost totals", "/cost"},
 	{"update", "check for and install the latest gif release", "/update"},
@@ -536,6 +538,27 @@ func Execute(ctx context.Context, st *State, cb Callbacks, line string) (Result,
 			return ""
 		}()
 		return Result{Output: "running /review", Action: "run"}, nil
+	case "diff":
+		cmdArgs := []string{"diff"}
+		if strings.TrimSpace(args) != "" {
+			cmdArgs = append(cmdArgs, strings.Fields(args)...)
+		}
+		cmd := exec.CommandContext(ctx, "git", cmdArgs...)
+		if st.Workspace != "" {
+			cmd.Dir = st.Workspace
+		}
+		out, err := cmd.CombinedOutput()
+		s := strings.TrimSpace(string(out))
+		if err != nil && s == "" {
+			return Result{Output: "git diff error: " + err.Error()}, nil
+		}
+		if s == "" {
+			return Result{Output: "(no diff)"}, nil
+		}
+		if len(s) > 12000 {
+			s = s[:12000] + "\n...[truncated]"
+		}
+		return Result{Output: s}, nil
 	case "permissions", "perms":
 		if cb.Permissions == nil {
 			return Result{Output: "permissions are not available in this screen; edit .gif/settings.json or ~/.gif/settings.json"}, nil

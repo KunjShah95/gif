@@ -34,6 +34,7 @@ import (
 	"github.com/KunjShah95/gif/internal/audio"
 	"github.com/KunjShah95/gif/internal/commands"
 	"github.com/KunjShah95/gif/internal/config"
+	"github.com/KunjShah95/gif/internal/coord"
 	"github.com/KunjShah95/gif/internal/extensions"
 	"github.com/KunjShah95/gif/internal/guard"
 	"github.com/KunjShah95/gif/internal/heal"
@@ -127,6 +128,8 @@ func main() {
 		err = cmdPackage(os.Args[2:])
 	case "evaltable":
 		err = cmdEvalTable(os.Args[2:])
+	case "evalcmp":
+		err = cmdEvalCmp(os.Args[2:])
 	case "packaging":
 		err = cmdPackaging(os.Args[2:])
 	case "version", "--version":
@@ -150,7 +153,9 @@ Usage:
   gif run -task "..." [-workspace DIR] [-fake | -script script.json]
                      [-provider NAME -model NAME] [-tui] [-image pic.png ...]
                      [-speak] [-voice] [-checker "go test ./..."] [-mcp] [-approve] [-max-turns N]
-                     [-resume RUNID] [-agent-mode build|plan|readonly]  (gif.yaml in the workspace sets defaults)
+                     [-resume RUNID] [-c] [-p "prompt"] [--output-format text|json|stream-json]
+                     [-agent-mode build|plan|readonly]  (gif.yaml in the workspace sets defaults)
+  echo "fix the bug" | gif run [-workspace DIR]   pipe a task via stdin (non-interactive)
   gif eval [-tasks DIR] [-mcp]
   gif serve-mcp [-workspace DIR]
   gif restore [-workspace DIR] -run RUNID -seq N
@@ -179,6 +184,7 @@ Usage:
   gif attach [-task "..." | -run ID | -list] [-server URL -token T]  thin client for gif serve-api
   gif package validate|install|list|remove|cost|catalog   plugin packages (skills+commands+hooks+MCP), holding-cost report
   gif evaltable [-o table.md] reports/*.json   merge gif eval -out reports into an ablation table
+  gif evalcmp baseline.json candidate.json      compare two eval reports; fail on pass/cost/tau regression
   gif packaging -version X.Y.Z -checksums FILE -out DIR   render Homebrew/Scoop/Winget manifests
   gif delegate -url URL -task "..." delegate a task to an A2A agent
   gif run -plan -task "..."         plan-and-execute multi-step run
@@ -203,6 +209,7 @@ func absRoot(ws string) (string, error) {
 func gated(runID string, st *store.Store, pol guard.Policy, root string, prompt bool, approveFn func(tool, reason, args string) bool, onDecision func(tool, decision string), exec agent.ToolFunc) agent.ToolFunc {
 	seq := 0
 	return func(ctx context.Context, call llm.ToolCall) (string, error) {
+		call = tools.NormalizeCall(call)
 		dec, reason := pol.Check(call.Name, call.Args)
 		_ = st.Audit(runID, call.Name, dec.String(), reason+" args="+truncate(string(call.Args), 200))
 		_ = st.Event(runID, "policy", map[string]any{"tool": call.Name, "decision": dec.String(), "reason": reason})
@@ -272,10 +279,12 @@ func hooked(cfg runConfig, home string, next agent.ToolFunc) agent.ToolFunc {
 // know whether hooks are active (e.g. to enable parallel read-only calls) can
 // load them once.
 func hookedWith(cfg runConfig, hk project.Hooks, next agent.ToolFunc) agent.ToolFunc {
-	if hk.Empty() && cfg.rules.Empty() {
-		return next
-	}
+	// Always normalize cross-harness tool aliases before rules/hooks/gating.
 	return func(ctx context.Context, call llm.ToolCall) (string, error) {
+		call = tools.NormalizeCall(call)
+		if hk.Empty() && cfg.rules.Empty() {
+			return next(ctx, call)
+		}
 		if why := cfg.rules.Check(call.Name, call.Args); why != "" {
 			_ = cfg.st.Audit(cfg.runID, call.Name, "deny", why)
 			return "policy denied: " + why + ". Choose a different approach.", nil
@@ -624,7 +633,8 @@ type runConfig struct {
 	eventHook       func(kind string, payload map[string]any)
 	inbox           func() []string // steering messages for a task session
 	systemAppend    string
-	trustHooks      bool // workspace .gif/hooks.json may run
+	systemOverride  string // replaces the default preamble when non-empty
+	trustHooks      bool   // workspace .gif/hooks.json may run
 	rules           project.Rules
 	perms           *project.PermSet                       // persisted allow/ask/deny rules
 	clientFor       func(model string) (llm.Client, error) // client for a named subagent model
@@ -636,6 +646,7 @@ type runConfig struct {
 	extensions      []*extensions.Extension // JS extensions (pi parity #87)                             // per-role routing (issue #82): post-run reflection; nil = main client
 	depth           int                     // >0 = inside a task session (cannot delegate)
 	coordAsync      bool                    // expose task_create/list/report/cancel/retry/review
+	coordMgr        *coord.Manager          // shared coordinator manager (for child-session comms)
 	history         []llm.Message
 	agentMode       string // build|plan|readonly (project.LookupMode; "" = build)
 	// onShellOutput, when set, receives live shell-output chunks in
@@ -1131,6 +1142,9 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 	// APPEND_SYSTEM.md is appended; the environment block (OS, shell, root,
 	// date) is always present so commands target the right shell.
 	sysOverride, sysAppendFile := project.SystemFiles(cfg.root, home)
+	if strings.TrimSpace(cfg.systemOverride) != "" {
+		sysOverride = cfg.systemOverride
+	}
 	preamble := project.Environment(cfg.root, time.Now())
 	if sysOverride == "" {
 		preamble = project.ToolGuidelines + "\n\n" + preamble
@@ -1160,15 +1174,146 @@ func runAgent(ctx context.Context, cfg runConfig, client llm.Client, task string
 		}
 		schemas = scoped
 	}
-	if cfg.depth == 0 && os.Getenv("GIF_TASK") != "off" && !cfg.noCoord {
-		if csch, cexec, extra, cerr := attachCoord(ctx, cfg, client, cfg.coordAsync, execFn); cerr != nil {
-			fmt.Fprintln(os.Stderr, "[coord]", cerr)
-		} else {
-			schemas = append(schemas, csch...)
-			execFn = cexec
-			if extra != "" {
-				sysApp += "\n\n" + extra
+	maxDepth := 1
+	if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_DEPTH")); v != "" {
+		fmt.Sscanf(v, "%d", &maxDepth)
+	}
+	if maxDepth < 1 {
+		maxDepth = 1
+	}
+	if cfg.depth < maxDepth && os.Getenv("GIF_TASK") != "off" && !cfg.noCoord {
+		if cfg.depth == 0 {
+			if csch, cexec, extra, mgr, cerr := attachCoord(ctx, cfg, client, cfg.coordAsync, execFn); cerr != nil {
+				fmt.Fprintln(os.Stderr, "[coord]", cerr)
+			} else {
+				cfg.coordMgr = mgr
+				schemas = append(schemas, csch...)
+				execFn = cexec
+				if extra != "" {
+					sysApp += "\n\n" + extra
+				}
 			}
+		} else if cfg.coordMgr != nil {
+			// Hierarchical delegation: lead session reuses shared manager.
+			if csch, cexec, extra, _, cerr := attachCoordWithManager(ctx, cfg, client, cfg.coordAsync, execFn, cfg.coordMgr); cerr != nil {
+				fmt.Fprintln(os.Stderr, "[coord]", cerr)
+			} else {
+				schemas = append(schemas, csch...)
+				execFn = cexec
+				if extra != "" {
+					sysApp += "\n\n" + extra
+				}
+				sysApp += "\n\nCoordination: you may delegate subtasks and communicate with peers via msg_send/msg_inbox/task_list/task_summary. Prefer targeted messages; keep fanout bounded."
+			}
+		}
+	} else if cfg.depth > 0 && cfg.coordMgr != nil {
+		// Leaf task sessions: communication/read tools only (no delegation).
+		mgr := cfg.coordMgr
+		commNames := map[string]bool{"msg_send": true, "msg_inbox": true, "task_summary": true, "task_list": true, "task_claim": true, "task_claims": true, "task_release_claims": true}
+		commSchemas := []llm.ToolSchema{
+			{Name: "task_list", Description: "Show task ledger (id, status, title) and any finished reports not yet delivered.", Parameters: objSchema(``)},
+			{Name: "task_summary", Description: "Show compact swarm summary (counts by status/group, budget, limits).", Parameters: objSchema(``)},
+			{Name: "msg_send", Description: "Send a typed message to another task, a group (group:<name>), or all queued/running tasks. Use for peer coordination; prefer targeted messages over broadcast.", Parameters: objSchema(`"to":{"type":"string","description":"task id, group:<name>, or all"},"message":{"type":"string"},"topic":{"type":"string","description":"e.g. info, question, answer, claim, artifact, steer"},"kind":{"type":"string","description":"direct|broadcast|request|reply"},"from":{"type":"string","description":"your task id"}`, "to", "message")},
+			{Name: "msg_inbox", Description: "Read recent coordination messages (optionally filtered by target).", Parameters: objSchema(`"to":{"type":"string"},"limit":{"type":"integer"}`)},
+			{Name: "task_claim", Description: "Claim file paths/prefixes to reduce write conflicts (advisory).", Parameters: objSchema(`"owner":{"type":"string"},"task_id":{"type":"string"},"group":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}`, "paths")},
+			{Name: "task_claims", Description: "List active path claims.", Parameters: objSchema(``)},
+			{Name: "task_release_claims", Description: "Release claims by owner/task/claim id.", Parameters: objSchema(`"owner":{"type":"string"}`, "owner")},
+		}
+		schemas = append(schemas, commSchemas...)
+		baseExec := execFn
+		execFn = func(c context.Context, call llm.ToolCall) (string, error) {
+			if !commNames[call.Name] {
+				return baseExec(c, call)
+			}
+			var a struct {
+				Message, To, Topic, Kind, From, ID, Owner, TaskID string
+				Paths                                             []string
+				Limit                                             int
+			}
+			_ = json.Unmarshal(call.Args, &a)
+			switch call.Name {
+			case "task_list":
+				out := mgr.Ledger()
+				if out == "" {
+					out = "no tasks"
+				}
+				out += "\n" + mgr.BudgetSummary()
+				return out, nil
+			case "task_summary":
+				return mgr.Summary(), nil
+			case "msg_send":
+				from := a.From
+				if from == "" {
+					from = "task"
+				}
+				msg, err := mgr.SendMessage(coord.Message{From: from, To: a.To, Topic: a.Topic, Kind: a.Kind, Body: a.Message})
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("sent %s to %s (%s)", msg.ID, msg.To, msg.Topic), nil
+			case "msg_inbox":
+				msgs := mgr.Messages(a.To, a.Limit)
+				if len(msgs) == 0 {
+					return "no messages", nil
+				}
+				var b strings.Builder
+				for _, msg := range msgs {
+					fmt.Fprintf(&b, "[%s] %s -> %s (%s): %s\n", msg.ID, msg.From, msg.To, msg.Topic, msg.Body)
+				}
+				return strings.TrimSpace(b.String()), nil
+			case "task_claim":
+				owner := a.Owner
+				if owner == "" {
+					owner = a.TaskID
+				}
+				if owner == "" {
+					owner = a.From
+				}
+				if owner == "" {
+					owner = "task"
+				}
+				added, conflicts, err := mgr.ClaimPaths(a.TaskID, owner, "", a.Paths)
+				if err != nil {
+					return "", err
+				}
+				out := fmt.Sprintf("claimed %d path(s) for %s", len(added), owner)
+				for _, c := range conflicts {
+					out += "\nconflict: " + c
+				}
+				return out, nil
+			case "task_claims":
+				claims := mgr.Claims()
+				if len(claims) == 0 {
+					return "no claims", nil
+				}
+				var b strings.Builder
+				for _, c := range claims {
+					fmt.Fprintf(&b, "%s owner=%s task=%s path=%s group=%s\n", c.ID, c.Owner, c.TaskID, c.Path, c.Group)
+				}
+				return strings.TrimSpace(b.String()), nil
+			case "task_release_claims":
+				owner := a.Owner
+				if owner == "" {
+					owner = a.TaskID
+				}
+				if owner == "" {
+					owner = a.From
+				}
+				if owner == "" {
+					return "", fmt.Errorf("owner/task_id/from required")
+				}
+				n := mgr.ReleaseClaims(owner)
+				return fmt.Sprintf("released %d claim(s) for %s", n, owner), nil
+			}
+			return "", fmt.Errorf("unknown comm tool %s", call.Name)
+		}
+		sysApp += "\n\nCoordination: you can communicate with other tasks via msg_send (to a task id, group:<name>, or all) and read with msg_inbox/task_list/task_summary. Prefer targeted messages; use broadcast sparingly."
+		// mark comm tools as allowed extras (pol is initialized below)
+		if cfg.policy.ExtraTools == nil {
+			cfg.policy.ExtraTools = map[string]bool{}
+		}
+		for n := range commNames {
+			cfg.policy.ExtraTools[n] = true
 		}
 	}
 	pol := cfg.policy
@@ -1469,6 +1614,11 @@ func cmdRun(args []string) error {
 	fs.Var(&imagePaths, "image", "attach an image file (repeatable): png/jpg/gif/webp — also via TUI paste/drop")
 	printTask := fs.String("p", "", "headless mode: run this prompt non-interactively and print the result (use with -output-format)")
 	outFmt := fs.String("output-format", "text", "headless output: text | json | stream-json (one JSON event per line)")
+	systemPrompt := fs.String("system-prompt", "", "replace the default system prompt (advanced)")
+	appendSystem := fs.String("append-system-prompt", "", "append text to the system prompt for this run")
+	jsonOut := fs.Bool("json", false, "shorthand for --output-format json")
+	quiet := fs.Bool("q", false, "quiet: suppress the startup banner on stderr")
+	fs.BoolVar(quiet, "quiet", false, "quiet: suppress the startup banner on stderr")
 	modeF := fs.String("mode", "", "run mode: rpc (JSONL commands on stdin/stdout, pi parity); empty = normal")
 	coordF := fs.Bool("coord", false, "coordinator mode: background task sessions (task_create/list/report/cancel/retry/review), FIFO queue, restart recovery")
 	otelExpF := fs.String("otel", "", "OpenTelemetry export: off|file|http (default GIF_OTEL_EXPORTER, off)")
@@ -1492,8 +1642,25 @@ func cmdRun(args []string) error {
 	if *printTask != "" && *task == "" {
 		*task = *printTask
 	}
+	if *jsonOut {
+		*outFmt = "json"
+	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	// Positional task: `gif run "fix the bug"` (parity with common CLIs).
+	if strings.TrimSpace(*task) == "" && fs.NArg() > 0 {
+		*task = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	}
+	// Piped stdin: allow `echo "fix bug" | gif run` (parity with Claude
+	// Code / Codex / other terminal agents). Only when no explicit task.
+	if strings.TrimSpace(*task) == "" {
+		if fi, _ := os.Stdin.Stat(); fi != nil && (fi.Mode()&os.ModeCharDevice) == 0 {
+			b, _ := io.ReadAll(os.Stdin)
+			if s := strings.TrimSpace(string(b)); s != "" {
+				*task = s
+			}
+		}
+	}
 	if *mcpHTTP != "" {
 		*useMCP = true
 	}
@@ -1700,13 +1867,21 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "gif run %s workspace=%s provider=%s model=%s mcp=%v\n", runID, root, providerName(effProvider), modelName(effModel), *useMCP)
+	if !*quiet {
+		fmt.Fprintf(os.Stderr, "gif run %s workspace=%s provider=%s model=%s mcp=%v\n", runID, root, providerName(effProvider), modelName(effModel), *useMCP)
+	}
 	if *resume != "" {
 		_ = st.Event(runID, "resume", map[string]any{"from": *resume})
 	}
-	client, err := buildClient(effProvider, effModel, *fake, *script, effBase)
-	if err != nil {
-		return err
+	// In the TUI the client is resolved per submitted task (sessionClient),
+	// so a missing model only matters once the user picks one there with
+	// /model or the model picker. Everywhere else the client is needed now.
+	var client llm.Client
+	if !*useTUI || *fake || *script != "" || modelName(effModel) != "" {
+		client, err = buildClient(effProvider, effModel, *fake, *script, effBase)
+		if err != nil {
+			return err
+		}
 	}
 	if *modeF == "rpc" {
 		// pi --mode rpc parity (#88): JSONL commands on stdin, events +
@@ -1732,6 +1907,12 @@ func cmdRun(args []string) error {
 	if prof.SystemAppend != "" {
 		systemAppend = prof.SystemAppend + "\n\n" + systemAppend
 	}
+	if strings.TrimSpace(*appendSystem) != "" {
+		if strings.TrimSpace(systemAppend) != "" {
+			systemAppend += "\n\n"
+		}
+		systemAppend += strings.TrimSpace(*appendSystem)
+	}
 	cfg := runConfig{
 		root: root, st: st, runID: runID,
 		policy:           guard.Policy{Root: root, ApproveDestructive: effApprove},
@@ -1745,6 +1926,7 @@ func cmdRun(args []string) error {
 		images:           images,
 		prompt:           !*useTUI,
 		systemAppend:     systemAppend,
+		systemOverride:   *systemPrompt,
 		trustHooks:       trusted,
 		sandbox:          *sandboxRun,
 		sandboxNet:       splitCommaList(*sandboxNetF),
@@ -1825,8 +2007,9 @@ func cmdRun(args []string) error {
 	streamJSON := *outFmt == "stream-json"
 	if streamJSON && !*useTUI {
 		enc := json.NewEncoder(os.Stdout)
+		evRunID := runID
 		cfg.eventHook = func(kind string, p map[string]any) {
-			_ = enc.Encode(map[string]any{"type": kind, "data": p})
+			_ = enc.Encode(map[string]any{"type": kind, "run_id": evRunID, "data": p})
 		}
 	}
 	var res agent.Result
@@ -1858,7 +2041,10 @@ func cmdRun(args []string) error {
 			if mdl == "" || mdl == "-" {
 				mdl = effModel
 			}
-			if providerName(p) == providerName(effProvider) && modelName(mdl) == modelName(effModel) {
+			if modelName(mdl) == "" {
+				return nil, fmt.Errorf("no model selected: pick one with /models (or pass -model / set GIF_LLM_MODEL)")
+			}
+			if client != nil && providerName(p) == providerName(effProvider) && modelName(mdl) == modelName(effModel) {
 				return client, nil
 			}
 			key := providerName(p) + "|" + modelName(mdl)
@@ -2148,14 +2334,21 @@ func cmdRun(args []string) error {
 		}
 		return nil
 	}
-	fmt.Printf("status=%s turns=%d run_id=%s\n", res.Status, res.Turns, runID)
-	if res.Final != "" {
-		fmt.Printf("final: %s\n", res.Final)
+	if *quiet {
+		// Print-only/quiet mode: emit just the final answer for easy scripting.
+		if res.Final != "" {
+			fmt.Println(res.Final)
+		}
+	} else {
+		fmt.Printf("status=%s turns=%d run_id=%s\n", res.Status, res.Turns, runID)
+		if res.Final != "" {
+			fmt.Printf("final: %s\n", res.Final)
+		}
+		if res.Note != "" {
+			fmt.Printf("note: %s\n", res.Note)
+		}
+		fmt.Printf("transcript: %s\n", filepath.Join(root, ".gif", "runs", runID))
 	}
-	if res.Note != "" {
-		fmt.Printf("note: %s\n", res.Note)
-	}
-	fmt.Printf("transcript: %s\n", filepath.Join(root, ".gif", "runs", runID))
 	if *speak && res.Final != "" {
 		speakText(res.Final)
 	}
@@ -2428,9 +2621,49 @@ func cmdEval(args []string) error {
 			cached += r.CachedIn
 			drift += r.PrefixDrift
 		}
-		fmt.Printf("efficiency: τ=%.0f weighted tokens (cached×%.1f, output×%.0f) · cache-hit tokens=%d · prefix changes=%d (0 = cache-stable)\n",
+		fmt.Printf("efficiency: tau=%.0f weighted tokens (cached*%.1f, output*%.0f) cache_hit_tokens=%d prefix_changes=%d (0=cache-stable)\n",
 			tau, llm.WeightCached, llm.WeightOutput, cached, drift)
 	}
+	// Scoreboard (output per $/time): harness KPI.
+	eligible := len(ids) - skipped
+	wall := 0.0
+	recovered := 0
+	for _, r := range results {
+		wall += r.DurationSec
+		if r.Recovered {
+			recovered++
+		}
+	}
+	passRate := 0.0
+	if eligible > 0 {
+		passRate = float64(passed) / float64(eligible) * 100
+	}
+	costPerSuccess := 0.0
+	if passed > 0 {
+		costPerSuccess = totalCost / float64(passed)
+	}
+	costPerAttempt := 0.0
+	if eligible > 0 {
+		costPerAttempt = totalCost / float64(eligible)
+	}
+	tauTotal := 0.0
+	for _, r := range results {
+		tauTotal += r.Tau
+	}
+	tauPerSuccess := 0.0
+	if passed > 0 {
+		tauPerSuccess = tauTotal / float64(passed)
+	}
+	fmt.Println("--- scoreboard ---")
+	fmt.Printf("pass_rate: %.1f%% (%d/%d)  failed=%d  skipped=%d  recovered=%d\n", passRate, passed, eligible, eligible-passed, skipped, recovered)
+	fmt.Printf("cost: total=$%.4f  per_success=$%.4f  per_attempt=$%.4f\n", totalCost, costPerSuccess, costPerAttempt)
+	fmt.Printf("time: wall=%.1fs  avg=%.1fs\n", wall, func() float64 {
+		if eligible > 0 {
+			return wall / float64(eligible)
+		}
+		return 0
+	}())
+	fmt.Printf("tokens: in=%d out=%d total=%d  tau_total=%.0f  tau_per_success=%.0f\n", totalIn, totalOut, totalIn+totalOut, tauTotal, tauPerSuccess)
 	if *sleepDelta {
 		before := results
 		rep, lerr := heal.Consolidate(originRoot)
@@ -2462,12 +2695,35 @@ func cmdEval(args []string) error {
 		}
 	}
 	if *outPath != "" {
+		tauTotalReport := 0.0
+		wallReport := 0.0
+		recoveredReport := 0
+		for _, r := range results {
+			tauTotalReport += r.Tau
+			wallReport += r.DurationSec
+			if r.Recovered {
+				recoveredReport++
+			}
+		}
+		eligibleReport := len(ids) - skipped
+		passRateReport := 0.0
+		if eligibleReport > 0 {
+			passRateReport = float64(passed) / float64(eligibleReport)
+		}
+		costPerSuccessReport := 0.0
+		if passed > 0 {
+			costPerSuccessReport = totalCost / float64(passed)
+		}
 		report := map[string]any{
 			"generated_at": time.Now().UTC().Format(time.RFC3339),
 			"provider":     providerName(*provider), "model": modelName(*model),
 			"ablate": *ablateF, "scripted": !*realE, "total": len(ids), "passed": passed,
+			"eligible": eligibleReport, "skipped": skipped, "failed": eligibleReport - passed,
+			"pass_rate": passRateReport, "recovered": recoveredReport,
 			"config_hash": evalConfigHash(eopts, *ablateF, ids),
 			"tokens_in":   totalIn, "tokens_out": totalOut, "cost_usd_est": totalCost,
+			"cost_per_success_usd": costPerSuccessReport,
+			"tau_total":            tauTotalReport, "wall_seconds": wallReport,
 			"results": results,
 		}
 		data, merr := json.MarshalIndent(report, "", "  ")

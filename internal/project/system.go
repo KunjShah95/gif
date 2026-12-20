@@ -3,6 +3,7 @@ package project
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,7 +22,7 @@ func SystemFiles(root, home string) (override, appendText string) {
 		}
 		s := strings.TrimSpace(string(data))
 		if len(s) > maxInstructionBytes {
-			s = s[:maxInstructionBytes] + "\n…[truncated]"
+			s = s[:maxInstructionBytes] + "\n...[truncated]"
 		}
 		return s
 	}
@@ -60,12 +61,22 @@ const ToolGuidelines = `Working guidelines:
 func Environment(root string, now time.Time) string {
 	shell := "sh -c (POSIX shell)"
 	if runtime.GOOS == "windows" {
-		shell = "cmd.exe /C — use Windows cmd syntax (dir, type, findstr, set VAR=x &&), not bash; or use the file tools"
+		shell = "cmd.exe /C - use Windows cmd syntax (dir, type, findstr, set VAR=x &&), not bash; or use the file tools"
 	}
 	git := "no"
+	branch := ""
+	dirty := ""
 	for d := root; d != ""; {
 		if _, err := os.Stat(filepath.Join(d, ".git")); err == nil {
 			git = "yes"
+			branch = gitOut(d, "rev-parse", "--abbrev-ref", "HEAD")
+			st := gitOut(d, "status", "--short")
+			if strings.TrimSpace(st) == "" {
+				dirty = "clean"
+			} else {
+				lines := strings.Split(strings.TrimSpace(st), "\n")
+				dirty = fmt.Sprintf("dirty (%d changed)", len(lines))
+			}
 			break
 		}
 		p := filepath.Dir(d)
@@ -74,6 +85,20 @@ func Environment(root string, now time.Time) string {
 		}
 		d = p
 	}
-	return fmt.Sprintf("Environment:\n- OS: %s/%s\n- run_command shell: %s\n- Workspace root: %s (tool paths are relative to it)\n- Git repository: %s\n- Date: %s",
-		runtime.GOOS, runtime.GOARCH, shell, root, git, now.Format("2006-01-02"))
+	s := fmt.Sprintf("Environment:\n- OS: %s/%s\n- run_command shell: %s\n- Workspace root: %s (tool paths are relative to it)\n- Git repository: %s", runtime.GOOS, runtime.GOARCH, shell, root, git)
+	if branch != "" {
+		s += fmt.Sprintf("\n- Git branch: %s (%s)", branch, dirty)
+	}
+	s += fmt.Sprintf("\n- Date: %s", now.Format("2006-01-02"))
+	return s
+}
+
+func gitOut(dir string, args ...string) string {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }

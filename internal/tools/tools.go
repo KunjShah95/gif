@@ -44,15 +44,16 @@ func schema(name, desc, params string) llm.ToolSchema {
 // Schemas returns the tool catalogue advertised to the LLM / MCP listing.
 func Schemas() []llm.ToolSchema {
 	return []llm.ToolSchema{
-		schema("list_dir", "List files in a directory inside the workspace (dirs end with /, dotfiles included, sorted).", `{"type":"object","properties":{"path":{"type":"string","description":"relative dir, default ."},"limit":{"type":"integer","description":"max entries, default 500"}}}`),
-		schema("read_file", "Read a text file inside the workspace. Large files are returned in windows (up to 2000 lines / 32KB); the result then says which lines were shown and the offset to continue from. Use offset/limit to page.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"1-indexed first line to read"},"limit":{"type":"integer","description":"max lines to read"}}}`),
-		schema("write_file", "Write a text file inside the workspace (creates parent dirs). Mutating: checkpointed first.", `{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}`),
-		schema("edit_file", "Replace exact text in a file (surgical edit; prefer over write_file for changes). Give old/new for one edit, or edits:[{old,new}] for several edits to the same file applied atomically (all or none). Errors if an old string is missing or ambiguous; whitespace/indent and CRLF differences are tolerated. Returns a diff of the change. Mutating: checkpointed first.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"},"edits":{"type":"array","items":{"type":"object","required":["old","new"],"properties":{"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}}}}}}`),
-		schema("search", "Search workspace text files (grep). query is a regular expression (falls back to literal if invalid). Returns path:line:text matches; skips binaries, .git, vendored and .gitignore'd paths.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir or file"},"glob":{"type":"string","description":"only files matching this glob, e.g. *.go or **/*_test.py"},"ignore_case":{"type":"boolean"},"literal":{"type":"boolean","description":"treat query as a literal string"},"context":{"type":"integer","description":"lines of context around each match"},"limit":{"type":"integer","description":"max matches, default 100"}}}`),
-		schema("find", "Find files by glob pattern (e.g. **/*.go or *test*.py) under a directory; returns matching paths (skips .git, vendored and .gitignore'd paths).", `{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"optional subdir, default ."},"limit":{"type":"integer","description":"max results, default 200"}}}`),
+		schema("list_dir", "List files in a directory inside the workspace (dirs end with /, dotfiles included, sorted). Alias: ls.", `{"type":"object","properties":{"path":{"type":"string","description":"relative dir, default ."},"limit":{"type":"integer","description":"max entries, default 500"}}}`),
+		schema("read_file", "Read a text file inside the workspace. Large files are returned in windows (up to 2000 lines / 32KB); the result then says which lines were shown and the offset to continue from. Use offset/limit to page. Alias: read.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"offset":{"type":"integer","description":"1-indexed first line to read"},"limit":{"type":"integer","description":"max lines to read"}}}`),
+		schema("write_file", "Write a text file inside the workspace (creates parent dirs). Prefer edit_file for small changes. Mutating: checkpointed first. Alias: write.", `{"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}}}`),
+		schema("edit_file", "Replace exact text in a file (surgical edit; prefer over write_file for changes). Give old/new for one edit, or edits:[{old,new}] for several edits to the same file applied atomically (all or none). Errors if an old string is missing or ambiguous; whitespace/indent and CRLF differences are tolerated. Returns a diff of the change. Mutating: checkpointed first. Alias: edit.", `{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"},"edits":{"type":"array","items":{"type":"object","required":["old","new"],"properties":{"old":{"type":"string"},"new":{"type":"string"},"replace_all":{"type":"boolean"}}}}}}`),
+		schema("apply_patch", "Apply a Codex-style patch to one or more files. Format: *** Begin Patch / *** Update File: path / @@ hunks with space/+/- lines / *** Add File: path / *** Delete File: path / *** End Patch. Use for multi-file or structured diffs when edit_file is awkward. Mutating: checkpointed first.", `{"type":"object","required":["patch"],"properties":{"patch":{"type":"string","description":"the full patch text"}}}`),
+		schema("search", "Search workspace text files (grep). query is a regular expression (falls back to literal if invalid). Returns path:line:text matches; skips binaries, .git, vendored and .gitignore'd paths. Aliases: grep, rg.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir or file"},"glob":{"type":"string","description":"only files matching this glob, e.g. *.go or **/*_test.py"},"ignore_case":{"type":"boolean"},"literal":{"type":"boolean","description":"treat query as a literal string"},"context":{"type":"integer","description":"lines of context around each match"},"limit":{"type":"integer","description":"max matches, default 100"}}}`),
+		schema("find", "Find files by glob pattern (e.g. **/*.go or *test*.py) under a directory; returns matching paths (skips .git, vendored and .gitignore'd paths). Aliases: glob, find_files.", `{"type":"object","required":["pattern"],"properties":{"pattern":{"type":"string"},"path":{"type":"string","description":"optional subdir, default ."},"limit":{"type":"integer","description":"max results, default 200"}}}`),
 		schema("code_context", "Get a ranked, cited context pack from the codebase index (symbols, imports, matching snippets) for a query. Use before editing unfamiliar code.", `{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string","description":"optional subdir to index"}}}`),
 		schema("run_tests", "Run the project's tests (go test ./... for Go modules).", `{"type":"object","properties":{"command":{"type":"string","description":"override test command"}}}`),
-		schema("run_command", "Run a shell command in the workspace (policy-gated). Default timeout 30s; pass timeout (seconds, max 600) for builds or long tests. Long output is truncated and the full text saved to a file whose path is reported.", `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds, default 30, max 600"}}}`),
+		schema("run_command", "Run a shell command in the workspace (policy-gated). Default timeout 30s; pass timeout (seconds, max 600) for builds or long tests. Long output is truncated and the full text saved to a file whose path is reported. Aliases: bash, shell.", `{"type":"object","required":["command"],"properties":{"command":{"type":"string"},"timeout":{"type":"integer","description":"seconds, default 30, max 600"}}}`),
 		schema("git_status", "git status --short in the workspace.", `{"type":"object","properties":{}}`),
 		schema("git_diff", "git diff in the workspace (capped).", `{"type":"object","properties":{}}`),
 	}
@@ -69,7 +70,13 @@ func WebSchemas() []llm.ToolSchema {
 
 // Mutating reports whether a tool can change workspace files.
 func Mutating(name string) bool {
-	return name == "write_file" || name == "edit_file" || name == "run_command"
+	switch name {
+	case "write_file", "edit_file", "run_command", "apply_patch",
+		"bash", "shell", "exec_command", "write", "edit", "patch", "str_replace_editor":
+		return true
+	default:
+		return false
+	}
 }
 
 type indexCache struct {
@@ -256,8 +263,11 @@ func (r Registry) resolve(p string) (string, error) {
 // returned as errors; the agent loop turns them into structured tool results
 // the model can recover from (healing L1) — never swallowed, never fatal.
 func (r Registry) Call(ctx context.Context, call llm.ToolCall) (string, error) {
+	call = NormalizeCall(call)
 	m := argsMap(call.Args)
 	switch call.Name {
+	case "apply_patch":
+		return r.applyPatch(ctx, strArg(m, "patch", "input", "diff"))
 	case "web_search", "web_fetch":
 		if r.Sandbox {
 			return "", fmt.Errorf("%s refused under -sandbox: web tools run in-process and cannot enter the namespace sandbox; re-run without -sandbox for web access", call.Name)
@@ -752,4 +762,300 @@ func (r Registry) runFormatter(ctx context.Context, abs string) string {
 		return fmt.Sprintf("\n[formatter failed: %s]", capOut(strings.TrimSpace(out+" "+err.Error())))
 	}
 	return ""
+}
+
+// applyPatch applies a Codex-style patch (*** Begin Patch ... *** End Patch).
+// Supported sections: *** Add File:, *** Delete File:, *** Update File:
+// with @@ hunks using space/+/- lines. This gives cross-harness parity with
+// Codex-style apply_patch while keeping changes workspace-contained.
+func (r Registry) applyPatch(ctx context.Context, patch string) (string, error) {
+	patch = strings.ReplaceAll(patch, "\r\n", "\n")
+	patch = strings.TrimSpace(patch)
+	if patch == "" {
+		return "", fmt.Errorf("apply_patch: empty patch")
+	}
+	// Accept either wrapped or raw sections.
+	lines := strings.Split(patch, "\n")
+	var sections [][]string
+	var cur []string
+	flush := func() {
+		if len(cur) > 0 {
+			sections = append(sections, cur)
+			cur = nil
+		}
+	}
+	for _, ln := range lines {
+		switch {
+		case strings.HasPrefix(ln, "*** Begin Patch"):
+			continue
+		case strings.HasPrefix(ln, "*** End Patch"):
+			flush()
+		case strings.HasPrefix(ln, "*** Add File: "), strings.HasPrefix(ln, "*** Delete File: "), strings.HasPrefix(ln, "*** Update File: "), strings.HasPrefix(ln, "*** Move to: "):
+			flush()
+			cur = append(cur, ln)
+		default:
+			if cur == nil {
+				// allow unified diff fallback
+				cur = append(cur, ln)
+			} else {
+				cur = append(cur, ln)
+			}
+		}
+	}
+	flush()
+	if len(sections) == 0 {
+		return "", fmt.Errorf("apply_patch: no file sections found (expected *** Add/Update/Delete File:)")
+	}
+	var results []string
+	for _, sec := range sections {
+		if len(sec) == 0 {
+			continue
+		}
+		head := sec[0]
+		switch {
+		case strings.HasPrefix(head, "*** Add File: "):
+			path := strings.TrimSpace(strings.TrimPrefix(head, "*** Add File: "))
+			abs, err := r.resolve(path)
+			if err != nil {
+				return "", err
+			}
+			var b strings.Builder
+			for _, ln := range sec[1:] {
+				switch {
+				case strings.HasPrefix(ln, "+"):
+					b.WriteString(strings.TrimPrefix(ln, "+"))
+					b.WriteByte('\n')
+				case strings.HasPrefix(ln, " "):
+					b.WriteString(strings.TrimPrefix(ln, " "))
+					b.WriteByte('\n')
+				case ln == "":
+					// skip trailing separator
+				default:
+					b.WriteString(ln)
+					b.WriteByte('\n')
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				return "", err
+			}
+			if err := r.writeText(ctx, abs, b.String()); err != nil {
+				return "", err
+			}
+			results = append(results, fmt.Sprintf("A %s", path))
+		case strings.HasPrefix(head, "*** Delete File: "):
+			path := strings.TrimSpace(strings.TrimPrefix(head, "*** Delete File: "))
+			abs, err := r.resolve(path)
+			if err != nil {
+				return "", err
+			}
+			if err := os.Remove(abs); err != nil {
+				return "", fmt.Errorf("delete %s: %w", path, err)
+			}
+			results = append(results, fmt.Sprintf("D %s", path))
+		case strings.HasPrefix(head, "*** Update File: "):
+			path := strings.TrimSpace(strings.TrimPrefix(head, "*** Update File: "))
+			abs, err := r.resolve(path)
+			if err != nil {
+				return "", err
+			}
+			data, err := r.readText(ctx, abs)
+			if err != nil {
+				return "", err
+			}
+			out := data
+			// collect hunks split by @@
+			type hunk struct{ lines []string }
+			var hunks []hunk
+			var curH []string
+			moveTo := ""
+			for _, ln := range sec[1:] {
+				if strings.HasPrefix(ln, "*** Move to: ") {
+					moveTo = strings.TrimSpace(strings.TrimPrefix(ln, "*** Move to: "))
+					continue
+				}
+				if strings.HasPrefix(ln, "@@") {
+					if len(curH) > 0 {
+						hunks = append(hunks, hunk{curH})
+						curH = nil
+					}
+					continue
+				}
+				curH = append(curH, ln)
+			}
+			if len(curH) > 0 {
+				hunks = append(hunks, hunk{curH})
+			}
+			for _, h := range hunks {
+				var oldB, newB strings.Builder
+				for _, ln := range h.lines {
+					if len(ln) == 0 {
+						oldB.WriteByte('\n')
+						newB.WriteByte('\n')
+						continue
+					}
+					switch ln[0] {
+					case ' ':
+						oldB.WriteString(ln[1:])
+						oldB.WriteByte('\n')
+						newB.WriteString(ln[1:])
+						newB.WriteByte('\n')
+					case '-':
+						oldB.WriteString(ln[1:])
+						oldB.WriteByte('\n')
+					case '+':
+						newB.WriteString(ln[1:])
+						newB.WriteByte('\n')
+					case '\\': // \ No newline at end of file
+					default:
+						// treat as context
+						oldB.WriteString(ln)
+						oldB.WriteByte('\n')
+						newB.WriteString(ln)
+						newB.WriteByte('\n')
+					}
+				}
+				oldS, newS := oldB.String(), newB.String()
+				// trim a single trailing newline to be tolerant
+				oldTrim := strings.TrimSuffix(oldS, "\n")
+				newTrim := strings.TrimSuffix(newS, "\n")
+				if oldTrim == "" && newTrim == "" {
+					continue
+				}
+				if strings.Contains(out, oldS) {
+					out = strings.Replace(out, oldS, newS, 1)
+				} else if strings.Contains(out, oldTrim) {
+					out = strings.Replace(out, oldTrim, newTrim, 1)
+				} else {
+					// try CRLF-tolerant
+					out2, _, err := applyEdit(out, oldTrim, newTrim, false)
+					if err != nil {
+						return "", fmt.Errorf("apply_patch: hunk did not apply to %s: %w", path, err)
+					}
+					out = out2
+				}
+			}
+			if moveTo != "" {
+				newAbs, err := r.resolve(moveTo)
+				if err != nil {
+					return "", err
+				}
+				if err := os.MkdirAll(filepath.Dir(newAbs), 0o755); err != nil {
+					return "", err
+				}
+				if err := r.writeText(ctx, newAbs, out); err != nil {
+					return "", err
+				}
+				if err := os.Remove(abs); err != nil {
+					return "", err
+				}
+				results = append(results, fmt.Sprintf("M %s -> %s", path, moveTo))
+			} else {
+				if err := r.writeText(ctx, abs, out); err != nil {
+					return "", err
+				}
+				results = append(results, fmt.Sprintf("U %s", path))
+			}
+		default:
+			// Fallback: try to parse as a unified diff touching one file
+			res, err := r.applyUnifiedDiff(ctx, strings.Join(sec, "\n"))
+			if err != nil {
+				return "", fmt.Errorf("apply_patch: unsupported section %q: %w", head, err)
+			}
+			results = append(results, res...)
+		}
+	}
+	return "applied patch\n" + strings.Join(results, "\n"), nil
+}
+
+func (r Registry) applyUnifiedDiff(ctx context.Context, diff string) ([]string, error) {
+	// Minimal unified diff support: --- a/path / +++ b/path / @@ hunks
+	lines := strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n")
+	var path string
+	var hunks [][]string
+	var cur []string
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "+++ ") {
+			p := strings.TrimPrefix(ln, "+++ ")
+			p = strings.TrimPrefix(p, "b/")
+			p = strings.TrimPrefix(p, "a/")
+			path = strings.TrimSpace(p)
+			continue
+		}
+		if strings.HasPrefix(ln, "@@") {
+			if len(cur) > 0 {
+				hunks = append(hunks, cur)
+				cur = nil
+			}
+			continue
+		}
+		if strings.HasPrefix(ln, "--- ") {
+			continue
+		}
+		if path != "" {
+			cur = append(cur, ln)
+		}
+	}
+	if len(cur) > 0 {
+		hunks = append(hunks, cur)
+	}
+	if path == "" || len(hunks) == 0 {
+		return nil, fmt.Errorf("unrecognized patch format")
+	}
+	abs, err := r.resolve(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := r.readText(ctx, abs)
+	if err != nil {
+		return nil, err
+	}
+	out := data
+	for _, h := range hunks {
+		var oldB, newB strings.Builder
+		for _, ln := range h {
+			if ln == "" {
+				oldB.WriteByte('\n')
+				newB.WriteByte('\n')
+				continue
+			}
+			switch ln[0] {
+			case ' ':
+				oldB.WriteString(ln[1:])
+				oldB.WriteByte('\n')
+				newB.WriteString(ln[1:])
+				newB.WriteByte('\n')
+			case '-':
+				oldB.WriteString(ln[1:])
+				oldB.WriteByte('\n')
+			case '+':
+				newB.WriteString(ln[1:])
+				newB.WriteByte('\n')
+			case '\\':
+			default:
+				oldB.WriteString(ln)
+				oldB.WriteByte('\n')
+				newB.WriteString(ln)
+				newB.WriteByte('\n')
+			}
+		}
+		oldS, newS := oldB.String(), newB.String()
+		oldTrim, newTrim := strings.TrimSuffix(oldS, "\n"), strings.TrimSuffix(newS, "\n")
+		if strings.Contains(out, oldS) {
+			out = strings.Replace(out, oldS, newS, 1)
+			continue
+		}
+		if strings.Contains(out, oldTrim) {
+			out = strings.Replace(out, oldTrim, newTrim, 1)
+			continue
+		}
+		out2, _, err := applyEdit(out, oldTrim, newTrim, false)
+		if err != nil {
+			return nil, fmt.Errorf("hunk did not apply to %s: %w", path, err)
+		}
+		out = out2
+	}
+	if err := r.writeText(ctx, abs, out); err != nil {
+		return nil, err
+	}
+	return []string{"U " + path}, nil
 }

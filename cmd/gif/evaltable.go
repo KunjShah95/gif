@@ -13,16 +13,24 @@ import (
 
 // evalReport mirrors the JSON written by `gif eval -out`.
 type evalReport struct {
-	GeneratedAt string       `json:"generated_at"`
-	Provider    string       `json:"provider"`
-	Model       string       `json:"model"`
-	Ablate      string       `json:"ablate"`
-	ConfigHash  string       `json:"config_hash,omitempty"` // issue #78 stable config fingerprint
-	Fake        bool         `json:"scripted"`
-	Total       int          `json:"total"`
-	Passed      int          `json:"passed"`
-	Results     []evalResult `json:"results"`
-	Label       string       `json:"-"`
+	GeneratedAt       string       `json:"generated_at"`
+	Provider          string       `json:"provider"`
+	Model             string       `json:"model"`
+	Ablate            string       `json:"ablate"`
+	ConfigHash        string       `json:"config_hash,omitempty"` // issue #78 stable config fingerprint
+	Fake              bool         `json:"scripted"`
+	Total             int          `json:"total"`
+	Passed            int          `json:"passed"`
+	Eligible          int          `json:"eligible,omitempty"`
+	Skipped           int          `json:"skipped,omitempty"`
+	PassRate          float64      `json:"pass_rate,omitempty"`
+	Recovered         int          `json:"recovered,omitempty"`
+	CostUSD           float64      `json:"cost_usd_est,omitempty"`
+	CostPerSuccessUSD float64      `json:"cost_per_success_usd,omitempty"`
+	TauTotal          float64      `json:"tau_total,omitempty"`
+	WallSeconds       float64      `json:"wall_seconds,omitempty"`
+	Results           []evalResult `json:"results"`
+	Label             string       `json:"-"`
 }
 
 type tableRow struct {
@@ -189,6 +197,102 @@ func loadReports(paths []string) ([]evalReport, error) {
 }
 
 // cmdEvalTable: `gif evaltable reports/*.json` → markdown table.
+type evalScore struct {
+	PassRate         float64
+	Passed, Eligible int
+	CostUSD          float64
+	CostPerSuccess   float64
+	TauTotal         float64
+	TauPerSuccess    float64
+	WallSeconds      float64
+	AvgSeconds       float64
+	Recovered        int
+}
+
+func scoreReport(r evalReport) evalScore {
+	row := summarize(r)
+	s := evalScore{Passed: row.Pass, Eligible: row.Tasks, PassRate: row.PassRatio, CostUSD: row.CostUSD, CostPerSuccess: row.CostPerSuccess, TauTotal: row.Tau, WallSeconds: row.Secs * float64(row.Tasks), Recovered: row.Recovered}
+	if row.Tasks > 0 {
+		s.AvgSeconds = row.Secs
+	}
+	if row.Pass > 0 {
+		s.TauPerSuccess = row.Tau / float64(row.Pass)
+	}
+	if r.Eligible > 0 {
+		s.Eligible = r.Eligible
+		s.PassRate = r.PassRate
+	}
+	if r.CostPerSuccessUSD > 0 {
+		s.CostPerSuccess = r.CostPerSuccessUSD
+	}
+	if r.TauTotal > 0 {
+		s.TauTotal = r.TauTotal
+		if s.Passed > 0 {
+			s.TauPerSuccess = s.TauTotal / float64(s.Passed)
+		}
+	}
+	if r.WallSeconds > 0 {
+		s.WallSeconds = r.WallSeconds
+		if s.Eligible > 0 {
+			s.AvgSeconds = s.WallSeconds / float64(s.Eligible)
+		}
+	}
+	return s
+}
+
+func cmdEvalCmp(args []string) error {
+	fs := flag.NewFlagSet("evalcmp", flag.ExitOnError)
+	maxPassDrop := fs.Float64("max-pass-drop", 0.0, "allowed pass-rate drop (e.g. 0.05 = 5pp)")
+	maxCostRise := fs.Float64("max-cost-rise", 0.25, "allowed $/success relative rise (0.25 = +25%)")
+	maxTauRise := fs.Float64("max-tau-rise", 0.25, "allowed tau/success relative rise (0.25 = +25%)")
+	_ = fs.Parse(args)
+	if fs.NArg() != 2 {
+		return fmt.Errorf("usage: gif evalcmp [-max-pass-drop 0.05] [-max-cost-rise 0.25] [-max-tau-rise 0.25] baseline.json candidate.json")
+	}
+	reps, err := loadReports(fs.Args())
+	if err != nil {
+		return err
+	}
+	if len(reps) != 2 {
+		return fmt.Errorf("expected 2 reports, got %d", len(reps))
+	}
+	base, cand := scoreReport(reps[0]), scoreReport(reps[1])
+	fmt.Println("baseline:", fs.Arg(0))
+	fmt.Println("candidate:", fs.Arg(1))
+	fmt.Printf("pass_rate:      %.1f%% (%d/%d) -> %.1f%% (%d/%d)  delta=%+.1fpp\n", base.PassRate*100, base.Passed, base.Eligible, cand.PassRate*100, cand.Passed, cand.Eligible, (cand.PassRate-base.PassRate)*100)
+	fmt.Printf("cost/success:   $%.4f -> $%.4f  delta=%+.4f\n", base.CostPerSuccess, cand.CostPerSuccess, cand.CostPerSuccess-base.CostPerSuccess)
+	fmt.Printf("tau/success:    %.0f -> %.0f  delta=%+.0f\n", base.TauPerSuccess, cand.TauPerSuccess, cand.TauPerSuccess-base.TauPerSuccess)
+	fmt.Printf("wall_seconds:   %.1fs -> %.1fs  delta=%+.1fs\n", base.WallSeconds, cand.WallSeconds, cand.WallSeconds-base.WallSeconds)
+	fmt.Printf("recovered:      %d -> %d\n", base.Recovered, cand.Recovered)
+
+	var fails []string
+	passDrop := base.PassRate - cand.PassRate
+	if passDrop > *maxPassDrop {
+		fails = append(fails, fmt.Sprintf("pass rate regressed by %.1fpp (max %.1fpp)", passDrop*100, *maxPassDrop*100))
+	}
+	if base.CostPerSuccess > 0 && cand.CostPerSuccess > 0 {
+		rise := (cand.CostPerSuccess - base.CostPerSuccess) / base.CostPerSuccess
+		if rise > *maxCostRise {
+			fails = append(fails, fmt.Sprintf("cost/success regressed by %.1f%% (max %.1f%%)", rise*100, *maxCostRise*100))
+		}
+	}
+	if base.TauPerSuccess > 0 && cand.TauPerSuccess > 0 {
+		rise := (cand.TauPerSuccess - base.TauPerSuccess) / base.TauPerSuccess
+		if rise > *maxTauRise {
+			fails = append(fails, fmt.Sprintf("tau/success regressed by %.1f%% (max %.1f%%)", rise*100, *maxTauRise*100))
+		}
+	}
+	if len(fails) > 0 {
+		fmt.Println("VERDICT: FAIL")
+		for _, f := range fails {
+			fmt.Println("- " + f)
+		}
+		return fmt.Errorf("eval regression: %s", strings.Join(fails, "; "))
+	}
+	fmt.Println("VERDICT: PASS")
+	return nil
+}
+
 func cmdEvalTable(args []string) error {
 	fs := flag.NewFlagSet("evaltable", flag.ExitOnError)
 	outPath := fs.String("o", "", "write the table to this file instead of stdout")

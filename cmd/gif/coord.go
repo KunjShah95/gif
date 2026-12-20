@@ -20,7 +20,9 @@ import (
 )
 
 var coordToolNames = map[string]bool{"task": true, "fan_out": true, "task_create": true, "task_list": true, "task_report": true,
-	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true, "task_message": true}
+	"task_cancel": true, "task_retry": true, "task_review": true, "task_apply": true, "task_message": true,
+	"msg_send": true, "msg_inbox": true, "task_summary": true,
+	"task_claim": true, "task_claims": true, "task_release_claims": true, "task_conflicts": true}
 
 func objSchema(props string, required ...string) json.RawMessage {
 	req, _ := json.Marshal(required)
@@ -39,31 +41,40 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 	}
 	isoProp := `,"isolate":{"type":"boolean","description":"run in its own git worktree so parallel tasks cannot clobber each other; its changes come back as a patch you merge with task_apply"}`
 	budgetProp := `,"max_turns":{"type":"integer","description":"per-task turn budget; cumulative across retries (omit/0 = coordinator default). Exceeding it ends the task partial, not failed"},"max_usd":{"type":"number","description":"per-task USD budget; cumulative across retries (omit/0 = coordinator default)"}`
+	graphProp := `,"group":{"type":"string","description":"team/group label for routing and reporting"},"depends_on":{"type":"array","items":{"type":"string"},"description":"task IDs that must finish (done) before this task starts"},"parent_id":{"type":"string","description":"parent task ID (for hierarchical orchestration)"}`
 	s := []llm.ToolSchema{{
 		Name: "task",
 		Description: "Delegate a self-contained subtask to an isolated sub-agent and wait for its report. The sub-agent starts with a fresh context (it cannot see this conversation), so the brief must contain everything it needs. " +
 			"Use it for broad exploration, independent investigations or work whose transcript you do not need in your own context." + agentDesc,
-		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "brief"),
+		Parameters: objSchema(`"brief":{"type":"string","description":"complete instructions + expected report format"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp+graphProp, "brief"),
 	}, {
 		Name:        "fan_out",
-		Description: "Run the same brief over N inputs in parallel (bounded by the task queue: at most 3 run at once) and return the merged reports in INPUT order. Use brief_template with a {} placeholder per input, e.g. \"Compare {} against the current interface\". For mutating work pass isolate:true so the parallel sessions cannot clobber each other." + agentDesc,
-		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"},"wait_seconds":{"type":"integer","description":"optional overall wait budget for the whole fan-out; on timeout siblings are cancelled and finished reports are returned merged with failure notes"}`+agentProp+isoProp+budgetProp, "inputs"),
+		Description: "Run the same brief over N inputs in parallel (bounded by task queue/limits) and return the merged reports in INPUT order. Use brief_template with a {} placeholder per input. For mutating work pass isolate:true so parallel sessions cannot clobber each other." + agentDesc,
+		Parameters:  objSchema(`"brief_template":{"type":"string"},"brief":{"type":"string"},"inputs":{"type":"array","items":{"type":"string"}},"title":{"type":"string"},"wait_seconds":{"type":"integer","description":"optional overall wait budget for the whole fan-out; on timeout siblings are cancelled and finished reports are returned merged with failure notes"}`+agentProp+isoProp+budgetProp+graphProp, "inputs"),
 	}}
 	if !async {
 		return s
 	}
 	return append(s,
-		llm.ToolSchema{Name: "task_create", Description: "Start a task session in the background (FIFO queue, ≤3 run at once, ≤20 queued) and return its id immediately. Continue working; check with task_list / task_report.",
-			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp, "brief")},
+		llm.ToolSchema{Name: "task_create", Description: "Start a task session in the background (FIFO queue, bounded by limits) and return its id immediately. Continue working; check with task_list / task_report.",
+			Parameters: objSchema(`"brief":{"type":"string"},"title":{"type":"string"}`+agentProp+isoProp+budgetProp+graphProp, "brief")},
 		llm.ToolSchema{Name: "task_list", Description: "Show the task ledger (id, status, title) and any finished reports not yet delivered.", Parameters: objSchema(``)},
+		llm.ToolSchema{Name: "task_summary", Description: "Show a compact swarm summary (counts by status/group, budget, limits) for large numbers of tasks.", Parameters: objSchema(``)},
 		llm.ToolSchema{Name: "task_report", Description: "Get a task's report (waits up to wait_seconds if it is still running).",
 			Parameters: objSchema(`"id":{"type":"string"},"wait_seconds":{"type":"integer"}`, "id")},
 		llm.ToolSchema{Name: "task_cancel", Description: "Cancel one queued or running task; others are untouched.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_retry", Description: "Re-queue a failed, cancelled, interrupted or partial task; it resumes from its saved transcript with its prior context. Pass max_turns/max_usd for a fresh allowance (resets that budget's spent counter); omit to keep the cumulative budget.", Parameters: objSchema(`"id":{"type":"string"},"max_turns":{"type":"integer"},"max_usd":{"type":"number"}`, "id")},
-		llm.ToolSchema{Name: "task_apply", Description: "Merge a finished isolated task's patch into the workspace. It is checked first: on a conflict nothing is changed and the conflicting paths are reported.",
-			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
+		llm.ToolSchema{Name: "task_apply", Description: "Merge a finished isolated task's patch into the workspace. It is checked first; on a conflict nothing is changed. Fails if other unapplied isolated patches overlap unless force=true.",
+			Parameters: objSchema(`"id":{"type":"string"},"force":{"type":"boolean"}`, "id")},
 		llm.ToolSchema{Name: "task_message", Description: "Send a steering message to ONE queued or running task (e.g. correct its approach or narrow its scope); it reads it before its next step. Other tasks are untouched.",
 			Parameters: objSchema(`"id":{"type":"string"},"message":{"type":"string"}`, "id", "message")},
+		llm.ToolSchema{Name: "msg_send", Description: "Send a typed message to a task, a group (group:<name>), or all queued/running tasks. Use for peer/coordination messages; prefer targeted messages over broadcast. Messages are delivered into the recipient's next-turn inbox.",
+			Parameters: objSchema(`"to":{"type":"string","description":"task id, group:<name>, or all"},"message":{"type":"string"},"topic":{"type":"string","description":"e.g. steer, info, question, answer, claim, artifact"},"kind":{"type":"string","description":"direct|broadcast|request|reply"},"from":{"type":"string","description":"sender id (default coordinator)"}`, "to", "message")},
+		llm.ToolSchema{Name: "msg_inbox", Description: "Read recent coordination messages (optionally filtered by target).", Parameters: objSchema(`"to":{"type":"string"},"limit":{"type":"integer"}`)},
+		llm.ToolSchema{Name: "task_claim", Description: "Claim file paths/prefixes for a task/owner to reduce write conflicts (advisory lock). Returns conflicts with existing claims.", Parameters: objSchema(`"owner":{"type":"string","description":"owner id/name (defaults to task id)"},"task_id":{"type":"string"},"group":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}`, "paths")},
+		llm.ToolSchema{Name: "task_claims", Description: "List active path claims (advisory ownership locks).", Parameters: objSchema(``)},
+		llm.ToolSchema{Name: "task_release_claims", Description: "Release claims by owner, task id, or claim id.", Parameters: objSchema(`"owner":{"type":"string"}`, "owner")},
+		llm.ToolSchema{Name: "task_conflicts", Description: "Show unapplied patch overlaps and claim conflicts for a task.", Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 		llm.ToolSchema{Name: "task_review", Description: "Dispatch an independent reviewer for a finished task: a fresh session checks the claimed work against the workspace and answers PASS or FAIL. You decide whether the task is closed.",
 			Parameters: objSchema(`"id":{"type":"string"}`, "id")},
 	)
@@ -73,7 +84,11 @@ func coordSchemas(async bool, agents []project.Agent) []llm.ToolSchema {
 // sub-agent) always, and the async task_* family when async is true. Task
 // sessions are plain runAgent calls with fresh history, depth+1 (so they
 // cannot delegate further) and the ledger in their system prompt.
-func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bool, base agent.ToolFunc) ([]llm.ToolSchema, agent.ToolFunc, string, error) {
+func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bool, base agent.ToolFunc) ([]llm.ToolSchema, agent.ToolFunc, string, *coord.Manager, error) {
+	return attachCoordWithManager(ctx, cfg, client, async, base, nil)
+}
+
+func attachCoordWithManager(ctx context.Context, cfg runConfig, client llm.Client, async bool, base agent.ToolFunc, existing *coord.Manager) ([]llm.ToolSchema, agent.ToolFunc, string, *coord.Manager, error) {
 	home, _ := os.UserHomeDir()
 	agents, awarns := project.LoadAgents(cfg.root, home)
 	for _, w := range awarns {
@@ -133,6 +148,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			cfg.telCollector.LinkChildRun(runID, cfg.runID)
 		}
 		c.runID, c.depth, c.history, c.images = runID, cfg.depth+1, hist, nil
+		c.coordMgr = mgr
 		parentHook := cfg.eventHook
 		c.inbox = func() []string { return mgr.TakeMessages(t.ID) }
 		c.eventHook = func(kind string, p map[string]any) {
@@ -291,13 +307,46 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 	}
 
 	var err error
-	statePath := ""
-	if async {
-		statePath = filepath.Join(cfg.root, ".gif", "coord", "tasks.json")
-	}
-	mgr, err = coord.New(ctx, statePath, coord.DefaultParallel, runner)
-	if err != nil {
-		return nil, base, "", err
+	if existing != nil {
+		mgr = existing
+	} else {
+		statePath := ""
+		if async {
+			statePath = filepath.Join(cfg.root, ".gif", "coord", "tasks.json")
+		}
+		limits := coord.DefaultLimits()
+		limits.MaxParallel = coord.DefaultParallel
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_PARALLEL")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxParallel)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_QUEUED")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxQueued)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_PARALLEL_PER_GROUP")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxParallelPerGrp)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_FANOUT")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxFanout)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_DEPTH")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxDepth)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_INBOX")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxInbox)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_MAX_BROADCAST")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.MaxBroadcast)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_GLOBAL_MAX_TURNS")); v != "" {
+			fmt.Sscanf(v, "%d", &limits.GlobalMaxTurns)
+		}
+		if v := strings.TrimSpace(os.Getenv("GIF_COORD_GLOBAL_MAX_USD")); v != "" {
+			fmt.Sscanf(v, "%f", &limits.GlobalMaxUSD)
+		}
+		mgr, err = coord.NewWithLimits(ctx, statePath, limits, runner)
+		if err != nil {
+			return nil, base, "", nil, err
+		}
 	}
 	extra := ""
 	if len(agents) > 0 {
@@ -327,6 +376,18 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 			WaitSeconds             int      `json:"wait_seconds"`
 			MaxTurns                *int     `json:"max_turns"`
 			MaxUSD                  *float64 `json:"max_usd"`
+			Group                   string   `json:"group"`
+			DependsOn               []string `json:"depends_on"`
+			ParentID                string   `json:"parent_id"`
+			To                      string   `json:"to"`
+			Topic                   string   `json:"topic"`
+			Kind                    string   `json:"kind"`
+			From                    string   `json:"from"`
+			Limit                   int      `json:"limit"`
+			Owner                   string   `json:"owner"`
+			TaskID                  string   `json:"task_id"`
+			Paths                   []string `json:"paths"`
+			Force                   bool     `json:"force"`
 		}
 		_ = json.Unmarshal(call.Args, &a)
 		budget := coord.Budget{}
@@ -339,6 +400,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		if budget.MaxTurns < 0 || budget.MaxUSD < 0 {
 			return "", fmt.Errorf("max_turns and max_usd must be >= 0")
 		}
+		spec := coord.TaskSpec{Title: a.Title, Brief: a.Brief, Agent: a.Agent, Isolate: a.Isolate, Budget: budget, Group: a.Group, DependsOn: a.DependsOn, ParentID: a.ParentID}
 		switch call.Name {
 		case "task":
 			if a.Agent != "" {
@@ -346,7 +408,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateBudget(a.Title, a.Brief, a.Agent, a.Isolate, budget)
+			t, err := mgr.CreateSpec(spec)
 			if err != nil {
 				return "", err
 			}
@@ -378,8 +440,9 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					queued++
 				}
 			}
-			if len(a.Inputs) > coord.MaxQueued-queued {
-				return "", fmt.Errorf("fan_out of %d exceeds the queue (max %d queued, %d already queued)", len(a.Inputs), coord.MaxQueued, queued)
+			maxQueued := mgr.Limits().MaxQueued
+			if len(a.Inputs) > maxQueued-queued {
+				return "", fmt.Errorf("fan_out of %d exceeds the queue (max %d queued, %d already queued)", len(a.Inputs), maxQueued, queued)
 			}
 			baseTitle := a.Title
 			if baseTitle == "" {
@@ -392,7 +455,10 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					brief = template + "\n\nInput:\n" + in
 				}
 				title := fmt.Sprintf("%s [%d/%d]", baseTitle, i+1, len(a.Inputs))
-				t, err := mgr.CreateBudget(title, brief, a.Agent, a.Isolate, budget)
+				child := spec
+				child.Title = title
+				child.Brief = brief
+				t, err := mgr.CreateSpec(child)
 				if err != nil {
 					return "", err
 				}
@@ -451,11 +517,17 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 					return "", fmt.Errorf("unknown subagent %q", a.Agent)
 				}
 			}
-			t, err := mgr.CreateBudget(a.Title, a.Brief, a.Agent, a.Isolate, budget)
+			t, err := mgr.CreateSpec(spec)
 			if err != nil {
 				return "", err
 			}
 			msg := fmt.Sprintf("started %s (%s). Continue; use task_report to collect it.", t.ID, t.Status)
+			if t.Group != "" {
+				msg += fmt.Sprintf(" group=%s.", t.Group)
+			}
+			if len(t.DependsOn) > 0 {
+				msg += fmt.Sprintf(" depends_on=%s.", strings.Join(t.DependsOn, ","))
+			}
 			if budget.MaxTurns > 0 {
 				msg += fmt.Sprintf(" max_turns=%d.", budget.MaxTurns)
 			}
@@ -469,6 +541,12 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				out = "no tasks"
 			}
 			out += "\n" + mgr.BudgetSummary()
+			if p := mgr.Pending(); len(p) > 0 {
+				out += "\n" + coord.MergeReports(p)
+			}
+			return out, nil
+		case "task_summary":
+			out := mgr.Summary()
 			if p := mgr.Pending(); len(p) > 0 {
 				out += "\n" + coord.MergeReports(p)
 			}
@@ -510,8 +588,80 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 				return "", err
 			}
 			return "queued message for " + a.ID + "; it reads it before its next step", nil
+		case "msg_send":
+			msg, err := mgr.SendMessage(coord.Message{From: a.From, To: a.To, Topic: a.Topic, Kind: a.Kind, Body: a.Message})
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("sent %s to %s (%s)", msg.ID, msg.To, msg.Topic), nil
+		case "msg_inbox":
+			msgs := mgr.Messages(a.To, a.Limit)
+			if len(msgs) == 0 {
+				return "no messages", nil
+			}
+			var b strings.Builder
+			for _, msg := range msgs {
+				fmt.Fprintf(&b, "[%s] %s -> %s (%s): %s\n", msg.ID, msg.From, msg.To, msg.Topic, msg.Body)
+			}
+			return strings.TrimSpace(b.String()), nil
+		case "task_claim":
+			owner := a.Owner
+			if owner == "" {
+				owner = a.TaskID
+			}
+			if owner == "" {
+				owner = "coordinator"
+			}
+			added, conflicts, err := mgr.ClaimPaths(a.TaskID, owner, a.Group, a.Paths)
+			if err != nil {
+				return "", err
+			}
+			var out strings.Builder
+			fmt.Fprintf(&out, "claimed %d path(s) for %s", len(added), owner)
+			for _, c := range conflicts {
+				fmt.Fprintf(&out, "\nconflict: %s", c)
+			}
+			return out.String(), nil
+		case "task_claims":
+			claims := mgr.Claims()
+			if len(claims) == 0 {
+				return "no claims", nil
+			}
+			var out strings.Builder
+			for _, c := range claims {
+				fmt.Fprintf(&out, "%s owner=%s task=%s path=%s group=%s\n", c.ID, c.Owner, c.TaskID, c.Path, c.Group)
+			}
+			return strings.TrimSpace(out.String()), nil
+		case "task_release_claims":
+			owner := a.Owner
+			if owner == "" {
+				owner = a.TaskID
+			}
+			if owner == "" {
+				owner = a.ID
+			}
+			if owner == "" {
+				return "", fmt.Errorf("owner, task_id, or id required")
+			}
+			n := mgr.ReleaseClaims(owner)
+			return fmt.Sprintf("released %d claim(s) for %s", n, owner), nil
 		case "task_apply":
-			return applyTaskPatch(mgr, cfg.root, a.ID)
+			return applyTaskPatch(mgr, cfg.root, a.ID, a.Force)
+		case "task_conflicts":
+			overlaps := mgr.PatchConflicts(a.ID)
+			t, _ := mgr.Get(a.ID)
+			claimConf := mgr.ClaimConflicts(a.ID, a.ID, t.Files)
+			if len(overlaps) == 0 && len(claimConf) == 0 {
+				return "no conflicts", nil
+			}
+			var b strings.Builder
+			for _, o := range overlaps {
+				fmt.Fprintf(&b, "patch overlap: %s\n", o)
+			}
+			for _, c := range claimConf {
+				fmt.Fprintf(&b, "claim conflict: %s\n", c)
+			}
+			return strings.TrimSpace(b.String()), nil
 		case "task_review":
 			t, ok := mgr.Get(a.ID)
 			if !ok || (t.Status != coord.Done && t.Status != coord.Partial) {
@@ -525,7 +675,7 @@ func attachCoord(ctx context.Context, cfg runConfig, client llm.Client, async bo
 		}
 		return "", fmt.Errorf("unknown task tool %s", call.Name)
 	}
-	return coordSchemas(async, agents), exec, extra, nil
+	return coordSchemas(async, agents), exec, extra, mgr, nil
 }
 
 // reusableWorktree reports whether a recorded isolated worktree still exists
@@ -572,7 +722,9 @@ func secs(n int) time.Duration {
 
 // applyTaskPatch merges an isolated task's patch into the workspace. The patch
 // is checked first; on any conflict nothing is modified.
-func applyTaskPatch(mgr *coord.Manager, root, id string) (string, error) {
+func applyTaskPatch(mgr *coord.Manager, root, id string, force bool) (string, error) {
+	unlock := mgr.BeginMerge()
+	defer unlock()
 	t, ok := mgr.Get(id)
 	if !ok {
 		return "", fmt.Errorf("no task %s", id)
@@ -589,6 +741,18 @@ func applyTaskPatch(mgr *coord.Manager, root, id string) (string, error) {
 	case strings.Contains(t.Patch, "[diff truncated]"):
 		return "", fmt.Errorf("task %s's patch exceeded the size cap; merge it by hand", id)
 	}
+	overlaps := mgr.PatchConflicts(id)
+	if len(overlaps) > 0 && !force {
+		return "", fmt.Errorf("task %s overlaps with other unapplied patch(es): %s (apply in order or pass force=true)", id, strings.Join(overlaps, "; "))
+	}
+	conflicts := mgr.ClaimConflicts(t.ID, t.ID, t.Files)
+	note := ""
+	for _, o := range overlaps {
+		note += "\n[patch overlap] " + o
+	}
+	for _, c := range conflicts {
+		note += "\n[claim conflict] " + c
+	}
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
 		cmd.Stdin = strings.NewReader(t.Patch + "\n")
@@ -604,5 +768,5 @@ func applyTaskPatch(mgr *coord.Manager, root, id string) (string, error) {
 		return "", fmt.Errorf("apply %s: %v: %s", id, err, out)
 	}
 	mgr.MarkApplied(id)
-	return fmt.Sprintf("applied %s: %d file(s): %s", id, len(t.Files), strings.Join(t.Files, ", ")), nil
+	return fmt.Sprintf("applied %s: %d file(s): %s%s", id, len(t.Files), strings.Join(t.Files, ", "), note), nil
 }

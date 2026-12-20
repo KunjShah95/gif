@@ -1,10 +1,3 @@
-// Package coord is the attention layer from the MiniMax Code report (§4): a
-// coordinator model delegates work to isolated task sessions instead of
-// carrying every sub-conversation in its own context. Each task runs with a
-// fresh history, so the coordinator only sees a bounded <task-report>; a
-// small ledger keeps all tasks visible; a FIFO queue bounds concurrency;
-// state is persisted so a restart recovers without losing or double-
-// delivering reports.
 package coord
 
 import (
@@ -19,6 +12,17 @@ import (
 	"sync"
 	"time"
 )
+
+// Package coord is the attention layer: a coordinator delegates work to isolated
+// task sessions instead of carrying every sub-conversation in its own context.
+// Each task runs with fresh history, so the coordinator only sees a bounded
+// <task-report>. State is persisted so a restart recovers without losing or
+// double-delivering reports.
+//
+// The design scales from a single coordinator + a few workers to a small swarm
+// (10-100 task units) by combining: configurable concurrency/queue limits, a
+// task graph (dependencies/groups), and a typed mailbox (direct/team/broadcast)
+// so agents can coordinate without dumping full transcripts into each other.
 
 type Status string
 
@@ -61,6 +65,11 @@ type Task struct {
 	Progress   Progress  `json:"progress,omitempty"`
 	Created    time.Time `json:"created"`
 	Finished   time.Time `json:"finished,omitempty"`
+
+	// Graph / coordination metadata (optional; zero value preserves old behavior).
+	ParentID  string   `json:"parent_id,omitempty"` // who spawned this task ("" = root/coordinator)
+	Group     string   `json:"group,omitempty"`     // team/group label for routing and limits
+	DependsOn []string `json:"depends_on,omitempty"`
 }
 
 // Progress is a running task's live state, shown in the ledger.
@@ -82,6 +91,70 @@ func (b Budget) validate() error {
 		return fmt.Errorf("task budgets must be >= 0 (got max_turns=%d max_usd=%.4f)", b.MaxTurns, b.MaxUSD)
 	}
 	return nil
+}
+
+// Limits bounds the coordinator. Zero values fall back to defaults.
+type Limits struct {
+	MaxParallel       int     // max running tasks globally
+	MaxQueued         int     // max queued (not running) tasks
+	MaxParallelPerGrp int     // max running tasks per group (0 = no per-group cap)
+	MaxFanout         int     // max active children per parent (0 = no cap)
+	MaxDepth          int     // max delegation depth (0 = no cap; 1 means root can spawn, children cannot)
+	GlobalMaxUSD      float64 // total USD across all tasks (0 = off)
+	GlobalMaxTurns    int     // total turns across all tasks (0 = off)
+	MaxInbox          int     // max undelivered messages per recipient (0 = default)
+	MaxBroadcast      int     // max recipients for a broadcast (0 = default)
+}
+
+const (
+	DefaultMaxParallel  = 3
+	DefaultMaxQueued    = 20
+	DefaultMaxInbox     = 200
+	DefaultMaxBroadcast = 200
+)
+
+func DefaultLimits() Limits {
+	return Limits{MaxParallel: DefaultMaxParallel, MaxQueued: DefaultMaxQueued, MaxInbox: DefaultMaxInbox, MaxBroadcast: DefaultMaxBroadcast}
+}
+
+func (l Limits) withDefaults() Limits {
+	d := DefaultLimits()
+	if l.MaxParallel <= 0 {
+		l.MaxParallel = d.MaxParallel
+	}
+	if l.MaxQueued <= 0 {
+		l.MaxQueued = d.MaxQueued
+	}
+	if l.MaxInbox <= 0 {
+		l.MaxInbox = d.MaxInbox
+	}
+	if l.MaxBroadcast <= 0 {
+		l.MaxBroadcast = d.MaxBroadcast
+	}
+	return l
+}
+
+// Message is a typed coordination message between agents (or coordinator/root).
+// It is persisted so restarts don't silently drop steering/state.
+type Message struct {
+	ID      string    `json:"id"`
+	From    string    `json:"from,omitempty"`  // task ID or "coordinator"/"root"
+	To      string    `json:"to"`              // task ID, "all", or "group:<name>"
+	Topic   string    `json:"topic,omitempty"` // e.g. steer, info, question, answer, claim, artifact
+	Kind    string    `json:"kind,omitempty"`  // direct|broadcast|request|reply
+	ReplyTo string    `json:"reply_to,omitempty"`
+	Body    string    `json:"body"`
+	Created time.Time `json:"created"`
+}
+
+// Claim is an advisory ownership lock on a path/prefix to reduce write conflicts.
+type Claim struct {
+	ID      string    `json:"id"`
+	TaskID  string    `json:"task_id,omitempty"`
+	Owner   string    `json:"owner,omitempty"` // freeform (agent/task/group)
+	Path    string    `json:"path"`            // file path or prefix
+	Group   string    `json:"group,omitempty"`
+	Created time.Time `json:"created"`
 }
 
 // ErrPartial marks a task that stopped early on a budget (or similar ceiling)
@@ -113,37 +186,71 @@ func PartialReason(err error) (string, bool) {
 type Runner func(ctx context.Context, t Task) (string, error)
 
 const (
-	MaxQueued       = 20
-	DefaultParallel = 3
+	MaxQueued       = 20 // kept for backward compat; prefer Limits.MaxQueued
+	DefaultParallel = 3  // kept for backward compat; prefer Limits.MaxParallel
 	reportHead      = 1800
 	reportTail      = 900
 )
 
 // Manager owns the task table.
 type Manager struct {
-	mu       sync.Mutex
-	path     string
-	tasks    []*Task
-	next     int
-	parallel int
-	run      Runner
-	cancels  map[string]context.CancelFunc
-	inbox    map[string][]string
-	wg       sync.WaitGroup
-	ctx      context.Context
+	mu        sync.Mutex
+	path      string
+	tasks     []*Task
+	next      int
+	nextMsg   int
+	nextClaim int
+	limits    Limits
+	run       Runner
+	cancels   map[string]context.CancelFunc
+	inbox     map[string][]string // compat: flattened steering text per task
+	messages  []Message           // typed message log (persisted)
+	claims    []Claim
+	mergeMu   sync.Mutex // serializes patch-apply operations (merge queue)
+	wg        sync.WaitGroup
+	ctx       context.Context
+}
+
+type persistedState struct {
+	Tasks     []*Task   `json:"tasks"`
+	Messages  []Message `json:"messages,omitempty"`
+	Claims    []Claim   `json:"claims,omitempty"`
+	Next      int       `json:"next,omitempty"`
+	NextMsg   int       `json:"next_msg,omitempty"`
+	NextClaim int       `json:"next_claim,omitempty"`
 }
 
 // New loads persisted state (if path != "") and recovers: tasks that were
 // running when the process died become `interrupted`, never silently lost.
 func New(ctx context.Context, path string, parallel int, run Runner) (*Manager, error) {
-	if parallel <= 0 {
-		parallel = DefaultParallel
+	l := DefaultLimits()
+	if parallel > 0 {
+		l.MaxParallel = parallel
 	}
-	m := &Manager{path: path, parallel: parallel, run: run, cancels: map[string]context.CancelFunc{}, inbox: map[string][]string{}, ctx: ctx}
+	return NewWithLimits(ctx, path, l, run)
+}
+
+// NewWithLimits is New with explicit scaling limits.
+func NewWithLimits(ctx context.Context, path string, limits Limits, run Runner) (*Manager, error) {
+	limits = limits.withDefaults()
+	m := &Manager{path: path, limits: limits, run: run, cancels: map[string]context.CancelFunc{}, inbox: map[string][]string{}, ctx: ctx}
 	if path != "" {
-		if data, err := os.ReadFile(path); err == nil {
-			if err := json.Unmarshal(data, &m.tasks); err != nil {
-				return nil, fmt.Errorf("coord state %s: %w", path, err)
+		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+			// Backward compat: old state was a bare []*Task array.
+			var tasks []*Task
+			if err := json.Unmarshal(data, &tasks); err == nil {
+				m.tasks = tasks
+			} else {
+				var st persistedState
+				if err := json.Unmarshal(data, &st); err != nil {
+					return nil, fmt.Errorf("coord state %s: %w", path, err)
+				}
+				m.tasks = st.Tasks
+				m.messages = st.Messages
+				m.claims = st.Claims
+				m.next = st.Next
+				m.nextMsg = st.NextMsg
+				m.nextClaim = st.NextClaim
 			}
 			for _, t := range m.tasks {
 				if t.Status == Running || t.Status == Queued {
@@ -157,6 +264,13 @@ func New(ctx context.Context, path string, parallel int, run Runner) (*Manager, 
 					m.next = n
 				}
 			}
+			for _, msg := range m.messages {
+				var n int
+				fmt.Sscanf(msg.ID, "m%d", &n)
+				if n > m.nextMsg {
+					m.nextMsg = n
+				}
+			}
 		}
 	}
 	return m, nil
@@ -166,7 +280,8 @@ func (m *Manager) saveLocked() {
 	if m.path == "" {
 		return
 	}
-	data, _ := json.MarshalIndent(m.tasks, "", " ")
+	st := persistedState{Tasks: m.tasks, Messages: m.messages, Claims: m.claims, Next: m.next, NextMsg: m.nextMsg, NextClaim: m.nextClaim}
+	data, _ := json.MarshalIndent(st, "", " ")
 	_ = os.MkdirAll(filepath.Dir(m.path), 0o755)
 	tmp := m.path + ".tmp"
 	if os.WriteFile(tmp, data, 0o644) == nil {
@@ -184,7 +299,51 @@ func (m *Manager) countLocked(s Status) int {
 	return n
 }
 
-// Create enqueues a task. It fails when 20 tasks are already waiting.
+func (m *Manager) countRunningInGroupLocked(group string) int {
+	if group == "" {
+		return 0
+	}
+	n := 0
+	for _, t := range m.tasks {
+		if t.Status == Running && t.Group == group {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) activeChildrenLocked(parentID string) int {
+	n := 0
+	for _, t := range m.tasks {
+		if t.ParentID == parentID && (t.Status == Queued || t.Status == Running) {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) depsSatisfiedLocked(t *Task) (ready bool, blockReason string) {
+	if len(t.DependsOn) == 0 {
+		return true, ""
+	}
+	for _, dep := range t.DependsOn {
+		d := m.byIDLocked(dep)
+		if d == nil {
+			return false, fmt.Sprintf("dependency %s not found", dep)
+		}
+		switch d.Status {
+		case Done:
+			continue
+		case Failed, Cancelled, Interrupted, Partial:
+			return false, fmt.Sprintf("dependency %s is %s", dep, d.Status)
+		default: // queued/running
+			return false, ""
+		}
+	}
+	return true, ""
+}
+
+// Create enqueues a task. It fails when the queue is full.
 func (m *Manager) Create(title, brief string) (Task, error) { return m.CreateAgent(title, brief, "") }
 
 // CreateAgent is Create for a named subagent.
@@ -201,26 +360,87 @@ func (m *Manager) CreateOpts(title, brief, agent string, isolate bool) (Task, er
 // CreateBudget is CreateOpts with a per-task budget (max_turns / max_usd).
 // Budgets are cumulative across retries unless a retry supplies a new limit.
 func (m *Manager) CreateBudget(title, brief, agent string, isolate bool, b Budget) (Task, error) {
-	if err := b.validate(); err != nil {
+	return m.CreateSpec(TaskSpec{Title: title, Brief: brief, Agent: agent, Isolate: isolate, Budget: b})
+}
+
+// TaskSpec describes a task to create.
+type TaskSpec struct {
+	Title     string
+	Brief     string
+	Agent     string
+	Isolate   bool
+	Budget    Budget
+	ParentID  string
+	Group     string
+	DependsOn []string
+}
+
+// CreateSpec enqueues a task with full coordination metadata.
+func (m *Manager) CreateSpec(spec TaskSpec) (Task, error) {
+	if err := spec.Budget.validate(); err != nil {
 		return Task{}, err
 	}
-	if strings.TrimSpace(brief) == "" {
+	if strings.TrimSpace(spec.Brief) == "" {
 		return Task{}, fmt.Errorf("task needs a brief: a self-contained description (the task session cannot see your conversation)")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.countLocked(Queued) >= MaxQueued {
-		return Task{}, fmt.Errorf("queue is full (%d waiting); wait for tasks to finish or cancel some", MaxQueued)
+	if m.countLocked(Queued) >= m.limits.MaxQueued {
+		return Task{}, fmt.Errorf("queue is full (%d waiting); wait for tasks to finish or cancel some", m.limits.MaxQueued)
+	}
+	if spec.ParentID != "" && m.byIDLocked(spec.ParentID) == nil {
+		return Task{}, fmt.Errorf("parent task %s not found", spec.ParentID)
+	}
+	if m.limits.MaxFanout > 0 && spec.ParentID != "" && m.activeChildrenLocked(spec.ParentID) >= m.limits.MaxFanout {
+		return Task{}, fmt.Errorf("parent %s already has %d active children (max_fanout=%d)", spec.ParentID, m.activeChildrenLocked(spec.ParentID), m.limits.MaxFanout)
+	}
+	if m.limits.MaxDepth > 0 && spec.ParentID != "" {
+		depth := m.depthLocked(spec.ParentID) + 1
+		if depth > m.limits.MaxDepth {
+			return Task{}, fmt.Errorf("delegation depth %d exceeds max_depth=%d", depth, m.limits.MaxDepth)
+		}
+	}
+	// Validate deps exist.
+	for _, dep := range spec.DependsOn {
+		if m.byIDLocked(dep) == nil {
+			return Task{}, fmt.Errorf("dependency %s not found", dep)
+		}
 	}
 	m.next++
+	title := spec.Title
 	if title == "" {
-		title = firstWords(brief, 8)
+		title = firstWords(spec.Brief, 8)
 	}
-	t := &Task{ID: fmt.Sprintf("t%d", m.next), Title: title, Brief: brief, Agent: agent, Isolate: isolate, MaxTurns: b.MaxTurns, MaxUSD: b.MaxUSD, Status: Queued, Created: time.Now()}
+	t := &Task{
+		ID: spec.nextID(m.next), Title: title, Brief: spec.Brief, Agent: spec.Agent, Isolate: spec.Isolate,
+		MaxTurns: spec.Budget.MaxTurns, MaxUSD: spec.Budget.MaxUSD, Status: Queued, Created: time.Now(),
+		ParentID: spec.ParentID, Group: spec.Group, DependsOn: append([]string(nil), spec.DependsOn...),
+	}
+	// keep deterministic IDs as tN (spec.nextID just returns tN today)
+	_ = spec
+	t.ID = fmt.Sprintf("t%d", m.next)
 	m.tasks = append(m.tasks, t)
 	m.saveLocked()
 	m.pumpLocked()
 	return *t, nil
+}
+
+func (TaskSpec) nextID(n int) string { return fmt.Sprintf("t%d", n) }
+
+func (m *Manager) depthLocked(id string) int {
+	depth := 0
+	for id != "" {
+		t := m.byIDLocked(id)
+		if t == nil || t.ParentID == "" {
+			break
+		}
+		depth++
+		id = t.ParentID
+		if depth > 1000 {
+			break
+		}
+	}
+	return depth
 }
 
 func firstWords(s string, n int) string {
@@ -234,10 +454,33 @@ func firstWords(s string, n int) string {
 // pumpLocked starts queued tasks (FIFO) up to the concurrency limit.
 func (m *Manager) pumpLocked() {
 	for _, t := range m.tasks {
-		if m.countLocked(Running) >= m.parallel {
+		if m.countLocked(Running) >= m.limits.MaxParallel {
 			return
 		}
 		if t.Status != Queued {
+			continue
+		}
+		ready, blockReason := m.depsSatisfiedLocked(t)
+		if !ready {
+			if blockReason != "" {
+				// Dependency can never be satisfied: fail fast with an explicit reason.
+				t.Status, t.Error, t.Finished = Failed, blockReason, time.Now()
+				m.saveLocked()
+			}
+			continue
+		}
+		if m.limits.MaxParallelPerGrp > 0 && t.Group != "" && m.countRunningInGroupLocked(t.Group) >= m.limits.MaxParallelPerGrp {
+			continue
+		}
+		// Global budget guard: if already exhausted, fail queued tasks deterministically.
+		if m.limits.GlobalMaxTurns > 0 && m.totalSpentTurnsLocked() >= m.limits.GlobalMaxTurns {
+			t.Status, t.Error, t.Finished = Failed, fmt.Sprintf("global turn budget exhausted (%d/%d)", m.totalSpentTurnsLocked(), m.limits.GlobalMaxTurns), time.Now()
+			m.saveLocked()
+			continue
+		}
+		if m.limits.GlobalMaxUSD > 0 && m.totalSpentUSDLocked() >= m.limits.GlobalMaxUSD {
+			t.Status, t.Error, t.Finished = Failed, fmt.Sprintf("global USD budget exhausted ($%.4f/$%.4f)", m.totalSpentUSDLocked(), m.limits.GlobalMaxUSD), time.Now()
+			m.saveLocked()
 			continue
 		}
 		t.Status = Running
@@ -254,6 +497,7 @@ func (m *Manager) pumpLocked() {
 			delete(m.cancels, snap.ID)
 			cur := m.byIDLocked(snap.ID)
 			if cur == nil || cur.Status == Cancelled {
+				m.pumpLocked()
 				return
 			}
 			cur.Finished = time.Now()
@@ -407,7 +651,7 @@ func FormatReport(t Task) string {
 		body = strings.TrimSpace(body + "\n" + s)
 	}
 	if len(body) > reportHead+reportTail {
-		body = body[:reportHead] + fmt.Sprintf("\n…[%d chars omitted]…\n", len(body)-reportHead-reportTail) + body[len(body)-reportTail:]
+		body = body[:reportHead] + fmt.Sprintf("\n...[omitted %d chars]...\n", len(body)-reportHead-reportTail) + body[len(body)-reportTail:]
 	}
 	return fmt.Sprintf("<task-report id=%q title=%q status=%q>\n%s\n</task-report>", t.ID, t.Title, t.Status, strings.TrimSpace(body))
 }
@@ -422,8 +666,8 @@ func MergeReports(ts []Task) string {
 	return strings.Join(parts, "\n")
 }
 
-// Ledger is a compact index of every task (≤ ~500 tokens): the coordinator
-// keeps global awareness without holding any task's transcript.
+// Ledger is a compact index of every task: the coordinator keeps global
+// awareness without holding any task's transcript.
 func (m *Manager) Ledger() string {
 	ts := m.List()
 	if len(ts) == 0 {
@@ -434,12 +678,24 @@ func (m *Manager) Ledger() string {
 	b.WriteString("Task ledger:\n")
 	for _, t := range ts {
 		meta := budgetText(t)
+		if t.Group != "" {
+			if meta != "" {
+				meta += " · "
+			}
+			meta += "group " + t.Group
+		}
+		if len(t.DependsOn) > 0 {
+			if meta != "" {
+				meta += " · "
+			}
+			meta += "deps " + strings.Join(t.DependsOn, ",")
+		}
 		if meta != "" {
-			meta = " \u00b7 " + meta
+			meta = " · " + meta
 		}
 		line := fmt.Sprintf("- %s [%s%s%s] %s\n", t.ID, t.Status, progressText(t), meta, truncate(t.Title, 70))
 		if b.Len()+len(line) > 2000 {
-			b.WriteString("- …older tasks omitted (use task_list)\n")
+			b.WriteString("- ...older tasks omitted (use task_list/task_summary)\n")
 			break
 		}
 		b.WriteString(line)
@@ -447,11 +703,56 @@ func (m *Manager) Ledger() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// Summary is a compact, scale-friendly view for large swarms.
+func (m *Manager) Summary() string {
+	ts := m.List()
+	if len(ts) == 0 {
+		return "no tasks"
+	}
+	counts := map[Status]int{}
+	groups := map[string]map[Status]int{}
+	blocked := 0
+	for _, t := range ts {
+		counts[t.Status]++
+		g := t.Group
+		if g == "" {
+			g = "(ungrouped)"
+		}
+		if groups[g] == nil {
+			groups[g] = map[Status]int{}
+		}
+		groups[g][t.Status]++
+		if t.Status == Queued && len(t.DependsOn) > 0 {
+			blocked++
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "tasks: %d total (queued=%d running=%d done=%d partial=%d failed=%d cancelled=%d interrupted=%d)",
+		len(ts), counts[Queued], counts[Running], counts[Done], counts[Partial], counts[Failed], counts[Cancelled], counts[Interrupted])
+	if blocked > 0 {
+		fmt.Fprintf(&b, " · %d queued with deps", blocked)
+	}
+	b.WriteString("\n" + m.BudgetSummary())
+	if len(groups) > 1 || (len(groups) == 1 && groups["(ungrouped)"] == nil) {
+		b.WriteString("\nby group:")
+		keys := make([]string, 0, len(groups))
+		for k := range groups {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, g := range keys {
+			c := groups[g]
+			fmt.Fprintf(&b, "\n- %s: queued=%d running=%d done=%d partial=%d failed=%d", g, c[Queued], c[Running], c[Done], c[Partial], c[Failed])
+		}
+	}
+	return b.String()
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return s[:n] + "�?�"
 }
 
 // PatchFiles lists the paths a unified git diff touches.
@@ -566,6 +867,22 @@ func (m *Manager) AddUsage(id string, turns int, usd float64) {
 	}
 }
 
+func (m *Manager) totalSpentTurnsLocked() int {
+	n := 0
+	for _, t := range m.tasks {
+		n += t.SpentTurns
+	}
+	return n
+}
+
+func (m *Manager) totalSpentUSDLocked() float64 {
+	var n float64
+	for _, t := range m.tasks {
+		n += t.SpentUSD
+	}
+	return n
+}
+
 // BudgetSummary is a coordinator-visible total: turns/USD spent across all
 // tasks, plus the sum of any per-task caps that are set.
 func (m *Manager) BudgetSummary() string {
@@ -584,6 +901,16 @@ func (m *Manager) BudgetSummary() string {
 	if capUSD > 0 {
 		s += fmt.Sprintf("; per-task USD caps sum to $%.4f", capUSD)
 	}
+	m.mu.Lock()
+	lim := m.limits
+	m.mu.Unlock()
+	if lim.GlobalMaxTurns > 0 {
+		s += fmt.Sprintf("; global turn cap %d", lim.GlobalMaxTurns)
+	}
+	if lim.GlobalMaxUSD > 0 {
+		s += fmt.Sprintf("; global USD cap $%.4f", lim.GlobalMaxUSD)
+	}
+	s += fmt.Sprintf("; limits parallel=%d queue=%d", lim.MaxParallel, lim.MaxQueued)
 	return s
 }
 
@@ -598,20 +925,115 @@ func (m *Manager) UpdateProgress(id string, fn func(*Progress)) {
 
 // Message queues a steering message for a running task; the task session
 // reads it before its next model call. Other tasks are untouched.
+// (Compat wrapper around SendMessage.)
 func (m *Manager) Message(id, text string) error {
+	_, err := m.SendMessage(Message{From: "coordinator", To: id, Topic: "steer", Kind: "direct", Body: text})
+	return err
+}
+
+// SendMessage delivers a typed message. Supported targets: a task ID, "group:<name>",
+// or "all". Broadcasts are fanned out to matching queued/running tasks as inbox
+// entries (and recorded once in the message log).
+func (m *Manager) SendMessage(msg Message) (Message, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	t := m.byIDLocked(id)
-	switch {
-	case t == nil:
-		return fmt.Errorf("no task %s", id)
-	case strings.TrimSpace(text) == "":
-		return fmt.Errorf("message is empty")
-	case t.Status != Running && t.Status != Queued:
-		return fmt.Errorf("task %s is %s; only queued or running tasks can be steered (use task_retry to start it again)", id, t.Status)
+	msg.Body = strings.TrimSpace(msg.Body)
+	if msg.Body == "" {
+		return Message{}, fmt.Errorf("message is empty")
 	}
-	m.inbox[id] = append(m.inbox[id], text)
-	return nil
+	if msg.From == "" {
+		msg.From = "coordinator"
+	}
+	if msg.Topic == "" {
+		msg.Topic = "info"
+	}
+	if msg.Kind == "" {
+		if strings.HasPrefix(msg.To, "group:") || msg.To == "all" {
+			msg.Kind = "broadcast"
+		} else {
+			msg.Kind = "direct"
+		}
+	}
+	targets, err := m.resolveTargetsLocked(msg.To)
+	if err != nil {
+		return Message{}, err
+	}
+	if len(targets) == 0 {
+		return Message{}, fmt.Errorf("no recipients for %s", msg.To)
+	}
+	if len(targets) > m.limits.MaxBroadcast {
+		return Message{}, fmt.Errorf("broadcast to %d recipients exceeds max_broadcast=%d; narrow the target", len(targets), m.limits.MaxBroadcast)
+	}
+	m.nextMsg++
+	msg.ID = fmt.Sprintf("m%d", m.nextMsg)
+	msg.Created = time.Now()
+	m.messages = append(m.messages, msg)
+	// cap message log (keep last 2000)
+	if len(m.messages) > 2000 {
+		m.messages = append([]Message(nil), m.messages[len(m.messages)-2000:]...)
+	}
+	text := formatInboxMessage(msg)
+	for _, id := range targets {
+		// keep only the latest MaxInbox messages per recipient
+		q := append(m.inbox[id], text)
+		if len(q) > m.limits.MaxInbox {
+			q = append([]string(nil), q[len(q)-m.limits.MaxInbox:]...)
+		}
+		m.inbox[id] = q
+	}
+	m.saveLocked()
+	return msg, nil
+}
+
+func (m *Manager) resolveTargetsLocked(to string) ([]string, error) {
+	to = strings.TrimSpace(to)
+	if to == "" {
+		return nil, fmt.Errorf("message target is required")
+	}
+	if to == "all" {
+		var out []string
+		for _, t := range m.tasks {
+			if t.Status == Queued || t.Status == Running {
+				out = append(out, t.ID)
+			}
+		}
+		sort.Strings(out)
+		return out, nil
+	}
+	if strings.HasPrefix(to, "group:") {
+		group := strings.TrimPrefix(to, "group:")
+		var out []string
+		for _, t := range m.tasks {
+			if t.Group == group && (t.Status == Queued || t.Status == Running) {
+				out = append(out, t.ID)
+			}
+		}
+		sort.Strings(out)
+		if len(out) == 0 {
+			return nil, fmt.Errorf("no queued/running tasks in group %q", group)
+		}
+		return out, nil
+	}
+	t := m.byIDLocked(to)
+	if t == nil {
+		return nil, fmt.Errorf("no task %s", to)
+	}
+	if t.Status != Running && t.Status != Queued {
+		return nil, fmt.Errorf("task %s is %s; only queued or running tasks can be messaged (use task_retry to start it again)", to, t.Status)
+	}
+	return []string{to}, nil
+}
+
+func formatInboxMessage(msg Message) string {
+	prefix := fmt.Sprintf("[%s from %s", msg.Topic, msg.From)
+	if msg.Kind != "" && msg.Kind != "direct" {
+		prefix += " " + msg.Kind
+	}
+	if msg.ReplyTo != "" {
+		prefix += " reply_to=" + msg.ReplyTo
+	}
+	prefix += "] "
+	return prefix + msg.Body
 }
 
 // TakeMessages drains a task's steering queue.
@@ -623,20 +1045,191 @@ func (m *Manager) TakeMessages(id string) []string {
 	return out
 }
 
-// budgetText is the compact coordinator-visible spend/transcript summary for
-// one task: spent/limit turns and USD, the linked transcript run id and the
-// attempt count. Empty when the task has spent nothing and links nowhere.
+// InboxLen returns the number of queued messages for a task.
+func (m *Manager) InboxLen(id string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.inbox[id])
+}
+
+// Messages returns a copy of the message log (optionally filtered).
+// Limits returns the manager limits.
+func (m *Manager) Limits() Limits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limits
+}
+
+func (m *Manager) Messages(to string, limit int) []Message {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []Message
+	for _, msg := range m.messages {
+		if to != "" && msg.To != to {
+			continue
+		}
+		out = append(out, msg)
+	}
+	if limit > 0 && len(out) > limit {
+		out = append([]Message(nil), out[len(out)-limit:]...)
+	}
+	return out
+}
+
+func normalizeClaimPath(p string) string {
+	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	p = strings.TrimPrefix(p, "./")
+	return strings.Trim(p, "/")
+}
+
+func pathsOverlap(a, b string) bool {
+	a, b = normalizeClaimPath(a), normalizeClaimPath(b)
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasPrefix(a+"/", b+"/") || strings.HasPrefix(b+"/", a+"/")
+}
+
+// ClaimPaths records advisory ownership claims for paths/prefixes. It returns conflicts with existing claims.
+func (m *Manager) ClaimPaths(taskID, owner, group string, paths []string) ([]Claim, []string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner == "" {
+		owner = taskID
+	}
+	var conflicts []string
+	var added []Claim
+	for _, p := range paths {
+		p = normalizeClaimPath(p)
+		if p == "" {
+			continue
+		}
+		for _, c := range m.claims {
+			if c.Owner == owner || (taskID != "" && c.TaskID == taskID) {
+				continue
+			}
+			if pathsOverlap(c.Path, p) {
+				conflicts = append(conflicts, fmt.Sprintf("%s claimed by %s (%s)", p, c.Owner, c.Path))
+			}
+		}
+		dup := false
+		for _, c := range m.claims {
+			if c.Path == p && (c.Owner == owner || c.TaskID == taskID) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		m.nextClaim++
+		cl := Claim{ID: fmt.Sprintf("c%d", m.nextClaim), TaskID: taskID, Owner: owner, Group: group, Path: p, Created: time.Now()}
+		m.claims = append(m.claims, cl)
+		added = append(added, cl)
+	}
+	if len(added) > 0 {
+		m.saveLocked()
+	}
+	return added, conflicts, nil
+}
+
+// ReleaseClaims removes claims by owner or task ID.
+func (m *Manager) ReleaseClaims(ownerOrTask string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	kept := m.claims[:0]
+	for _, c := range m.claims {
+		if c.Owner == ownerOrTask || c.TaskID == ownerOrTask || c.ID == ownerOrTask {
+			n++
+			continue
+		}
+		kept = append(kept, c)
+	}
+	m.claims = kept
+	if n > 0 {
+		m.saveLocked()
+	}
+	return n
+}
+
+// Claims returns a copy of active claims.
+func (m *Manager) Claims() []Claim {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Claim, len(m.claims))
+	copy(out, m.claims)
+	return out
+}
+
+// ClaimConflicts returns conflicts for paths against existing claims (excluding owner/task).
+func (m *Manager) ClaimConflicts(taskID, owner string, paths []string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var conflicts []string
+	for _, p := range paths {
+		p = normalizeClaimPath(p)
+		for _, c := range m.claims {
+			if c.Owner == owner || (taskID != "" && c.TaskID == taskID) {
+				continue
+			}
+			if pathsOverlap(c.Path, p) {
+				conflicts = append(conflicts, fmt.Sprintf("%s conflicts with %s (%s)", p, c.Owner, c.Path))
+			}
+		}
+	}
+	sort.Strings(conflicts)
+	return conflicts
+}
+
+// PatchConflicts returns other unapplied isolated tasks whose patches overlap files in task id.
+func (m *Manager) PatchConflicts(id string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.byIDLocked(id)
+	if t == nil {
+		return nil
+	}
+	mine := map[string]bool{}
+	for _, f := range t.Files {
+		mine[f] = true
+	}
+	var out []string
+	for _, o := range m.tasks {
+		if o.ID == id || !o.Isolate || o.Patch == "" || o.Applied || o.Status == Cancelled || o.Status == Failed {
+			continue
+		}
+		var shared []string
+		for _, f := range o.Files {
+			if mine[f] {
+				shared = append(shared, f)
+			}
+		}
+		if len(shared) > 0 {
+			out = append(out, fmt.Sprintf("%s (%s) overlaps on %s", o.ID, o.Status, strings.Join(shared, ", ")))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// BeginMerge serializes patch application across concurrent tasks.
+func (m *Manager) BeginMerge() func() {
+	m.mergeMu.Lock()
+	return func() { m.mergeMu.Unlock() }
+}
+
 func budgetText(t Task) string {
 	var segs []string
 	if t.MaxTurns > 0 || t.SpentTurns > 0 {
-		lim := "\u221e"
+		lim := "∞"
 		if t.MaxTurns > 0 {
 			lim = fmt.Sprint(t.MaxTurns)
 		}
 		segs = append(segs, fmt.Sprintf("%d/%s turns", t.SpentTurns, lim))
 	}
 	if t.MaxUSD > 0 || t.SpentUSD > 0 {
-		lim := "\u221e"
+		lim := "∞"
 		if t.MaxUSD > 0 {
 			lim = fmt.Sprintf("$%.4f", t.MaxUSD)
 		}
@@ -651,7 +1244,7 @@ func budgetText(t Task) string {
 	if t.Attempts > 0 {
 		segs = append(segs, fmt.Sprintf("attempt %d", t.Attempts))
 	}
-	return strings.Join(segs, " \u00b7 ")
+	return strings.Join(segs, " · ")
 }
 
 func progressText(t Task) string {

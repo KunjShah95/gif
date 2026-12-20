@@ -245,3 +245,122 @@ func TestLinkRunAndWorktreePersistAcrossRestart(t *testing.T) {
 	m.Drain()
 	m2.Drain()
 }
+
+func TestDepsGroupAndMessaging(t *testing.T) {
+	var ran []string
+	m, err := NewWithLimits(context.Background(), "", Limits{MaxParallel: 2, MaxQueued: 20, MaxInbox: 10, MaxBroadcast: 50}, func(ctx context.Context, tk Task) (string, error) {
+		ran = append(ran, tk.ID)
+		// simulate reading inbox
+		_ = tk
+		return "ok " + tk.ID, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := m.CreateSpec(TaskSpec{Title: "a", Brief: "do a", Group: "g1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.CreateSpec(TaskSpec{Title: "b", Brief: "do b", Group: "g1", DependsOn: []string{a.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// b depends on a, so it should not run before a completes.
+	m.Drain()
+	time.Sleep(50 * time.Millisecond)
+	m.Drain()
+	ga, _ := m.Get(a.ID)
+	gb, _ := m.Get(b.ID)
+	if ga.Status != Done || gb.Status != Done {
+		t.Fatalf("statuses: a=%s b=%s", ga.Status, gb.Status)
+	}
+	if len(ran) != 2 || ran[0] != a.ID || ran[1] != b.ID {
+		t.Fatalf("run order: %v", ran)
+	}
+
+	// messaging
+	if _, err := m.SendMessage(Message{From: "coordinator", To: "all", Topic: "info", Body: "hello all"}); err == nil {
+		t.Fatal("broadcast to no active tasks should fail")
+	}
+	// create running task to receive message
+	block := make(chan struct{})
+	m2, _ := NewWithLimits(context.Background(), "", Limits{MaxParallel: 1, MaxQueued: 10, MaxInbox: 10, MaxBroadcast: 10}, func(ctx context.Context, tk Task) (string, error) {
+		<-block
+		return "done", nil
+	})
+	t1, _ := m2.CreateSpec(TaskSpec{Title: "r1", Brief: "run", Group: "g"})
+	t2, _ := m2.CreateSpec(TaskSpec{Title: "r2", Brief: "run2", Group: "g"})
+	time.Sleep(30 * time.Millisecond)
+	msg, err := m2.SendMessage(Message{From: t1.ID, To: "group:g", Topic: "claim", Kind: "broadcast", Body: "I own file X"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.ID == "" {
+		t.Fatal("msg id")
+	}
+	msgs := m2.TakeMessages(t2.ID)
+	if len(msgs) == 0 || !strings.Contains(msgs[0], "I own file X") {
+		t.Fatalf("inbox: %v", msgs)
+	}
+	// direct
+	if _, err := m2.SendMessage(Message{From: "coordinator", To: t1.ID, Topic: "steer", Body: "focus"}); err != nil {
+		t.Fatal(err)
+	}
+	got := m2.TakeMessages(t1.ID)
+	found := false
+	for _, m := range got {
+		if strings.Contains(m, "focus") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("direct: %v", got)
+	}
+	close(block)
+	m2.Drain()
+	_ = t2
+	_ = m2
+}
+
+func TestFanoutAndDepthLimits(t *testing.T) {
+	block := make(chan struct{})
+	m, err := NewWithLimits(context.Background(), "", Limits{MaxParallel: 1, MaxQueued: 50, MaxFanout: 2, MaxDepth: 2, MaxInbox: 10, MaxBroadcast: 10}, func(ctx context.Context, tk Task) (string, error) {
+		<-block
+		return "ok", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := m.CreateSpec(TaskSpec{Title: "root", Brief: "root"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// root is running; children are queued (active) so fanout counts them.
+	if _, err := m.CreateSpec(TaskSpec{Title: "c1", Brief: "c1", ParentID: root.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateSpec(TaskSpec{Title: "c2", Brief: "c2", ParentID: root.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateSpec(TaskSpec{Title: "c3", Brief: "c3", ParentID: root.ID}); err == nil || !strings.Contains(err.Error(), "max_fanout") {
+		t.Fatalf("expected fanout cap, got %v", err)
+	}
+	// depth: parent depth + 1 must be <= MaxDepth.
+	lead, err := m.CreateSpec(TaskSpec{Title: "lead", Brief: "lead"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gc, err := m.CreateSpec(TaskSpec{Title: "gc", Brief: "gc", ParentID: lead.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ggc, err := m.CreateSpec(TaskSpec{Title: "ggc", Brief: "ggc", ParentID: gc.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateSpec(TaskSpec{Title: "gggc", Brief: "gggc", ParentID: ggc.ID}); err == nil || !strings.Contains(err.Error(), "max_depth") {
+		t.Fatalf("expected depth cap, got %v", err)
+	}
+	close(block)
+	m.Drain()
+}

@@ -4,10 +4,10 @@ export const alt = "GIF: the open-source, self-healing AI coding agent for your 
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-const dim = "#8a867c";
-const heal = "#ff6a2a";
-const fail = "#ff7a6b";
-const paperInk = "#e9e5da";
+const dim = "#8a8a93";
+const heal = "#3ee6b4";
+const fail = "#ff6b6b";
+const paperInk = "#e8e8ea";
 
 function termLine(text: string, color: string, indent = 0) {
   return (
@@ -28,8 +28,8 @@ export default function OpengraphImage() {
           flexDirection: "row",
           alignItems: "center",
           padding: "64px 72px",
-          background: "#f5f4f0",
-          color: "#17160f",
+          background: "#050506",
+          color: "#f5f5f6",
           fontFamily: "sans-serif",
           gap: 56,
         }}
@@ -43,7 +43,7 @@ export default function OpengraphImage() {
             width: 560,
             height: 560,
             borderRadius: 999,
-            background: "#e2470d",
+            background: "#3ee6b4",
             opacity: 0.07,
             display: "flex",
           }}
@@ -57,12 +57,12 @@ export default function OpengraphImage() {
                 width: 32,
                 height: 32,
                 borderRadius: 999,
-                border: "6px solid #e2470d",
+                border: "6px solid #3ee6b4",
                 display: "flex",
               }}
             />
             gif
-            <div style={{ fontSize: 19, fontWeight: 400, color: "#6b6960", marginLeft: 6 }}>
+            <div style={{ fontSize: 19, fontWeight: 400, color: "#a1a1aa", marginLeft: 6 }}>
               Go Intelligent Fixer
             </div>
           </div>
@@ -72,11 +72,11 @@ export default function OpengraphImage() {
               The coding agent
             </div>
             <div style={{ display: "flex", fontSize: 78, fontWeight: 700, letterSpacing: -2.5, lineHeight: 1.04 }}>
-              that&nbsp;<span style={{ color: "#e2470d", fontStyle: "italic" }}>heals itself.</span>
+              that&nbsp;<span style={{ color: "#3ee6b4", fontStyle: "normal" }}>heals itself.</span>
             </div>
           </div>
 
-          <div style={{ display: "flex", marginTop: 24, fontSize: 25, lineHeight: 1.4, color: "#55534b", width: 560 }}>
+          <div style={{ display: "flex", marginTop: 24, fontSize: 25, lineHeight: 1.4, color: "#a1a1aa", width: 560 }}>
             Open-source terminal coding agent in Go. Checkpoints every edit, heals failed runs.
           </div>
 
@@ -88,9 +88,9 @@ export default function OpengraphImage() {
                   display: "flex",
                   padding: "8px 16px",
                   borderRadius: 999,
-                  border: "2px solid #d9d6cc",
+                  border: "2px solid #3f3f46",
                   fontSize: 19,
-                  color: "#3c3a33",
+                  color: "#52525b",
                 }}
               >
                 {chip}
@@ -105,7 +105,7 @@ export default function OpengraphImage() {
             display: "flex",
             flexDirection: "column",
             width: 408,
-            background: "#121210",
+            background: "#0b0b0e",
             borderRadius: 18,
             border: "2px solid #2c2c28",
             overflow: "hidden",
@@ -120,9 +120,9 @@ export default function OpengraphImage() {
               borderBottom: "2px solid #26261f",
             }}
           >
-            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#6b3a2e", display: "flex" }} />
-            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#6b5a2e", display: "flex" }} />
-            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#37503c", display: "flex" }} />
+            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#3f3f46", display: "flex" }} />
+            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#3f3f46", display: "flex" }} />
+            <div style={{ width: 11, height: 11, borderRadius: 999, background: "#3f3f46", display: "flex" }} />
             <div style={{ fontSize: 17, color: dim, marginLeft: 8 }}>gif — session</div>
           </div>
 
@@ -150,7 +150,7 @@ export default function OpengraphImage() {
             }}
           >
             <span style={{ color: heal }}>~/gif&nbsp;$</span>&nbsp;
-            <span style={{ color: "#6d6a61" }}>type a command</span>
+            <span style={{ color: "#71717a" }}>type a command</span>
           </div>
         </div>
       </div>

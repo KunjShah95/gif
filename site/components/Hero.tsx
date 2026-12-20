@@ -2,6 +2,7 @@
 
 import { motion } from "framer-motion";
 import { EASE } from "@/lib/motion";
+import { CopyInstall } from "./CopyInstall";
 import { Terminal } from "./Terminal";
 
 const rise = (delay: number) => ({
@@ -74,18 +75,19 @@ export function Hero() {
 
           <motion.div className="hero-side" {...rise(0.26)}>
             <p className="lede">
-              GIF is an open-source AI coding agent for your terminal, written from scratch in Go. It
-              plans, edits, and runs your checker — and a task only counts as done when the checker
-              passes. When a run goes wrong it restores a checkpoint and tries again from what it learned.
+              GIF is an open-source AI coding agent for your terminal, written in Go. It plans, edits and
+              runs your tests, and <strong>a task only counts as done when your checker passes</strong>.
+              When a run breaks, it rolls back to a checkpoint and retries with what it learned.
             </p>
             <div className="cta-row">
               <a className="btn btn-primary" href="#install">
                 Install GIF
               </a>
               <a className="btn btn-secondary" href="https://github.com/KunjShah95/gif">
-                View source
+                View source on GitHub
               </a>
             </div>
+            <CopyInstall />
           </motion.div>
         </div>
 

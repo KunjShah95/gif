@@ -1,0 +1,419 @@
+/* ───────────────────────────────────────────────────────────────
+   GIF site · "night shift" layer
+   Loaded after globals.css. Tokens there are already dark; this file
+   adds the few signature moments and the details templates skip.
+
+   Colour has one job. Heal mint (#3ee6b4) = "the checker passed /
+   the run recovered". It is the product's promise, so it is the only
+   accent. Failure keeps a coral red for contrast. Everything else is
+   a cool neutral ramp. No yellow, no purple-blue wash.
+
+   Signature moments (one per surface):
+   - hero:   a light travelling the terminal's border (the live product)
+   - tiles:  cursor light under the pointer (PointerGlow.tsx)
+   - ladder: the scroll-linked heal line (Healing.tsx)
+   Everything else stays still.
+   ─────────────────────────────────────────────────────────────── */
+
+@property --ang {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+:root {
+  --serif: var(--mono);
+  --heal-glow: rgba(62, 230, 180, 0.35);
+  --ring: rgba(62, 230, 180, 0.55);
+  /* shadow-as-border + thin soft drop, dark edition */
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 0 0 rgba(255, 255, 255, 0.04) inset,
+    0 1px 2px rgba(0, 0, 0, 0.5), 0 8px 24px -12px rgba(0, 0, 0, 0.7);
+  --shadow-card-hover: 0 0 0 1px rgba(255, 255, 255, 0.13), 0 1px 0 0 rgba(255, 255, 255, 0.06) inset,
+    0 2px 4px rgba(0, 0, 0, 0.5), 0 16px 40px -16px rgba(0, 0, 0, 0.9);
+  color-scheme: dark;
+}
+
+::selection {
+  background: var(--accent);
+  color: #04130d;
+}
+
+:focus-visible {
+  outline-color: var(--ring);
+}
+
+/* film grain: kills gradient banding on the near-black canvas */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+/* ── type: emphasis by weight and colour, never a script face ── */
+h1,
+h2 {
+  color: var(--ink);
+}
+
+h1 em,
+h2 em {
+  font-family: inherit;
+  font-style: normal;
+  font-weight: inherit;
+  font-size: 1em;
+  line-height: inherit;
+  letter-spacing: inherit;
+  color: var(--accent);
+}
+
+.rung-lvl {
+  font-style: normal;
+  font-size: 15px;
+  letter-spacing: 0;
+  font-weight: 500;
+}
+
+.section-lede,
+.lede,
+.tile-cap p,
+.rung p {
+  color: var(--muted);
+}
+
+.label::before {
+  background: var(--accent);
+  border-radius: 999px;
+  box-shadow: 0 0 10px var(--heal-glow);
+}
+
+/* ── buttons: one height, one radius; depth from shadows only ── */
+.btn {
+  transition: background-color 0.2s var(--ease), box-shadow 0.2s var(--ease), transform 0.15s var(--ease),
+    color 0.2s var(--ease);
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-secondary {
+  background: rgba(255, 255, 255, 0.03);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+}
+
+.btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* the one coloured button on the page: the hero install CTA */
+.hero .btn-primary {
+  background: var(--accent);
+  color: #04130d;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.45) inset, 0 0 0 1px rgba(62, 230, 180, 0.6),
+    0 8px 40px -8px var(--heal-glow);
+}
+
+.hero .btn-primary:hover {
+  background: #5af0c3;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.5) inset, 0 0 0 1px rgba(62, 230, 180, 0.8),
+    0 10px 56px -6px var(--heal-glow);
+}
+
+/* ── nav: two-tone glass ── */
+.nav {
+  background: rgba(5, 5, 6, 0.62);
+  backdrop-filter: saturate(1.6) blur(16px);
+  -webkit-backdrop-filter: saturate(1.6) blur(16px);
+}
+
+.nav.scrolled {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06), 0 12px 32px -20px rgba(0, 0, 0, 0.9);
+}
+
+/* ── hero ── */
+.hero {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+}
+
+/* masked line grid + a low arc of light from below the fold line, not an orb */
+.hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image: linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 64px 64px;
+  background-position: center top;
+  mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, #000 30%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, #000 30%, transparent 75%);
+}
+
+.hero::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: 50%;
+  top: 38%;
+  width: 140vmax;
+  height: 70vmax;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(62, 230, 180, 0.11), rgba(62, 230, 180, 0.03) 55%, transparent);
+  pointer-events: none;
+}
+
+.hero h1 {
+  background: linear-gradient(180deg, #ffffff 30%, #a1a1aa 120%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero h1 em {
+  background: linear-gradient(180deg, #9cf7da, var(--accent) 70%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.hero-side .lede {
+  color: var(--muted);
+}
+
+.hero-side .lede strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* ── shells (product frames) ── */
+.shell {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.015));
+  box-shadow: var(--shadow-card);
+}
+
+.window {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+}
+
+.shell-note kbd {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: var(--line-strong);
+}
+
+/* hero signature: a short heal-coloured light travels the frame.
+   Conic gradient on a pseudo, masked to the 1px border ring. */
+.hero-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: conic-gradient(
+    from var(--ang),
+    transparent 0deg,
+    transparent 290deg,
+    rgba(62, 230, 180, 0.15) 320deg,
+    rgba(156, 247, 218, 0.95) 350deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: frame-light 6s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes frame-light {
+  to {
+    --ang: 360deg;
+  }
+}
+
+/* ── cursor light on cards (driven by PointerGlow.tsx) ── */
+.tile,
+.bench-stat,
+.cycle-step,
+.rung {
+  position: relative;
+}
+
+.tile::after,
+.bench-stat::after,
+.cycle-step::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+  background: radial-gradient(
+    360px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.06),
+    transparent 60%
+  );
+}
+
+/* the border catches the light too: same gradient, masked to the ring */
+.tile::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+  background: radial-gradient(
+    260px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(62, 230, 180, 0.55),
+    transparent 70%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.tile:hover::after,
+.tile:hover::before,
+.bench-stat:hover::after,
+.cycle-step:hover::after {
+  opacity: 1;
+}
+
+.tile {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.01));
+  box-shadow: var(--shadow-card);
+}
+
+.tile:hover {
+  box-shadow: var(--shadow-card-hover);
+}
+
+/* nested radius: tile 18 − padding 8 = media 10 */
+.tile-media {
+  background: radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.05), transparent 60%), var(--sunk);
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.tile-cap h3 {
+  color: var(--ink);
+}
+
+/* ── healing ladder ── */
+.ladder-line {
+  box-shadow: 0 0 12px var(--heal-glow);
+}
+
+/* ── footer wordmark: gradient-masked, fades into the canvas ── */
+.footer {
+  border-top: 1px solid var(--line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-shell::before {
+    animation: none;
+    opacity: 0;
+  }
+
+  .tile::after,
+  .tile::before,
+  .bench-stat::after,
+  .cycle-step::after {
+    transition: none;
+  }
+}
+
+@media (hover: none) {
+  .tile::after,
+  .tile::before {
+    display: none;
+  }
+}
+
+/* ── hero copy-install line ── */
+.copy-install {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  height: 40px;
+  padding: 0 8px 0 14px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  box-shadow: 0 0 0 1px var(--line), 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--muted);
+  transition: box-shadow 0.2s var(--ease), color 0.2s var(--ease);
+}
+
+.copy-install:hover {
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
+}
+
+.copy-install code {
+  font-size: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-install-prompt {
+  color: var(--accent);
+}
+
+.copy-install-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px; /* 10 − (40−26)/2 ≈ inner of the 10px pill */
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.copy-install-icon svg {
+  grid-area: 1 / 1;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.copy-install:has(path[d^="M3.5"]) .copy-install-icon {
+  color: var(--accent);
+}
+
+/* two-line hero claim at desktop widths */
+.hero-top {
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr);
+}
+
+.hero h1 {
+  font-size: clamp(44px, 6vw, 84px);
+  letter-spacing: -0.05em;
+  line-height: 0.98;
+  padding-bottom: 0.06em; /* keeps descenders inside the clipped gradient */
+}
+
+.h-line {
+  white-space: nowrap;
+}
+
+@media (max-width: 820px) {
+  .h-line {
+    white-space: normal;
+  }
+}

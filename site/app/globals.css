@@ -4,27 +4,27 @@
    inside a framed shell. Orange means one thing: healing.
    â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 :root {
-  --bg: #f5f4f0;
-  --surface: #ffffff;
-  --sunk: #eceae4;
-  --ink: #17160f;
-  --ink-2: #3b3a33;
-  --muted: #6b6960;
-  --faint: #9c998e;
-  --line: rgba(23, 22, 15, 0.09);
-  --line-strong: rgba(23, 22, 15, 0.16);
-  --rail: rgba(23, 22, 15, 0.12);
-  --accent: #e2470d;
-  --accent-ink: #b93806;
-  --accent-soft: rgba(226, 71, 13, 0.1);
+  --bg: #050506;
+  --surface: #0b0b0e;
+  --sunk: #08080a;
+  --ink: #f5f5f6;
+  --ink-2: #d4d4d8;
+  --muted: #a1a1aa;
+  --faint: #80808a;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --rail: rgba(255, 255, 255, 0.07);
+  --accent: #3ee6b4;
+  --accent-ink: #7ef2cf;
+  --accent-soft: rgba(62, 230, 180, 0.12);
 
-  --term: #141310;
-  --term-2: #1c1b17;
-  --term-line: rgba(240, 236, 224, 0.08);
-  --term-text: #ebe7db;
-  --term-dim: #8f8b7e;
+  --term: #070709;
+  --term-2: #101013;
+  --term-line: rgba(255, 255, 255, 0.07);
+  --term-text: #e8e8ea;
+  --term-dim: #8a8a93;
   --term-fail: #ff8a78;
-  --term-ok: #a9cf8e;
+  --term-ok: #7ef2cf;
 
   --sans: var(--font-geist), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -33,11 +33,16 @@
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --wrap: 1200px;
   --gutter: 24px;
-  --shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 1px 2px rgba(40, 32, 14, 0.04),
-    0 12px 32px -12px rgba(40, 32, 14, 0.12);
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 24px 60px -20px rgba(0, 0, 0, 0.8);
   --z-rails: 0;
   --z-nav: 40;
   --z-skip: 50;
+  --ink-hi: #ffffff;
+  --scrim: rgba(0, 0, 0, 0.65);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.3);
+  --shadow-lift: 0 10px 28px -14px rgba(0, 0, 0, 0.7);
+  --shadow-pop: 0 24px 64px rgba(0, 0, 0, 0.6);
 }
 
 *,
@@ -266,22 +271,28 @@ h3 {
 .btn-primary {
   background: var(--ink);
   color: var(--bg);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 1px 2px rgba(23, 22, 15, 0.3),
-    0 6px 16px -6px rgba(23, 22, 15, 0.45);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 90%, transparent) inset, 0 0 0 1px color-mix(in srgb, var(--ink) 20%, transparent),
+    var(--shadow-xs);
+}
+
+/* The one glowing button on the page: the hero CTA. */
+.hero .btn-primary {
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--ink) 90%, transparent) inset, 0 0 0 1px color-mix(in srgb, var(--ink) 20%, transparent),
+    0 8px 30px -8px color-mix(in srgb, var(--ink) 35%, transparent);
 }
 
 .btn-primary:hover {
-  background: #2c2a22;
+  background: var(--ink-hi);
 }
 
 .btn-secondary {
   background: var(--surface);
   color: var(--ink);
-  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(23, 22, 15, 0.05);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-xs);
 }
 
 .btn-secondary:hover {
-  box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.3), 0 2px 6px rgba(23, 22, 15, 0.07);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent), var(--shadow-sm);
 }
 
 .btn-sm {
@@ -296,7 +307,7 @@ h3 {
   position: sticky;
   top: 0;
   z-index: var(--z-nav);
-  background: rgba(245, 244, 240, 0.82);
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
   backdrop-filter: saturate(1.4) blur(12px);
   -webkit-backdrop-filter: saturate(1.4) blur(12px);
   border-bottom: 1px solid transparent;
@@ -347,12 +358,12 @@ h3 {
 
 .nav-links a:hover {
   color: var(--ink);
-  background: rgba(23, 22, 15, 0.04);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
 .nav-links a.active {
   color: var(--ink);
-  background: rgba(23, 22, 15, 0.06);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
 }
 
 .nav-cta {
@@ -516,7 +527,7 @@ h3 {
   position: relative;
   padding: 10px;
   border-radius: 22px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.35));
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 7%, transparent), color-mix(in srgb, var(--ink) 1.5%, transparent));
   box-shadow: 0 0 0 1px var(--line), var(--shadow);
 }
 
@@ -551,7 +562,7 @@ h3 {
   background: var(--term);
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.5);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
   color: var(--term-text);
 }
 
@@ -661,11 +672,11 @@ h3 {
 }
 
 .term-input::placeholder {
-  color: rgba(240, 236, 224, 0.3);
+  color: color-mix(in srgb, var(--term-text) 30%, transparent);
 }
 
 .term:focus-within .term-prompt-bar {
-  background: rgba(240, 236, 224, 0.03);
+  background: color-mix(in srgb, var(--term-text) 3%, transparent);
 }
 
 /* session panel beside the terminal */
@@ -701,16 +712,16 @@ h3 {
   width: 12px;
   height: 12px;
   border-radius: 4px;
-  border: 1px solid rgba(240, 236, 224, 0.25);
+  border: 1px solid color-mix(in srgb, var(--term-text) 25%, transparent);
 }
 
 .session-todo li.done {
   text-decoration: line-through;
-  text-decoration-color: rgba(240, 236, 224, 0.25);
+  text-decoration-color: color-mix(in srgb, var(--term-text) 25%, transparent);
 }
 
 .session-todo li.done::before {
-  background: rgba(240, 236, 224, 0.2);
+  background: color-mix(in srgb, var(--term-text) 20%, transparent);
   border-color: transparent;
 }
 
@@ -756,7 +767,7 @@ h3 {
 .budget-bar {
   height: 4px;
   border-radius: 2px;
-  background: rgba(240, 236, 224, 0.1);
+  background: color-mix(in srgb, var(--term-text) 10%, transparent);
   overflow: hidden;
 }
 
@@ -830,12 +841,12 @@ h3 {
   padding: 8px;
   border-radius: 18px;
   background: var(--surface);
-  box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgba(23, 22, 15, 0.03);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-xs);
   transition: box-shadow 0.3s var(--ease);
 }
 
 .tile:hover {
-  box-shadow: 0 0 0 1px var(--line-strong), 0 10px 28px -14px rgba(40, 32, 14, 0.18);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-lift);
 }
 
 .tile-media {
@@ -893,7 +904,7 @@ h3 {
   padding: 8px 14px;
   border-radius: 9px;
   background: var(--surface);
-  box-shadow: 0 0 0 1px var(--line-strong), 0 2px 6px rgba(23, 22, 15, 0.05);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-sm);
 }
 
 .v-flow .chip.on {
@@ -956,8 +967,8 @@ h3 {
 
 .v-stack li.restore {
   color: var(--accent-ink);
-  background: #fff4ee;
-  box-shadow: 0 0 0 1px rgba(226, 71, 13, 0.3);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .v-stack li.dim {
@@ -973,7 +984,7 @@ h3 {
   padding: 18px;
   border-radius: 12px;
   background: var(--surface);
-  box-shadow: 0 0 0 1px var(--line), 0 8px 24px -12px rgba(40, 32, 14, 0.16);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow-lift);
 }
 
 .v-lesson-top {
@@ -1181,7 +1192,7 @@ h3 {
   overflow: hidden;
   background: var(--term);
   aspect-ratio: 16 / 9;
-  box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.5);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .demo-media img {
@@ -1199,7 +1210,7 @@ h3 {
 .demo-skeleton {
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, transparent 30%, rgba(240, 236, 224, 0.05) 50%, transparent 70%);
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--term-text) 5%, transparent) 50%, transparent 70%);
   background-size: 200% 100%;
   animation: shimmer 1.6s linear infinite;
 }
@@ -1351,7 +1362,7 @@ h3 {
   border-radius: 12px;
   overflow: hidden;
   color: var(--term-text);
-  box-shadow: 0 0 0 1px rgba(23, 22, 15, 0.5);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .tabs {
@@ -1402,7 +1413,7 @@ h3 {
 
 .copy:hover {
   color: var(--term-text);
-  background: rgba(240, 236, 224, 0.06);
+  background: color-mix(in srgb, var(--term-text) 6%, transparent);
 }
 
 .copy:active {
@@ -1535,7 +1546,7 @@ h3 {
   letter-spacing: -0.055em;
   line-height: 0.78;
   text-align: center;
-  color: rgba(23, 22, 15, 0.07);
+  color: color-mix(in srgb, var(--ink) 3.5%, transparent);
   user-select: none;
   transition: color 0.4s var(--ease);
   -webkit-mask-image: linear-gradient(180deg, #000 58%, transparent 98%);
@@ -1543,7 +1554,7 @@ h3 {
 }
 
 .footer-mark:hover {
-  color: rgba(23, 22, 15, 0.13);
+  color: color-mix(in srgb, var(--ink) 9%, transparent);
 }
 
 /* â”€â”€ 404 â”€â”€ */
@@ -1660,7 +1671,7 @@ body:has(.dx) .rails {
 
 .dx-side li a:hover {
   color: var(--ink);
-  background: rgba(23, 22, 15, 0.04);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
 }
 
 .dx-side li a[aria-current="page"] {
@@ -1839,22 +1850,22 @@ body:has(.dx) .rails {
   justify-content: space-between;
   align-items: center;
   padding: 7px 8px 7px 16px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
   font-family: var(--mono);
   font-size: 11.5px;
-  color: rgba(245, 244, 240, 0.55);
+  color: var(--term-dim);
 }
 
 .dx-code button {
   padding: 3px 9px;
   border-radius: 6px;
   font-size: 12px;
-  color: rgba(245, 244, 240, 0.8);
+  color: var(--term-text);
   transition: background-color 0.15s var(--ease);
 }
 
 .dx-code button:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 
 .dx-code pre {
@@ -2078,7 +2089,7 @@ body:has(.dx) .rails {
   justify-content: center;
   align-items: flex-start;
   padding: 12vh 16px 16px;
-  background: rgba(23, 22, 15, 0.38);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
 }
 
@@ -2089,7 +2100,7 @@ body:has(.dx) .rails {
   flex-direction: column;
   border-radius: 16px;
   background: var(--bg);
-  box-shadow: 0 0 0 1px var(--line-strong), 0 24px 64px rgba(23, 22, 15, 0.25);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-pop);
   overflow: hidden;
 }
 
@@ -2719,4 +2730,37 @@ body:has(.dx) .rails {
   .bench-table th:nth-child(5), .bench-table td:nth-child(5) { display: none; }
 }
 
+/* ── cursor light ──
+   PointerGlow writes --mx/--my on the hovered card. The light sits under the
+   content (isolation + z-index -1) so text never gets washed out. */
+[data-glow],
+.tile,
+.bench-stat,
+.cycle-step {
+  position: relative;
+  isolation: isolate;
+}
 
+[data-glow]::before,
+.tile::before,
+.bench-stat::before,
+.cycle-step::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), color-mix(in srgb, var(--ink) 6%, transparent), transparent 70%);
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+}
+
+@media (hover: hover) {
+  [data-glow]:hover::before,
+  .tile:hover::before,
+  .bench-stat:hover::before,
+  .cycle-step:hover::before {
+    opacity: 1;
+  }
+}

@@ -5,6 +5,8 @@ project uses `vMAJOR.MINOR.PATCH` git tags and GoReleaser.
 
 ## Unreleased
 
+## 0.16.0 - 2026-12-20
+
 ### Added
 - **Local-model benchmark report:** reproducible GIF vs OpenCode head-to-head on 6 golden cards (`ollama/ornith-1.5:9b`) plus a 12-card GIF run (`qwen3.5-coder:latest`), with JSON artifacts and a consolidated report under `docs/reports/opencode-vs-claudecode-local/`.
 - **Benchmarks section on the site:** real pass-rate/time numbers, a benchmark FAQ entry, and full-width section layout across the landing page.
